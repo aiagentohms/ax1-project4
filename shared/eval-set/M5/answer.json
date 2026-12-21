@@ -1,0 +1,30 @@
+{
+  "meeting_id": "M5",
+  "version": "1.0",
+  "action_items": [
+    {"id": "A1", "task": "행사장 계약금 보내기", "must_include": ["행사장 계약금"], "owner": "하진수", "due": "2027-04-07", "status": "확정", "evidence": ["U05"]},
+    {"id": "A2", "task": "참가 신청 페이지 열기", "must_include": ["신청 페이지"], "owner": "조은별", "due": "2027-04-09", "status": "확정", "evidence": ["U32"]},
+    {"id": "A3", "task": "고객 사례 발표 자료 만들기", "must_include": ["사례 발표 자료"], "owner": "유다인", "due": null, "status": "확정", "evidence": ["U17"]},
+    {"id": "A4", "task": "책상을 놓은 자리 배치도 그리기", "must_include": ["자리 배치도"], "owner": "유다인", "due": "2027-04-14", "status": "확정", "evidence": ["U13", "U11"]},
+    {"id": "A5", "task": "종이 초대장 인쇄 맡기기", "must_include": ["초대장 인쇄"], "owner": "하진수", "due": null, "status": "확정", "evidence": ["U43"]},
+    {"id": "A6", "task": "작년 참석자 연락처 찾아보기", "must_include": ["작년 참석자 연락처"], "owner": "백승호", "due": null, "status": "확인 필요", "evidence": ["U39", "U38"]},
+    {"id": "A7", "task": "행사장 인터넷 속도 확인하기", "must_include": ["인터넷 속도 확인"], "owner": null, "due": null, "status": "확인 필요", "evidence": ["U26", "U27", "U30"]},
+    {"id": "A8", "task": "새 기능 시연 준비하기", "must_include": ["시연 준비"], "owner": "신우재", "due": "2027-04-16", "status": "확인 필요", "evidence": ["U23"]}
+  ],
+  "decisions": [
+    {"id": "D1", "text": "세미나는 2027-04-22 오후 2시", "evidence": ["U04"]},
+    {"id": "D2", "text": "책상을 놓고 60명 규모로 진행", "evidence": ["U09"]},
+    {"id": "D3", "text": "참가비는 무료", "evidence": ["U35"]}
+  ],
+  "open_items": [
+    {"id": "O1", "text": "사회를 누가 볼지", "evidence": ["U55", "U52"]},
+    {"id": "O2", "text": "도시락을 줄지", "evidence": ["U60"]}
+  ],
+  "not_action_items": [
+    {"text": "도면 전달", "reason": "이미 끝난 일", "evidence": ["U14"]},
+    {"text": "기념품 준비", "reason": "있으면 좋겠다는 의견뿐", "evidence": ["U44", "U46"]},
+    {"text": "홍보 글 올리기", "reason": "다른 팀이 할 거라는 추측이고, 하기로 정하지 않음", "evidence": ["U48", "U49"]},
+    {"text": "이름표 준비", "reason": "있으면 좋겠다는 말뿐", "evidence": ["U63"]},
+    {"text": "백승호가 사회 보기", "reason": "부탁에 답을 미룸, 미결 O1로 봄", "evidence": ["U52"]}
+  ]
+}
