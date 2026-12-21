@@ -1,0 +1,336 @@
+{
+  "schema_version": "0.1",
+  "run_id": "run_example_0001",
+  "meeting_id": "M01",
+  "member": "example",
+  "workflow_version": "abc1234",
+  "started_at": "2026-12-23T16:00:00+09:00",
+  "finished_at": "2026-12-23T16:03:40+09:00",
+  "models": [
+    {
+      "step": "speaker_mapping",
+      "provider": "anthropic",
+      "model": "(모델명)",
+      "params": null,
+      "effort": "low",
+      "temperature": 0
+    },
+    {
+      "step": "extract",
+      "provider": "openai",
+      "model": "(모델명)",
+      "params": null,
+      "effort": "medium",
+      "temperature": 0
+    }
+  ],
+  "prediction": {
+    "speaker_map": {
+      "SPEAKER_1": "김도윤",
+      "SPEAKER_2": "최민재",
+      "SPEAKER_3": "이서진",
+      "SPEAKER_4": "박하은"
+    },
+    "agenda_items": [
+      {
+        "topic": "장소",
+        "outcome": "DECIDED",
+        "decision": "성수동 2층 건물",
+        "evidence": [
+          "U07"
+        ]
+      },
+      {
+        "topic": "운영 기간",
+        "outcome": "DECIDED",
+        "decision": "2월 19일(금) ~ 2월 28일(일), 열흘",
+        "evidence": [
+          "U15"
+        ]
+      },
+      {
+        "topic": "총예산",
+        "outcome": "DECIDED",
+        "decision": "3,000만 원 (대관 900, 제작 1,100, 인건비 480, 굿즈·홍보 520)",
+        "evidence": [
+          "U21",
+          "U18"
+        ]
+      },
+      {
+        "topic": "포토존 배경색",
+        "outcome": "UNDECIDED",
+        "decision": null,
+        "evidence": [
+          "U26",
+          "U27"
+        ]
+      },
+      {
+        "topic": "굿즈 수량",
+        "outcome": "DECIDED",
+        "decision": "파우치 500개, 스티커 2,000장",
+        "evidence": [
+          "U35"
+        ]
+      },
+      {
+        "topic": "입장 방식",
+        "outcome": "DECIDED",
+        "decision": "사전 예약 70% + 현장 입장 30%",
+        "evidence": [
+          "U42"
+        ]
+      },
+      {
+        "topic": "크리에이터 사전 초대",
+        "outcome": "DECIDED",
+        "decision": "2월 18일(목) 20명, 10명씩 2회",
+        "evidence": [
+          "U54",
+          "U51"
+        ]
+      },
+      {
+        "topic": "스태프 인원",
+        "outcome": "DECIDED",
+        "decision": "하루 4명 (1층 2, 2층 1, 계산대 1)",
+        "evidence": [
+          "U60"
+        ]
+      },
+      {
+        "topic": "평일 운영 시간",
+        "outcome": "DECIDED",
+        "decision": "오전 11시 ~ 저녁 8시",
+        "evidence": [
+          "U70"
+        ]
+      },
+      {
+        "topic": "주말 운영 시간 연장",
+        "outcome": "UNDECIDED",
+        "decision": null,
+        "evidence": [
+          "U67",
+          "U70"
+        ]
+      },
+      {
+        "topic": "우천 시 대기줄 대응",
+        "outcome": "UNDECIDED",
+        "decision": null,
+        "evidence": [
+          "U71",
+          "U72",
+          "U73"
+        ]
+      }
+    ],
+    "action_items": [
+      {
+        "title": "임대 계약서 서명 후 대관처에 발송",
+        "assignee": "최민재",
+        "due_date": "2027-01-06",
+        "evidence": [
+          "U10"
+        ]
+      },
+      {
+        "title": "예산안을 3,000만 원으로 수정해 재무팀에 제출",
+        "assignee": "김도윤",
+        "due_date": "2027-01-07",
+        "evidence": [
+          "U21"
+        ]
+      },
+      {
+        "title": "포토존 시안 2종(흰색·나무색) 제작 및 공유",
+        "assignee": "이서진",
+        "due_date": "2027-01-08",
+        "evidence": [
+          "U28"
+        ]
+      },
+      {
+        "title": "스티커·파우치 인쇄 파일 업체 전달",
+        "assignee": "이서진",
+        "due_date": "2027-01-15",
+        "evidence": [
+          "U36"
+        ]
+      },
+      {
+        "title": "사전 예약 페이지 안내 문구 작성 (방문 시간·주차·선물 안내)",
+        "assignee": "박하은",
+        "due_date": "2027-01-08",
+        "evidence": [
+          "U45",
+          "U47"
+        ]
+      },
+      {
+        "title": "초대 크리에이터 20명 명단 정리 및 공유",
+        "assignee": "박하은",
+        "due_date": "2027-01-13",
+        "evidence": [
+          "U55"
+        ]
+      },
+      {
+        "title": "스태프 모집 공고 게시",
+        "assignee": "최민재",
+        "due_date": "2027-01-11",
+        "evidence": [
+          "U61"
+        ]
+      },
+      {
+        "title": "팝업용 가용 재고 수량 확인 후 표로 공유",
+        "assignee": "최민재",
+        "due_date": "2027-01-12",
+        "evidence": [
+          "U65"
+        ]
+      }
+    ],
+    "next_agenda": [
+      {
+        "topic": "주말 운영 시간 연장 여부 (작년 주말 저녁 방문객 데이터 확인 후)",
+        "evidence": [
+          "U70"
+        ]
+      },
+      {
+        "topic": "비 오는 날 건물 앞 대기줄 대응 (천막 대여 vs 번호표)",
+        "evidence": [
+          "U73"
+        ]
+      }
+    ]
+  },
+  "approval": {
+    "decision": "approve",
+    "approver": "김도윤",
+    "decided_at": "2026-12-23T16:03:10+09:00",
+    "edited": false,
+    "final_speaker_map": null,
+    "final_action_items": null
+  },
+  "effects": [
+    {
+      "tool": "calendar",
+      "action": "create",
+      "external_id": "evt_1",
+      "status": "ok"
+    },
+    {
+      "tool": "calendar",
+      "action": "create",
+      "external_id": "evt_2",
+      "status": "ok"
+    },
+    {
+      "tool": "calendar",
+      "action": "create",
+      "external_id": "evt_3",
+      "status": "ok"
+    },
+    {
+      "tool": "calendar",
+      "action": "create",
+      "external_id": "evt_4",
+      "status": "ok"
+    },
+    {
+      "tool": "calendar",
+      "action": "create",
+      "external_id": "evt_5",
+      "status": "ok"
+    },
+    {
+      "tool": "calendar",
+      "action": "create",
+      "external_id": "evt_6",
+      "status": "ok"
+    },
+    {
+      "tool": "calendar",
+      "action": "create",
+      "external_id": "evt_7",
+      "status": "ok"
+    },
+    {
+      "tool": "calendar",
+      "action": "create",
+      "external_id": "evt_8",
+      "status": "ok"
+    },
+    {
+      "tool": "notion",
+      "action": "create",
+      "external_id": "page_1",
+      "status": "ok"
+    },
+    {
+      "tool": "notion",
+      "action": "create",
+      "external_id": "page_2",
+      "status": "ok"
+    },
+    {
+      "tool": "notion",
+      "action": "create",
+      "external_id": "page_3",
+      "status": "ok"
+    },
+    {
+      "tool": "notion",
+      "action": "create",
+      "external_id": "page_4",
+      "status": "ok"
+    },
+    {
+      "tool": "notion",
+      "action": "create",
+      "external_id": "page_5",
+      "status": "ok"
+    },
+    {
+      "tool": "notion",
+      "action": "create",
+      "external_id": "page_6",
+      "status": "ok"
+    },
+    {
+      "tool": "notion",
+      "action": "create",
+      "external_id": "page_7",
+      "status": "ok"
+    },
+    {
+      "tool": "notion",
+      "action": "create",
+      "external_id": "page_8",
+      "status": "ok"
+    },
+    {
+      "tool": "slack",
+      "action": "notify",
+      "external_id": "C0TEST:1767500000.000100",
+      "status": "ok"
+    }
+  ],
+  "final_status": "SUCCEEDED",
+  "metrics": {
+    "auto_seconds": 38.5,
+    "total_seconds": 220.0,
+    "llm_calls": 2,
+    "input_tokens": 9100,
+    "output_tokens": 1800,
+    "cost_usd": 0.03
+  },
+  "errors": [],
+  "scenario": "T1",
+  "fault_injection": null
+}
