@@ -55,7 +55,7 @@ main                 ← 최종 통합본 (PR + 1명 승인으로만 병합)
 │   └── youngmin/llm-extract   ← 작업 브랜치
 ├── main-jeonggi
 ├── main-hyeongu
-└── main-<팀장 이름>
+└── main-myeongseok
 ```
 
 | 브랜치 | 용도 | 병합 방법 |
@@ -74,7 +74,7 @@ main                 ← 최종 통합본 (PR + 1명 승인으로만 병합)
 | 이영민 | growthandy | `main-youngmin` |
 | 홍정기 | Jeong-Hong | `main-jeonggi` |
 | 정현구 | qwwe132 | `main-hyeongu` |
-| (팀장) | aiagentohms | `main-<이름>` |
+| 명석 (팀장) | aiagentohms | `main-myeongseok` |
 
 ## C2. 입력 전사본 — 👍 / 💬
 
