@@ -1,0 +1,73 @@
+from langgraph.types import interrupt
+
+from hyeongu.core.config import settings
+from hyeongu.evaluation.loader import load_meeting
+from hyeongu.extraction.llm import extract_with_llm
+from hyeongu.extraction.verifier import VerificationError, verify
+from hyeongu.workflow.state import State
+
+
+# 텍스트 -> 미팅 객체
+def load_node(state: State) -> dict:
+    meeting = load_meeting(state["meeting_id"])
+
+    return {"meeting": meeting}
+
+
+# 미팅 객체 -> 추출 객체
+def extract_node(state: State) -> dict:
+    extraction = extract_with_llm(state["meeting"])
+
+    return {"extraction": extraction, "attempts": state.get("attempts", 0) + 1}
+
+
+# 추출 형식 검증
+def verify_node(state: State) -> dict:
+    try:
+        verify(state["extraction"], state["meeting"])
+    except VerificationError as e:
+        return {"error": str(e)}
+
+    return {"error": None}
+
+
+# 사용자의 승인을 기다리는 노드
+def wait_approval_node(state: State) -> dict:
+    answer = interrupt(
+        {"tasks": [item.task for item in state["extraction"].action_items]}
+    )
+
+    return {"decision": answer["decision"]}
+
+
+# 사용자가 확정시 실행
+def execute_node(state: State) -> dict:
+    print("[Notion] 여기서 노션 연결")
+
+    return {"status": "SUCCEEDED"}
+
+
+# 사용자가 취소시 실행
+def reject_node(state: State) -> dict:
+    return {"status": "REJECTED"}
+
+
+# 사용자 선택에 따른 노드 분기 함수
+def route_approval(state: State) -> str:
+    return "execute" if state["decision"] == "approve" else "reject"
+
+
+# LLM 호출 실패시 호출
+def fail_node(state: State) -> dict:
+    return {"status": "FAILED"}
+
+
+# LLM 호출 성공 여부 분기 함수
+def route_check(state: State) -> str:
+
+    if state["error"] is None:
+        return "wait_approval"
+    if state["attempts"] < settings.max_attempts:
+        return "extract"
+
+    return "fail"

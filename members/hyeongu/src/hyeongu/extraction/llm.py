@@ -1,0 +1,65 @@
+from openai import OpenAI
+
+from hyeongu.core.config import settings
+from hyeongu.models import Extraction, Meeting
+
+INSTRUCTIONS = """회의 대본에서 할 일, 결정, 미결을 뽑는다.
+
+# 할 일 (action_items)
+- 본인이 하겠다고 했거나 부탁을 받아들였으면 status는 "확정"이다. 기한이 없어도 확정이다.
+- 하기로 했지만 맡을 사람이 없거나, 맡을 사람이 자리에 없어 수락하지 않았으면 "확인 필요"이다.
+- "시간 되면", "한번 찾아볼게요"처럼 할지 분명하지 않은 약속도 "확인 필요"이다. 이때도 owner는 말한 사람으로 적는다. "언제까지 확인하겠습니다"처럼 분명한 약속은 "확정"이다.
+- 이미 끝난 일, 취소된 일, "있으면 좋겠네요" 같은 의견, 답을 미룬 부탁은 할 일이 아니다.
+- 이미 맡은 일에 덧붙인 내용은 새 할 일로 만들지 않고 그 할 일에 합친다.
+- task는 대본을 안 읽은 사람도 알 수 있게 무엇에 대한 일인지까지 적는다.
+
+# 담당자와 기한 (owner, due)
+- owner는 참석자 명단의 이름과 똑같이 적는다. 명단에 없거나 모르면 null이다.
+- due는 회의 날짜를 기준으로 계산한다. 한 주는 월요일에 시작한다. 화요일에 말한 "다음 주 목요일"은 9일 뒤이다. "첫째 주"는 그 달 1일이 들어 있는 주이다.
+- "다음 주쯤"처럼 하루로 정해지지 않는 기한은 null이다.
+
+# 결정 (decisions)
+- 역할에 결정권자가 있으면 결정권자가 정했다고 말한 것만 적는다. 다른 사람들의 의견이 모였거나 마음에 든다고 한 것은 결정이 아니다.
+- 결정권자가 없는 회의에서는 다른 참석자가 반대하지 않은 말을 결정으로 본다.
+
+# 미결 (open_items)
+- 회의에서 다뤘지만 나중에 정하기로 했거나, 다른 정보가 있어야 정할 수 있다고 한 문제를 적는다.
+
+# 공통
+- 담당자, 기한, 할지 말지가 바뀌면 마지막에 한 말을 따른다.
+- 한 가지 일은 한 곳에만 적는다. 할 일로 적은 일을 "~하기로 했다"고 결정에 적거나, "확인한 뒤 정한다"고 미결에 적지 않는다. 답하기 전에 decisions와 open_items를 action_items와 비교해 같은 일이면 뺀다.
+- 담당자나 기한을 바꾼 말도 결정이 아니라 그 할 일의 값이다.
+- 다음 회의 날짜 안내는 어디에도 적지 않는다.
+- 모르는 값은 추측하지 않는다.
+- evidence는 대본에서 한 사람의 발언 일부를 글자 그대로 복사한다. 이름을 붙이거나, 요약하거나, 여러 발언을 합치지 않는다.
+- 담당자나 기한이 바뀌었으면 evidence는 바뀐 값을 말한 발언으로 적는다.
+"""
+
+
+def extract_with_llm(meeting: Meeting) -> Extraction:
+    client = OpenAI(
+        api_key=settings.openai_api_key.get_secret_value(),
+        timeout=settings.openai_timeout,
+        max_retries=0,
+    )
+    response = client.responses.parse(
+        model=settings.openai_model,
+        instructions=INSTRUCTIONS,
+        input=f"회의 날짜: {meeting.date}\n참석자와 역할: {meeting.attendees}\n\n대본:\n{meeting.transcript}",
+        text_format=Extraction,
+    )
+
+    if response.output_parsed is None:
+        raise ValueError("LLM이 추출하지 않음")
+
+    print(response.usage)
+
+    return response.output_parsed
+
+
+if __name__ == "__main__":
+    import sys
+
+    from hyeongu.evaluation.loader import load_meeting
+
+    print(extract_with_llm(load_meeting(sys.argv[1])).model_dump_json(indent=2))
