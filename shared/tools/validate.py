@@ -10,6 +10,7 @@
   - 회의 ID가 평가셋에 있는지, 입력 방식이 허용되는지 (M2·M3은 녹음부터만)
   - 담당자가 참석자 명단에 있는지, 기한이 회의 날짜보다 앞서지 않는지
   - 녹음부터(audio)면 화자 이름을 붙인 전사본(같은 이름의 .transcript.txt)이 있는지
+  - run.metrics.usage가 있으면 합계 칸(llm_calls, 토큰, cost_usd)이 usage의 합과 같은지
 
 내용이 맞는지(채점)는 검사하지 않습니다. 채점은 평가셋 README 3장을 따릅니다.
 """
@@ -25,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from pydantic import ValidationError  # noqa: E402
 
-from shared.schemas.result import ResultFile  # noqa: E402
+from shared.schemas.result import Metrics, ResultFile  # noqa: E402
 
 EVAL = ROOT / "shared" / "eval-set"
 PRACTICE = {"P1", "P2", "P3"}
@@ -37,6 +38,36 @@ TRANSCRIPT_LINE = re.compile(r"^\[\d{1,2}:\d{2}(:\d{2})?\]\s*[^:]+:\s*.+$")
 def meeting_info(mid: str) -> dict | None:
     p = EVAL / mid / "input.json"
     return json.loads(p.read_text(encoding="utf-8")) if p.exists() else None
+
+
+def check_usage_totals(mt: Metrics) -> list[str]:
+    """metrics.usage가 있으면 합계 칸이 usage의 합과 같은지 본다 (CONVENTION C4 "metrics 재는 법")."""
+    if not mt.usage:
+        return []
+    problems: list[str] = []
+
+    def token_sum(field: str) -> int | None:
+        vals = [getattr(u, field) for u in mt.usage if getattr(u, field) is not None]
+        return sum(vals) if vals else None
+
+    expected = {
+        "llm_calls": sum(u.calls for u in mt.usage if u.kind == "llm"),
+        "input_tokens": token_sum("input_tokens"),
+        "output_tokens": token_sum("output_tokens"),
+    }
+    for field, want in expected.items():
+        got = getattr(mt, field)
+        if got != want:
+            problems.append(f"metrics.{field}({got})가 usage 합({want})과 다름")
+
+    cost = round(sum(u.cost_usd for u in mt.usage), 6)
+    if mt.cost_usd is None or abs(mt.cost_usd - cost) > 1e-6:
+        problems.append(f"metrics.cost_usd({mt.cost_usd})가 usage 합({cost})과 다름")
+
+    keys = [(u.step, u.kind, u.provider, u.model, u.type) for u in mt.usage]
+    if len(keys) != len(set(keys)):
+        problems.append("metrics.usage에 (step, kind, provider, model, type)이 같은 줄이 여러 개: 한 줄로 합쳐 주세요")
+    return problems
 
 
 def check(path: Path) -> bool:
@@ -97,6 +128,8 @@ def check(path: Path) -> bool:
 
     if r.run.finished_at < r.run.started_at:
         problems.append("run.finished_at 이 started_at 보다 이름")
+
+    problems.extend(check_usage_totals(r.run.metrics))
 
     if problems:
         print(f"❌ {path}: {len(problems)}건")
