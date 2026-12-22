@@ -12,3 +12,6 @@ class State(InputState):
     extraction: Extraction
     decision: str
     status: str
+
+    attempts: int
+    error: str | None
