@@ -3,6 +3,7 @@ import time
 from langgraph.types import interrupt
 
 from hyeongu.core.config import settings
+from hyeongu.core.usage import as_invalid
 from hyeongu.evaluation.loader import load_meeting
 from hyeongu.extraction.cleaner import clean
 from hyeongu.extraction.llm import ExtractionError, extract_with_llm
@@ -20,15 +21,26 @@ def load_node(state: State) -> dict:
 # 미팅 객체 -> 추출 객체
 def extract_node(state: State) -> dict:
     attempts = state.get("attempts", 0) + 1
+    calls = state.get("calls", [])
     if attempts > 1:
         time.sleep(2 ** (attempts - 1))  # 2초, 4초
 
     try:
-        extraction = extract_with_llm(state["meeting"])
+        extraction, call = extract_with_llm(state["meeting"], attempts)
     except ExtractionError as e:
-        return {"error": str(e), "retryable": e.retryable, "attempts": attempts}
+        return {
+            "error": str(e),
+            "retryable": e.retryable,
+            "attempts": attempts,
+            "calls": [*calls, e.call],
+        }
 
-    return {"extraction": extraction, "error": None, "attempts": attempts}
+    return {
+        "extraction": extraction,
+        "error": None,
+        "attempts": attempts,
+        "calls": [*calls, call],
+    }
 
 
 # 추출 형식 검증
@@ -36,7 +48,12 @@ def verify_node(state: State) -> dict:
     try:
         verify(state["extraction"], state["meeting"])
     except VerificationError as e:
-        return {"error": str(e), "retryable": True}
+        *previous, last = state["calls"]
+        return {
+            "error": str(e),
+            "retryable": True,
+            "calls": [*previous, as_invalid(last)],
+        }
 
     return {"error": None}
 

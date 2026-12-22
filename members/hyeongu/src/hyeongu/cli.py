@@ -1,23 +1,32 @@
 """실행 명령: hyeongu P1 [--trial 1]"""
+
 import argparse
 from datetime import datetime
 from pathlib import Path
+from uuid import uuid4
+
+from langchain_core.runnables import RunnableConfig
 
 from hyeongu import ROOT
-from hyeongu.evaluation.loader import load_meeting
+from hyeongu.core.config import settings
 from hyeongu.evaluation.result import build_result, save
-from hyeongu.extraction.extractor import extract
-from hyeongu.extraction.verifier import verify
+from hyeongu.workflow.graph import build_graph
 
 
 def run(meeting_id: str, trial: int = 1) -> Path:
-    """workflow/graph.py가 완성되면 그래프 실행으로 바꾼다."""
     started_at = datetime.now().astimezone()
-    meeting = load_meeting(meeting_id)
-    extraction = extract(meeting)
-    verify(extraction, meeting)
+
+    thread_id = str(uuid4())
+    config: RunnableConfig = {
+        "configurable": {"thread_id": thread_id},
+        "recursion_limit": settings.recursion_limit,
+    }
+    graph = build_graph()
+
+    state = graph.invoke({"meeting_id": meeting_id}, config=config)
     finished_at = datetime.now().astimezone()
-    return save(build_result(meeting, extraction, trial, started_at, finished_at))
+
+    return save(build_result(state, trial, started_at, finished_at))
 
 
 def main() -> None:

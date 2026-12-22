@@ -1,6 +1,7 @@
 from typing import TypedDict
 
 from hyeongu.models import Extraction, Meeting
+from shared.schemas.result import UsageItem
 
 
 class InputState(TypedDict):
@@ -17,3 +18,5 @@ class State(InputState):
     error: str | None
 
     retryable: bool
+
+    calls: list[UsageItem]
