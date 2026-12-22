@@ -1,0 +1,5 @@
+langgraph>=1,<2
+openai>=2,<3
+pydantic>=2.7,<3
+python-dotenv>=1,<2
+pytest>=8,<10
