@@ -1,6 +1,6 @@
 {
   "meeting_id": "M6",
-  "version": "1.0",
+  "version": "1.1",
   "action_items": [
     {"id": "A1", "task": "결제 승인 API에 멱등 키 넣기", "must_include": ["결제 승인 API", "멱등 키"], "owner": "한지원", "due": "2027-03-19", "status": "확정", "due_text": "내일까지", "evidence": ["U08"]},
     {"id": "A2", "task": "결제 화면의 리다이렉트 오류 고치기", "must_include": ["리다이렉트 오류"], "owner": "한지연", "due": "2027-03-24", "status": "확정", "due_text": "다음 주 수요일까지", "evidence": ["U14", "U13"]},

@@ -1,6 +1,6 @@
 {
   "meeting_id": "P2",
-  "version": "1.0",
+  "version": "1.1",
   "action_items": [
     {"id": "A1", "task": "장소 후보 세 곳의 견적을 하루와 1박 두 가지로 받아 공유하기", "must_include": ["장소 견적", "공유"], "owner": "홍나래", "due": "2027-03-02", "status": "확정", "evidence": ["U10", "U04"]},
     {"id": "A2", "task": "하루와 1박 중 무엇이 좋은지 묻는 설문 올리기", "must_include": ["설문 올리기"], "owner": "구본혁", "due": "2027-02-24", "status": "확정", "due_text": "내일까지", "evidence": ["U09"]},
