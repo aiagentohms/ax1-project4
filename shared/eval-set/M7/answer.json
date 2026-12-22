@@ -1,0 +1,23 @@
+{
+  "meeting_id": "M7",
+  "version": "1.0",
+  "action_items": [
+    {"id": "A1", "task": "세 가지 안의 5년 치 비용 비교표를 만들어 공유하기", "must_include": ["5년 치 비용 비교표", "공유"], "owner": "허준영", "due": "2027-05-19", "status": "확정", "evidence": ["U26", "U59"]}
+  ],
+  "decisions": [],
+  "open_items": [
+    {"id": "O1", "text": "옮길지, 지금 건물에 남아 위층까지 쓸지", "evidence": ["U49", "U58"]},
+    {"id": "O2", "text": "옮긴다면 판교와 문정 중 어디로 갈지", "evidence": ["U13", "U58"]},
+    {"id": "O3", "text": "언제 옮길지", "evidence": ["U34", "U58"]},
+    {"id": "O4", "text": "자율 좌석제로 바꿀지", "evidence": ["U42", "U58"]},
+    {"id": "O5", "text": "출근 일수를 바꿀지", "evidence": ["U43", "U58"]}
+  ],
+  "not_decisions": [
+    {"text": "문정으로 이전", "reason": "말한 직후 취소함", "evidence": ["U11", "U13"]},
+    {"text": "자율 좌석제 도입", "reason": "결정권자의 취향일 뿐이라고 밝힘", "evidence": ["U40", "U42"]},
+    {"text": "이전 자체를 확정", "reason": "아직 아니라고 답함", "evidence": ["U48", "U49"]}
+  ],
+  "not_action_items": [
+    {"text": "건물주에게 연장 가능한지 묻기", "reason": "방법으로만 언급했고 아무도 맡지 않음", "evidence": ["U32"]}
+  ]
+}

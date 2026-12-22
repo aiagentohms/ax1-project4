@@ -1,0 +1,16 @@
+{
+  "meeting_id": "S1",
+  "title": "뉴스레터 발송 점검",
+  "date": "2027-01-12",
+  "meeting_type": "짧은 점검",
+  "attendees": [
+    {
+      "name": "정하윤",
+      "role": "콘텐츠"
+    },
+    {
+      "name": "오태경",
+      "role": "디자인"
+    }
+  ]
+}
