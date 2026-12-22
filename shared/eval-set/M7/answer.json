@@ -1,6 +1,6 @@
 {
   "meeting_id": "M7",
-  "version": "1.0",
+  "version": "1.1",
   "action_items": [
     {"id": "A1", "task": "세 가지 안의 5년 치 비용 비교표를 만들어 공유하기", "must_include": ["5년 치 비용 비교표", "공유"], "owner": "허준영", "due": "2027-05-19", "status": "확정", "evidence": ["U26", "U59"]}
   ],

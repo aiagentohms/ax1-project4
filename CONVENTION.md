@@ -31,7 +31,7 @@ ax1-project4/
 ├── CONVENTION.md        ← 이 문서
 ├── AGENTS.md            ← AI 코딩 도구 공통 규칙
 ├── shared/              ← 모두가 같이 쓰는 것 (main으로 PR해서만 수정)
-│   ├── eval-set/            평가셋 1.0 (README, check.py, 회의 14개)
+│   ├── eval-set/            평가셋 1.1 (README, check.py, 회의 14개)
 │   ├── schemas/result.py    결과 파일 형식
 │   └── tools/validate.py    결과 파일 검사기
 ├── members/<이름>/      ← 각자 워크플로우 (안은 자유)
@@ -57,7 +57,7 @@ main                 ← 최종 통합본 (PR + 1명 승인)
 - 남의 `main-<이름>`에는 merge하지 않습니다. (GitHub에서 막을 수 없어 팀 약속으로 지킵니다)
 - `shared/` 변경은 `main`으로 PR → 각자 `main`의 변경을 자기 `main-<이름>`으로 가져옵니다.
 
-## C2. 시험 데이터 = 평가셋 1.0 — 👍 / 💬
+## C2. 시험 데이터 = 평가셋 1.1 — 👍 / 💬
 
 `shared/eval-set/`을 그대로 씁니다. **평가셋 README를 꼭 읽어 주세요.**
 

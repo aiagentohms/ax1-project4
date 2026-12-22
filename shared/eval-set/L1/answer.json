@@ -1,6 +1,6 @@
 {
   "meeting_id": "L1",
-  "version": "1.0",
+  "version": "1.1",
   "action_items": [
     {"id": "A1", "task": "성수동 대관 계약서에 서명해 대관처로 보내기", "must_include": ["계약서 서명", "대관처 발송"], "owner": "최민재", "due": "2027-01-06", "status": "확정", "evidence": ["U55"]},
     {"id": "A2", "task": "예산안을 3,000만 원으로 고쳐 재무팀에 제출하기", "must_include": ["예산안 수정", "재무팀 제출"], "owner": "김도윤", "due": "2027-01-07", "status": "확정", "evidence": ["U109"]},
