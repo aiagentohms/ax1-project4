@@ -1,7 +1,7 @@
 from langgraph.types import interrupt
 
 from hyeongu.evaluation.loader import load_meeting
-from hyeongu.extraction.extractor import extract
+from hyeongu.extraction.llm import extract_with_llm
 from hyeongu.extraction.verifier import verify
 from hyeongu.workflow.state import State
 
@@ -13,7 +13,7 @@ def load_node(state: State) -> dict:
 
 
 def extract_node(state: State) -> dict:
-    extraction = extract(state["meeting"])
+    extraction = extract_with_llm(state["meeting"])
 
     return {"extraction": extraction}
 
