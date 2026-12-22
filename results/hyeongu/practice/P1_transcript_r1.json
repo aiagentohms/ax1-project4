@@ -1,0 +1,61 @@
+{
+  "meeting_id": "P1",
+  "input_mode": "transcript",
+  "action_items": [
+    {
+      "task": "회사 앞 한식집 예약",
+      "owner": "임준혁",
+      "due": "2027-02-05",
+      "status": "확정",
+      "evidence": "식당 예약은 제가 2월 5일 금요일까지 해 두겠습니다."
+    },
+    {
+      "task": "새로 입사하는 다른 한 분께 못 드시는 음식이 있는지 확인",
+      "owner": "배수현",
+      "due": "2027-02-10",
+      "status": "확정",
+      "evidence": "그럼 그분께는 제가 여쭤볼게요. 입사 서류 때문에 어차피 연락드려야 해서, 2월 10일 수요일까지 확인하겠습니다."
+    }
+  ],
+  "decisions": [
+    {
+      "text": "환영 점심 장소는 회사 앞 한식집",
+      "evidence": "그럼 장소는 회사 앞 한식집으로 정할게요."
+    }
+  ],
+  "open_items": [],
+  "run": {
+    "member": "hyeongu",
+    "trial": 1,
+    "practice": true,
+    "eval_set_version": "1.0",
+    "workflow_version": null,
+    "started_at": "2026-12-22T12:50:08.825283+09:00",
+    "finished_at": "2026-12-22T12:50:08.825893+09:00",
+    "models": [
+      {
+        "step": "extract",
+        "provider": "local",
+        "model": "fake",
+        "version": null,
+        "params": null,
+        "effort": null
+      }
+    ],
+    "metrics": {
+      "total_seconds": 0.00061,
+      "stt_seconds": null,
+      "llm_calls": 0,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "cost_usd": 0.0,
+      "usage": []
+    },
+    "audio_split": null,
+    "final_status": null,
+    "approval": null,
+    "effects": [],
+    "errors": [],
+    "notes": "가짜 LLM 고정 출력. 추출 성능 결과가 아님"
+  }
+}
