@@ -1,0 +1,27 @@
+{
+  "meeting_id": "M6",
+  "version": "1.0",
+  "action_items": [
+    {"id": "A1", "task": "결제 승인 API에 멱등 키 넣기", "must_include": ["결제 승인 API", "멱등 키"], "owner": "한지원", "due": "2027-03-19", "status": "확정", "due_text": "내일까지", "evidence": ["U08"]},
+    {"id": "A2", "task": "결제 화면의 리다이렉트 오류 고치기", "must_include": ["리다이렉트 오류"], "owner": "한지연", "due": "2027-03-24", "status": "확정", "due_text": "다음 주 수요일까지", "evidence": ["U14", "U13"]},
+    {"id": "A3", "task": "부분 환불과 쿠폰 환불 테스트 케이스 쓰기", "must_include": ["환불 테스트 케이스"], "owner": "오세린", "due": "2027-03-22", "status": "확정", "due_text": "다음 주 월요일까지", "evidence": ["U18"]},
+    {"id": "A4", "task": "PG사 웹훅에 서명 검증 넣기", "must_include": ["웹훅", "서명 검증"], "owner": "한지원", "due": "2027-03-29", "status": "확정", "due_text": "다다음 주 월요일까지", "evidence": ["U24"]},
+    {"id": "A5", "task": "결제 SDK를 4점대 버전으로 올리기", "must_include": ["결제 SDK", "4점대"], "owner": "한지연", "due": "2027-04-01", "status": "확정", "due_text": "오늘부터 딱 2주 뒤까지", "evidence": ["U30"]},
+    {"id": "A6", "task": "부하 테스트 결과를 정리해 공유하기", "must_include": ["부하 테스트 결과", "공유"], "owner": "오세린", "due": "2027-04-06", "status": "확정", "due_text": "배포 이틀 전까지", "evidence": ["U42", "U33"]},
+    {"id": "A7", "task": "PG사에 SLA 문서 요청하기", "must_include": ["PG사", "SLA 문서 요청"], "owner": "임도현", "due": "2027-03-31", "status": "확정", "due_text": "이달 말일까지", "evidence": ["U47"]},
+    {"id": "A8", "task": "고객센터 안내문을 써서 보내기", "must_include": ["고객센터 안내문"], "owner": "임도현", "due": "2027-04-02", "status": "확정", "due_text": "다음 달 첫째 주 금요일까지", "evidence": ["U49"]}
+  ],
+  "decisions": [
+    {"id": "D1", "text": "배포는 2027-04-08", "evidence": ["U33"]},
+    {"id": "D2", "text": "카나리 배포로 5%부터 시작", "evidence": ["U36"]},
+    {"id": "D3", "text": "결제 실패율이 1%를 넘으면 롤백", "evidence": ["U39"]}
+  ],
+  "open_items": [
+    {"id": "O1", "text": "간편결제를 한 곳 더 붙일지", "evidence": ["U56"]}
+  ],
+  "not_action_items": [
+    {"text": "중복 결제 환불", "reason": "이미 끝난 일", "evidence": ["U04"]},
+    {"text": "모니터링 대시보드 만들기", "reason": "이미 끝난 일", "evidence": ["U44"]},
+    {"text": "새 화면 캡처 준비", "reason": "이미 끝난 일", "evidence": ["U50"]}
+  ]
+}

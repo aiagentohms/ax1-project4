@@ -1,0 +1,15 @@
+{
+  "meeting_id": "P1",
+  "version": "1.0",
+  "action_items": [
+    {"id": "A1", "task": "회사 앞 한식집에 환영 점심 예약하기", "must_include": ["식당 예약"], "owner": "임준혁", "due": "2027-02-05", "status": "확정", "evidence": ["U06"]},
+    {"id": "A2", "task": "다른 신입 사원 한 명에게 못 먹는 음식 확인하기", "must_include": ["못 먹는 음식", "신입 사원에게 확인"], "owner": "배수현", "due": "2027-02-10", "status": "확정", "evidence": ["U10"]}
+  ],
+  "decisions": [
+    {"id": "D1", "text": "환영 점심 장소는 회사 앞 한식집", "evidence": ["U08"]}
+  ],
+  "open_items": [],
+  "not_action_items": [
+    {"text": "자리와 노트북 준비", "reason": "이미 끝난 일", "evidence": ["U02"]}
+  ]
+}
