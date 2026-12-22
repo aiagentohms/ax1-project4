@@ -1,8 +1,7 @@
 from openai import OpenAI
 
+from hyeongu.core.config import settings
 from hyeongu.models import Extraction, Meeting
-
-MODEL = "gpt-6-luna"
 
 INSTRUCTIONS = """회의 대본에서 할 일, 결정, 미결을 뽑는다.
 
@@ -38,9 +37,13 @@ INSTRUCTIONS = """회의 대본에서 할 일, 결정, 미결을 뽑는다.
 
 
 def extract_with_llm(meeting: Meeting) -> Extraction:
-    client = OpenAI(timeout=60, max_retries=0)
+    client = OpenAI(
+        api_key=settings.openai_api_key.get_secret_value(),
+        timeout=settings.openai_timeout,
+        max_retries=0,
+    )
     response = client.responses.parse(
-        model=MODEL,
+        model=settings.openai_model,
         instructions=INSTRUCTIONS,
         input=f"회의 날짜: {meeting.date}\n참석자와 역할: {meeting.attendees}\n\n대본:\n{meeting.transcript}",
         text_format=Extraction,
