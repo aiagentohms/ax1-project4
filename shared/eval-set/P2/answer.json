@@ -1,0 +1,26 @@
+{
+  "meeting_id": "P2",
+  "version": "1.0",
+  "action_items": [
+    {"id": "A1", "task": "장소 후보 세 곳의 견적을 하루와 1박 두 가지로 받아 공유하기", "must_include": ["장소 견적", "공유"], "owner": "홍나래", "due": "2027-03-02", "status": "확정", "evidence": ["U10", "U04"]},
+    {"id": "A2", "task": "하루와 1박 중 무엇이 좋은지 묻는 설문 올리기", "must_include": ["설문 올리기"], "owner": "구본혁", "due": "2027-02-24", "status": "확정", "due_text": "내일까지", "evidence": ["U09"]},
+    {"id": "A3", "task": "강사에게 워크숍 날 시간이 되는지 확인하기", "must_include": ["강사 일정 확인"], "owner": "안소희", "due": "2027-03-04", "status": "확정", "due_text": "다음 주 목요일까지", "evidence": ["U12"]},
+    {"id": "A4", "task": "워크숍 간식 준비하기", "must_include": ["간식 준비"], "owner": null, "due": null, "status": "확인 필요", "evidence": ["U20"]},
+    {"id": "A5", "task": "작년 워크숍 사진 찾아보기", "must_include": ["작년 사진 찾기"], "owner": "서정우", "due": null, "status": "확인 필요", "evidence": ["U22"]}
+  ],
+  "decisions": [
+    {"id": "D1", "text": "워크숍은 2027-03-26", "evidence": ["U03"]},
+    {"id": "D2", "text": "티셔츠는 만들지 않음", "evidence": ["U17"]}
+  ],
+  "open_items": [
+    {"id": "O1", "text": "하루로 할지 1박 2일로 할지", "evidence": ["U08"]},
+    {"id": "O2", "text": "세 후보 중 어느 장소로 할지", "evidence": ["U11"]}
+  ],
+  "superseded": [
+    {"text": "견적 기한 2월 26일", "final": "3월 2일", "evidence": ["U04", "U10"]}
+  ],
+  "not_action_items": [
+    {"text": "티셔츠 주문", "reason": "취소됨", "evidence": ["U17", "U18"]},
+    {"text": "보물찾기 준비", "reason": "지나가는 말", "evidence": ["U23", "U25"]}
+  ]
+}

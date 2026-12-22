@@ -1,0 +1,12 @@
+{
+  "meeting_id": "S2",
+  "version": "1.0",
+  "action_items": [],
+  "decisions": [],
+  "open_items": [],
+  "not_action_items": [
+    {"text": "고객 문의 답변", "reason": "이미 끝난 일", "evidence": ["U02"]},
+    {"text": "홈페이지 점검", "reason": "이미 끝난 일", "evidence": ["U04"]},
+    {"text": "배송 지연 대응", "reason": "걱정만 말했고 맡은 일이 없음", "evidence": ["U08"]}
+  ]
+}

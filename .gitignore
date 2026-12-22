@@ -10,3 +10,5 @@ venv/
 *.wav
 *.m4a
 *.mp3
+__MACOSX/
+.DS_Store
