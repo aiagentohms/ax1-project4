@@ -1,3 +1,5 @@
+import json
+
 from openai import (
     APIConnectionError,
     InternalServerError,
@@ -7,7 +9,9 @@ from openai import (
 )
 
 from hyeongu.core.config import settings
+from hyeongu.core.usage import as_invalid, error_call, received_call
 from hyeongu.models import Extraction, Meeting
+from shared.schemas.result import UsageItem
 
 INSTRUCTIONS = """회의 대본에서 할 일, 결정, 미결을 뽑는다.
 
@@ -43,40 +47,53 @@ INSTRUCTIONS = """회의 대본에서 할 일, 결정, 미결을 뽑는다.
 
 
 class ExtractionError(Exception):
-    def __init__(self, message: str, retryable: bool):
+    def __init__(self, message: str, retryable: bool, call: UsageItem):
         super().__init__(message)
         self.retryable = retryable  # 다시 해 볼 만한 오류인가
+        self.call = call  # 실패한 요청의 사용량
 
 
-def extract_with_llm(meeting: Meeting) -> Extraction:
+def extract_with_llm(meeting: Meeting, attempt: int) -> tuple[Extraction, UsageItem]:
+    model = settings.openai_model
     client = OpenAI(
         api_key=settings.openai_api_key.get_secret_value(),
         timeout=settings.openai_timeout,
         max_retries=0,
     )
 
+    # 1. 요청 보내기. 여기서 실패하면 응답을 못 받은 것
     try:
-        response = client.responses.parse(
-            model=settings.openai_model,
+        raw = client.responses.with_raw_response.parse(
+            model=model,
             instructions=INSTRUCTIONS,
             input=f"회의 날짜: {meeting.date}\n참석자와 역할: {meeting.attendees}\n\n대본:\n{meeting.transcript}",
             text_format=Extraction,
         )
     except (APIConnectionError, RateLimitError, InternalServerError) as e:
-        raise ExtractionError(f"일시적인 API 오류: {type(e).__name__}", True) from e
+        raise ExtractionError(
+            f"일시적인 API 오류: {type(e).__name__}", True, error_call("extract", model)
+        ) from e
 
     except OpenAIError as e:
-        raise ExtractionError(f"API 오류: {type(e).__name__}", False) from e
+        raise ExtractionError(
+            f"API 오류: {type(e).__name__}", False, error_call("extract", model)
+        ) from e
 
+    # 2. 답을 해석하기 전에 사용량부터 챙기기
+    call = received_call("extract", model, attempt, json.loads(raw.text)["usage"])
+
+    # 3. 답 해석
+    try:
+        parsed = raw.parse().output_parsed
     except ValueError as e:  # 답이 잘렸거나 형식이 깨짐
-        raise ExtractionError("LLM 답이 형식에 맞지 않음", True) from e
+        raise ExtractionError(
+            "LLM 답이 형식에 맞지 않음", True, as_invalid(call)
+        ) from e
 
-    if response.output_parsed is None:
-        raise ExtractionError("LLM이 추출하지 않음", True)
+    if parsed is None:
+        raise ExtractionError("LLM이 추출하지 않음", True, as_invalid(call))
 
-    print(response.usage)
-
-    return response.output_parsed
+    return parsed, call
 
 
 if __name__ == "__main__":
@@ -84,4 +101,6 @@ if __name__ == "__main__":
 
     from hyeongu.evaluation.loader import load_meeting
 
-    print(extract_with_llm(load_meeting(sys.argv[1])).model_dump_json(indent=2))
+    extraction, call = extract_with_llm(load_meeting(sys.argv[1]), attempt=1)
+    print(extraction.model_dump_json(indent=2))
+    print(call.model_dump_json(indent=2))
