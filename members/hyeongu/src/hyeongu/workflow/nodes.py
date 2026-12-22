@@ -4,6 +4,7 @@ from langgraph.types import interrupt
 
 from hyeongu.core.config import settings
 from hyeongu.evaluation.loader import load_meeting
+from hyeongu.extraction.cleaner import clean
 from hyeongu.extraction.llm import ExtractionError, extract_with_llm
 from hyeongu.extraction.verifier import VerificationError, verify
 from hyeongu.workflow.state import State
@@ -84,8 +85,15 @@ def route_check(state: State) -> str:
 # 추출 뒤 분기 함수
 def route_extract(state: State) -> str:
     if state["error"] is None:
-        return "verify"
+        return "clean"
     if state["retryable"] and state["attempts"] < settings.max_attempts:
         return "extract"
 
     return "fail"
+
+
+# LLM이 놓친 항목 직접 거르기
+def clean_node(state: State) -> dict:
+    clean_extraction = clean(state["extraction"], state["meeting"])
+
+    return {"extraction": clean_extraction}
