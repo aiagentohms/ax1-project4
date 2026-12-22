@@ -15,3 +15,5 @@ class State(InputState):
 
     attempts: int
     error: str | None
+
+    retryable: bool

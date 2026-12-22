@@ -1,8 +1,11 @@
+import time
+
 from langgraph.types import interrupt
 
 from hyeongu.core.config import settings
 from hyeongu.evaluation.loader import load_meeting
-from hyeongu.extraction.llm import extract_with_llm
+from hyeongu.extraction.cleaner import clean
+from hyeongu.extraction.llm import ExtractionError, extract_with_llm
 from hyeongu.extraction.verifier import VerificationError, verify
 from hyeongu.workflow.state import State
 
@@ -16,9 +19,16 @@ def load_node(state: State) -> dict:
 
 # 미팅 객체 -> 추출 객체
 def extract_node(state: State) -> dict:
-    extraction = extract_with_llm(state["meeting"])
+    attempts = state.get("attempts", 0) + 1
+    if attempts > 1:
+        time.sleep(2 ** (attempts - 1))  # 2초, 4초
 
-    return {"extraction": extraction, "attempts": state.get("attempts", 0) + 1}
+    try:
+        extraction = extract_with_llm(state["meeting"])
+    except ExtractionError as e:
+        return {"error": str(e), "retryable": e.retryable, "attempts": attempts}
+
+    return {"extraction": extraction, "error": None, "attempts": attempts}
 
 
 # 추출 형식 검증
@@ -26,7 +36,7 @@ def verify_node(state: State) -> dict:
     try:
         verify(state["extraction"], state["meeting"])
     except VerificationError as e:
-        return {"error": str(e)}
+        return {"error": str(e), "retryable": True}
 
     return {"error": None}
 
@@ -64,10 +74,26 @@ def fail_node(state: State) -> dict:
 
 # LLM 호출 성공 여부 분기 함수
 def route_check(state: State) -> str:
-
     if state["error"] is None:
         return "wait_approval"
-    if state["attempts"] < settings.max_attempts:
+    if state["retryable"] and state["attempts"] < settings.max_attempts:
         return "extract"
 
     return "fail"
+
+
+# 추출 뒤 분기 함수
+def route_extract(state: State) -> str:
+    if state["error"] is None:
+        return "clean"
+    if state["retryable"] and state["attempts"] < settings.max_attempts:
+        return "extract"
+
+    return "fail"
+
+
+# LLM이 놓친 항목 직접 거르기
+def clean_node(state: State) -> dict:
+    clean_extraction = clean(state["extraction"], state["meeting"])
+
+    return {"extraction": clean_extraction}

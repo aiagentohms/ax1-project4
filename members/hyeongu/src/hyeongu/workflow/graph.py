@@ -5,6 +5,7 @@ from langgraph.types import Command
 
 from hyeongu.core.config import settings
 from hyeongu.workflow.nodes import (
+    clean_node,
     execute_node,
     extract_node,
     fail_node,
@@ -12,6 +13,7 @@ from hyeongu.workflow.nodes import (
     reject_node,
     route_approval,
     route_check,
+    route_extract,
     verify_node,
     wait_approval_node,
 )
@@ -28,10 +30,12 @@ def build_graph():
     g.add_node(node="reject", action=reject_node)
     g.add_node(node="wait_approval", action=wait_approval_node)
     g.add_node("fail", fail_node)
+    g.add_node("clean", clean_node)
 
     g.add_edge(START, "load")
     g.add_edge("load", "extract")
-    g.add_edge("extract", "verify")
+    g.add_conditional_edges("extract", route_extract, ["clean", "extract", "fail"])
+    g.add_edge("clean", "verify")
     g.add_conditional_edges(
         "verify", route_check, path_map=["extract", "wait_approval", "fail"]
     )

@@ -1,4 +1,5 @@
 """여러 폴더가 함께 쓰는 타입."""
+
 from dataclasses import dataclass
 from datetime import date
 
