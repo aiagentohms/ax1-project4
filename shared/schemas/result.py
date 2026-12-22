@@ -22,7 +22,7 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
-EVAL_SET_VERSION = "1.0"
+EVAL_SET_VERSION = "1.1"
 
 
 class _Base(BaseModel):
