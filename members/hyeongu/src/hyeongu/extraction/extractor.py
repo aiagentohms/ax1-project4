@@ -1,4 +1,5 @@
 """할 일·결정·미결 추출. 지금은 고정 출력을 돌려주는 가짜 LLM이다."""
+
 from hyeongu.models import Extraction, Meeting
 
 FAKE_OUTPUTS = {
