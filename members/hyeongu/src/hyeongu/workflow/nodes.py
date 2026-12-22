@@ -1,11 +1,10 @@
 from langgraph.types import interrupt
 
+from hyeongu.core.config import settings
 from hyeongu.evaluation.loader import load_meeting
 from hyeongu.extraction.llm import extract_with_llm
 from hyeongu.extraction.verifier import VerificationError, verify
 from hyeongu.workflow.state import State
-
-MAX_ATTEMPTS = 3
 
 
 # 텍스트 -> 미팅 객체
@@ -68,7 +67,7 @@ def route_check(state: State) -> str:
 
     if state["error"] is None:
         return "wait_approval"
-    if state["attempts"] < MAX_ATTEMPTS:
+    if state["attempts"] < settings.max_attempts:
         return "extract"
 
     return "fail"

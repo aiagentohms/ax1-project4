@@ -3,6 +3,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command
 
+from hyeongu.core.config import settings
 from hyeongu.workflow.nodes import (
     execute_node,
     extract_node,
@@ -49,7 +50,7 @@ if __name__ == "__main__":
         print(f"=== {decision} ===")
         config: RunnableConfig = {
             "configurable": {"thread_id": decision},
-            "recursion_limit": 20,
+            "recursion_limit": settings.recursion_limit,
         }
         paused = graph.invoke({"meeting_id": "P2"}, config=config)
 
