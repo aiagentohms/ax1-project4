@@ -1,0 +1,31 @@
+{
+  "meeting_id": "M4",
+  "version": "1.0",
+  "action_items": [
+    {"id": "A1", "task": "알림이 두 번 오는 오류 고치기", "must_include": ["알림 오류 수정"], "owner": "권태윤", "due": "2027-03-16", "status": "확정", "evidence": ["U29", "U04"]},
+    {"id": "A2", "task": "스토어 소개 이미지 다섯 장을 새 화면으로 만들기", "must_include": ["스토어 소개 이미지"], "owner": "남가은", "due": "2027-03-17", "status": "확정", "evidence": ["U52", "U54", "U55"]},
+    {"id": "A3", "task": "출시 공지 글 초안 쓰기", "must_include": ["공지 글 초안"], "owner": "류현석", "due": "2027-03-18", "status": "확정", "evidence": ["U19", "U48", "U49"]},
+    {"id": "A4", "task": "스토어 심사용 설명 글 쓰기", "must_include": ["심사용 설명 글"], "owner": "송지우", "due": "2027-03-11", "status": "확정", "evidence": ["U22"]},
+    {"id": "A5", "task": "안내 화면 글자 크기를 키워 반영하기", "must_include": ["안내 화면", "글자 크기"], "owner": "남가은", "due": "2027-03-12", "status": "확정", "evidence": ["U08"]},
+    {"id": "A6", "task": "스토어 심사 제출하기", "must_include": ["심사 제출"], "owner": "권태윤", "due": "2027-03-19", "status": "확정", "evidence": ["U31"]}
+  ],
+  "decisions": [
+    {"id": "D1", "text": "출시일은 2027-03-29", "evidence": ["U43"]},
+    {"id": "D2", "text": "어두운 화면 모드는 이번 업데이트에서 제외", "evidence": ["U38"]},
+    {"id": "D3", "text": "홍보 영상은 만들지 않음", "evidence": ["U59"]},
+    {"id": "D4", "text": "이벤트 경품은 200명", "evidence": ["U65"]}
+  ],
+  "open_items": [],
+  "superseded": [
+    {"text": "알림 오류 수정 기한 3월 12일", "final": "3월 16일", "evidence": ["U04", "U29"]},
+    {"text": "소개 이미지 담당 류현석", "final": "남가은", "evidence": ["U13", "U54"]},
+    {"text": "공지 글 기한 3월 15일", "final": "3월 18일", "evidence": ["U46", "U48"]},
+    {"text": "심사용 설명 글 기한 3월 10일", "final": "3월 11일", "evidence": ["U22"]},
+    {"text": "출시일 3월 24일, 3월 31일", "final": "3월 29일", "evidence": ["U01", "U34", "U43"]},
+    {"text": "경품 300명", "final": "200명", "evidence": ["U62", "U65"]}
+  ],
+  "not_action_items": [
+    {"text": "홍보 영상 편집", "reason": "취소됨", "evidence": ["U15", "U59"]},
+    {"text": "어두운 화면 모드 만들기", "reason": "취소됨", "evidence": ["U38"]}
+  ]
+}
