@@ -1,4 +1,10 @@
-from openai import OpenAI
+from openai import (
+    APIConnectionError,
+    InternalServerError,
+    OpenAI,
+    OpenAIError,
+    RateLimitError,
+)
 
 from hyeongu.core.config import settings
 from hyeongu.models import Extraction, Meeting
@@ -36,21 +42,37 @@ INSTRUCTIONS = """회의 대본에서 할 일, 결정, 미결을 뽑는다.
 """
 
 
+class ExtractionError(Exception):
+    def __init__(self, message: str, retryable: bool):
+        super().__init__(message)
+        self.retryable = retryable  # 다시 해 볼 만한 오류인가
+
+
 def extract_with_llm(meeting: Meeting) -> Extraction:
     client = OpenAI(
         api_key=settings.openai_api_key.get_secret_value(),
         timeout=settings.openai_timeout,
         max_retries=0,
     )
-    response = client.responses.parse(
-        model=settings.openai_model,
-        instructions=INSTRUCTIONS,
-        input=f"회의 날짜: {meeting.date}\n참석자와 역할: {meeting.attendees}\n\n대본:\n{meeting.transcript}",
-        text_format=Extraction,
-    )
+
+    try:
+        response = client.responses.parse(
+            model=settings.openai_model,
+            instructions=INSTRUCTIONS,
+            input=f"회의 날짜: {meeting.date}\n참석자와 역할: {meeting.attendees}\n\n대본:\n{meeting.transcript}",
+            text_format=Extraction,
+        )
+    except (APIConnectionError, RateLimitError, InternalServerError) as e:
+        raise ExtractionError(f"일시적인 API 오류: {type(e).__name__}", True) from e
+
+    except OpenAIError as e:
+        raise ExtractionError(f"API 오류: {type(e).__name__}", False) from e
+
+    except ValueError as e:  # 답이 잘렸거나 형식이 깨짐
+        raise ExtractionError("LLM 답이 형식에 맞지 않음", True) from e
 
     if response.output_parsed is None:
-        raise ValueError("LLM이 추출하지 않음")
+        raise ExtractionError("LLM이 추출하지 않음", True)
 
     print(response.usage)
 

@@ -12,6 +12,7 @@ from hyeongu.workflow.nodes import (
     reject_node,
     route_approval,
     route_check,
+    route_extract,
     verify_node,
     wait_approval_node,
 )
@@ -31,7 +32,7 @@ def build_graph():
 
     g.add_edge(START, "load")
     g.add_edge("load", "extract")
-    g.add_edge("extract", "verify")
+    g.add_conditional_edges("extract", route_extract, ["verify", "extract", "fail"])
     g.add_conditional_edges(
         "verify", route_check, path_map=["extract", "wait_approval", "fail"]
     )
