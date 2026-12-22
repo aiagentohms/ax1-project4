@@ -1,0 +1,73 @@
+{
+  "meeting_id": "P1",
+  "input_mode": "transcript",
+  "action_items": [
+    {
+      "task": "회사 앞 한식집에 환영 점심 식당을 예약한다.",
+      "owner": "임준혁",
+      "due": "2027-02-05",
+      "status": "확정",
+      "evidence": "임준혁: 식당 예약은 제가 2월 5일 금요일까지 해 두겠습니다. 회사 앞 한식집에 큰 방이 있어요."
+    },
+    {
+      "task": "다른 신입 사원에게 못 먹는 음식이 있는지 확인한다.",
+      "owner": "배수현",
+      "due": "2027-02-10",
+      "status": "확정",
+      "evidence": "배수현: 그럼 그분께는 제가 여쭤볼게요. 입사 서류 때문에 어차피 연락드려야 해서, 2월 10일 수요일까지 확인하겠습니다."
+    }
+  ],
+  "decisions": [
+    {
+      "text": "환영 점심 장소를 회사 앞 한식집으로 정했다.",
+      "evidence": "배수현: 그럼 장소는 회사 앞 한식집으로 정할게요."
+    }
+  ],
+  "open_items": [],
+  "run": {
+    "member": "myeongseok",
+    "trial": 1,
+    "practice": true,
+    "eval_set_version": "1.1",
+    "workflow_version": "22572f9",
+    "started_at": "2026-12-22T05:56:13.007060Z",
+    "finished_at": "2026-12-22T05:56:19.541274Z",
+    "models": [
+      {
+        "step": "extract",
+        "provider": "openai",
+        "model": "gpt-6-luna",
+        "version": "gpt-6-luna",
+        "params": null,
+        "effort": "medium"
+      }
+    ],
+    "metrics": {
+      "total_seconds": 6.534449500031769,
+      "stt_seconds": null,
+      "llm_calls": 1,
+      "input_tokens": 1463,
+      "output_tokens": 541,
+      "cost_usd": 0.0004168,
+      "usage": [
+        {
+          "step": "extract",
+          "kind": "llm",
+          "provider": "openai",
+          "model": "gpt-6-luna",
+          "type": "ok",
+          "calls": 1,
+          "input_tokens": 1463,
+          "output_tokens": 541,
+          "cost_usd": 0.0004168
+        }
+      ]
+    },
+    "audio_split": null,
+    "final_status": "PLANNED",
+    "approval": null,
+    "effects": [],
+    "errors": [],
+    "notes": "로컬 전사본 연습. 승인·외부 등록은 아직 연결하지 않았습니다. 코드 식별: myeongseok-practice-v1 (미커밋 변경 포함)."
+  }
+}
