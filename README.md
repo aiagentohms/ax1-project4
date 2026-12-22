@@ -5,7 +5,7 @@
 
 👉 **먼저 읽을 것 두 가지**
 1. [CONVENTION.md](CONVENTION.md) — 팀 공통 규약 (저장소, 브랜치, 결과 파일)
-2. [shared/eval-set/README.md](shared/eval-set/README.md) — 평가셋 1.0 (입력, 출력, 채점, 실행 규칙)
+2. [shared/eval-set/README.md](shared/eval-set/README.md) — 평가셋 1.1 (입력, 출력, 채점, 실행 규칙)
 
 ## 처음 설정
 

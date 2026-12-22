@@ -1,6 +1,6 @@
 {
   "meeting_id": "M4",
-  "version": "1.0",
+  "version": "1.1",
   "action_items": [
     {"id": "A1", "task": "알림이 두 번 오는 오류 고치기", "must_include": ["알림 오류 수정"], "owner": "권태윤", "due": "2027-03-16", "status": "확정", "evidence": ["U29", "U04"]},
     {"id": "A2", "task": "스토어 소개 이미지 다섯 장을 새 화면으로 만들기", "must_include": ["스토어 소개 이미지"], "owner": "남가은", "due": "2027-03-17", "status": "확정", "evidence": ["U52", "U54", "U55"]},
