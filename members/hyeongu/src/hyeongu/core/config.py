@@ -19,6 +19,12 @@ class Settings(BaseSettings):
     langfuse_public_key: str | None = None
     langfuse_secret_key: SecretStr | None = None
     langfuse_base_url: str = "https://cloud.langfuse.com"
+    database_url: SecretStr | None = None
+    external_timeout: float = 10  # Notion, Calendar 요청 하나의 제한 시간(초)
+    external_max_attempts: int = 3
+    notion_token: SecretStr | None = None
+    notion_db_id: str | None = None  # 할 일 표
+    notion_meeting_db_id: str | None = None  # 회의 표
 
 
 settings = Settings()  # pyright: ignore[reportCallIssue]  # 값은 .env에서 채워진다

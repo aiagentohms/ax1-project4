@@ -2,13 +2,13 @@
 
 회의 전사본에서 할 일·결정·미결을 뽑고, 사람 승인 후 Notion·Calendar·Slack에 반영하는 LangGraph 워크플로우.
 
-> 2026-12-22 기준 추출·검증·승인 대기까지 동작한다. 외부 서비스 쓰기는 아직 없다.
+> 2026-12-23 기준 추출·검증·승인 대기, DB 저장, Notion 쓰기까지 동작한다. Calendar와 Slack은 아직 없다.
 
 ## 실행 방법
 
 Python 3.13과 uv가 필요하다. 모든 명령은 저장소 루트에서 실행한다.
 
-1. `members/hyeongu/.env.example`을 `members/hyeongu/.env`로 복사하고 `OPENAI_API_KEY`를 채운다. 지금은 이 값만 쓴다.
+1. `members/hyeongu/.env.example`을 `members/hyeongu/.env`로 복사하고 `OPENAI_API_KEY`를 채운다. 평가 실행에는 이 값만 있으면 된다.
 2. 평가셋 회의를 돌려 결과 파일을 만든다. 실제 OpenAI API를 호출한다.
 
 ```powershell
@@ -23,15 +23,40 @@ uv run --project members/hyeongu hyeongu P1 --trial 1
 $env:PYTHONIOENCODING='utf-8'; uv run --project members/hyeongu python shared/tools/validate.py results/hyeongu/practice/P1_transcript_r1.json
 ```
 
-승인과 거절까지 시험하려면(P2로 두 번 실행, 외부 쓰기는 출력만 함):
+### 승인과 거절까지 돌리기
+
+Docker가 필요하다. `.env`에 `POSTGRES_*`와 `DATABASE_URL`을 채우고 DB를 켠다. 승인하면 Notion에 실제로 쓴다. `.env`에 `NOTION_TOKEN`과 아래 두 표의 ID가 필요하고, 두 표에 같은 integration을 연결해야 한다.
+
+| 변수 | 표의 칸 |
+|---|---|
+| `NOTION_DB_ID` (할 일) | `제목`(제목), `담당자`(선택), `마감일`(날짜), `상태`(선택), `근거`(텍스트), `회의록 링크`(URL), `run_id`(텍스트), `run_item_key`(텍스트) |
+| `NOTION_MEETING_DB_ID` (회의) | `제목`(제목), `회의 날짜`(날짜), `참석자`(텍스트), `run_id`(텍스트) |
 
 ```powershell
-uv run --project members/hyeongu python -m hyeongu.workflow.graph
+docker compose -f members/hyeongu/compose.yaml up -d --wait
+```
+```powershell
+uv run --project members/hyeongu python -m hyeongu.workflow.runner start P2
+```
+
+출력된 실행 ID로 승인하거나(`approve`) 거절한다(`reject`). 프로그램을 껐다 켜도 이어진다.
+
+```powershell
+uv run --project members/hyeongu python -m hyeongu.workflow.runner resume <run_id> approve
+```
+```powershell
+uv run --project members/hyeongu python -m hyeongu.workflow.runner log <run_id>
+```
+
+승인한 뒤 쓰는 도중에 프로그램이 꺼졌으면(`EXECUTING`) 이어서 끝낸다. 이미 만든 것은 건너뛴다. 만들었는지 확인되지 않으면 `MANUAL_REQUIRED`로 끝난다.
+
+```powershell
+uv run --project members/hyeongu python -m hyeongu.workflow.runner continue <run_id>
 ```
 
 ## 도구와 모델
 
-- LangGraph(메모리 체크포인터), OpenAI SDK(Responses API, 구조화 출력), Pydantic
+- LangGraph(평가는 메모리, 승인 실행은 PostgreSQL 체크포인터), PostgreSQL 17, OpenAI SDK(Responses API, 구조화 출력), Pydantic
 - 추출 모델: OpenAI `gpt-6-luna`, reasoning effort는 모델 기본값(medium)
 
 비용은 2026-12-22 [공식 가격표](https://developers.openai.com/api/docs/pricing) 정가로 계산한다(100만 토큰당 달러).
@@ -52,12 +77,13 @@ load → extract → clean → verify → wait_approval → execute / reject
 - **clean:** 할 일과 근거가 같은 결정·미결을 빼고, 명단에 없는 담당자를 비운다.
 - **verify:** 근거가 대본에 있는지, 담당자가 참석자인지, 기한이 회의 날짜보다 빠르지 않은지 검사한다.
 - **wait_approval:** `interrupt()`로 멈춘다. 평가 실행은 여기서 멈춘 결과를 저장하고 끝난다.
+- **execute:** Notion에 회의 페이지(결정, 미결, 확인이 필요한 할 일)와 `확정` 할 일을 쓰고 다시 읽어 비교한다. 만든 페이지는 `external_items` 테이블에 적는다. 결과를 모르는 쓰기는 다시 보내지 않고 조회한다.
 
 설계 이유는 [docs/decisions.md](docs/decisions.md)에 있다.
 
 ## 아직 안 되는 것
 
-- Notion·Calendar·Slack 쓰기와 되돌리기
+- Calendar·Slack 쓰기
+- 실패했을 때 자동으로 되돌리기(Notion 페이지를 되돌리는 함수만 있다)
 - Slack 트리거, 승인 버튼, 승인자 확인
-- PostgreSQL 저장과 감사로그. 지금은 프로그램을 끄면 승인 대기가 사라진다
 - 녹음 파일 입력(audio 방식)
