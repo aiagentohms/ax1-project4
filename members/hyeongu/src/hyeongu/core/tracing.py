@@ -24,7 +24,7 @@ def tracing_callbacks() -> list:
 
 
 def flush_tracing() -> None:
-    langfuse = get_client()
+    if not settings.langfuse_public_key or not settings.langfuse_secret_key:
+        return
 
-    if langfuse.auth_check():
-        langfuse.flush()
+    get_client().flush()
