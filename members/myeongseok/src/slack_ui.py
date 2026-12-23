@@ -71,5 +71,5 @@ def accepted_modal() -> dict[str, Any]:
     return {"response_action": "update", "view": {
         "type": "modal", "title": plain("접수 승인 완료"), "close": plain("닫기"),
         "blocks": [{"type": "section", "text": plain(
-            "회의정보와 보관·분석 시작 승인을 저장했습니다. Drive 연결이 준비되면 파일을 보관하고 Slack으로 완료를 안내합니다. AI 분석은 연결 대기이며 업무 등록은 이후 별도 승인합니다.")}],
+            "회의정보와 보관·분석 시작 승인을 저장했습니다. 연결이 준비되면 Drive 보관 후 AI로 추출하고 이 채널의 접수 스레드에 결과를 안내합니다. 업무 등록은 이후 별도 승인합니다.")}],
     }}

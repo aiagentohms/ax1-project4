@@ -19,11 +19,18 @@ from .control import Store
 from .archive_store import ArchiveStore
 from .drive_api import DriveAPI, DriveSettings
 from .drive_worker import archive_one, notify_one
+from .extraction_store import ExtractionStore
+from .extraction_ui import result_modal
+from .extraction_worker import extract_one, notify_extraction
+from .live_extraction import LiveExtraction, LiveExtractor, live_openai_extractor
+from .review_store import Reviews
+from .review_ui import item_modal, final_modal, read_edit, queued_modal
+from .review_worker import review_one, notify_review
 from .slack_api import SlackAPI, SlackFailure, verify_signature
 from .slack_config import SlackSettings
 from .slack_intake import IntakeStore
 from .slack_ui import accepted_modal, meeting_modal, read_details, receipt
-from .workflow import MEMBER
+from .workflow import MEMBER, load_api_key
 
 
 async def quick(function: Any, *args: Any) -> Any:
@@ -64,7 +71,8 @@ async def process_one(intakes: IntakeStore, api: Any) -> bool:
 
 
 def create_app(settings: SlackSettings | None = None, api: Any = None,
-               store: Store | None = None, worker_enabled: bool = True, drive_api: Any = None) -> FastAPI:
+               store: Store | None = None, worker_enabled: bool = True, drive_api: Any = None,
+               extractor: LiveExtractor | None = None) -> FastAPI:
     settings = settings or SlackSettings.load()
     store = store or Store(MEMBER / "data" / "control.sqlite3")
     intakes = IntakeStore(store, settings)
@@ -77,6 +85,15 @@ def create_app(settings: SlackSettings | None = None, api: Any = None,
         except ValueError:
             # 설정 전에는 승인된 요청을 대기 상태로 보존합니다.
             pass
+    jobs = ExtractionStore(archives)
+    reviews = Reviews(jobs)
+    if extractor is None and worker_enabled and drive_api is not None:
+        try:
+            extractor = live_openai_extractor(load_api_key())
+        except ValueError:
+            pass
+    pipeline = (LiveExtraction(jobs, drive_api, extractor, store.path.with_name("live_checkpoints.sqlite3"))
+                if drive_api is not None and extractor is not None else None)
 
     async def worker() -> None:
         while True:
@@ -85,6 +102,11 @@ def create_app(settings: SlackSettings | None = None, api: Any = None,
                 if drive_api is not None:
                     processed = await archive_one(archives, api, drive_api) or processed
                     processed = await notify_one(archives, api) or processed
+                if pipeline is not None:
+                    processed = await extract_one(jobs, pipeline) or processed
+                    processed = await notify_extraction(jobs, api) or processed
+                processed = await review_one(reviews) or processed
+                processed = await notify_review(reviews, api) or processed
             except Exception:
                 processed = False
             await asyncio.sleep(0.1 if processed else 1.0)
@@ -100,6 +122,8 @@ def create_app(settings: SlackSettings | None = None, api: Any = None,
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.intakes = intakes
+    app.state.extractions = jobs
+    app.state.reviews = reviews
 
     @app.middleware("http")
     async def slack_deadline(request: Request, call_next: Any):
@@ -154,6 +178,39 @@ def create_app(settings: SlackSettings | None = None, api: Any = None,
             actor = payload["user"]["id"]
             if payload.get("type") == "block_actions":
                 action = payload["actions"][0]
+                if action.get("action_id") == "extraction_view":
+                    channel = payload.get("channel", {}).get("id")
+                    if ((channel is not None and channel != settings.channel)
+                            or (channel is None and payload.get("view", {}).get("callback_id") != "extraction_result")):
+                        raise HTTPException(403, "허용된 결과 화면이 아닙니다.")
+                    value = json.loads(action["value"])
+                    job = await quick(jobs.can_view, value["id"], actor)
+                    review = await quick(reviews.snapshot, value["id"], actor)
+                    view = result_modal(job, int(value.get("page", 0)), review)
+                    try:
+                        if payload.get("view", {}).get("callback_id") == "extraction_result":
+                            # https://docs.slack.dev/reference/methods/views.update/
+                            await asyncio.wait_for(api.call("views.update", view_id=payload["view"]["id"],
+                                hash=payload["view"]["hash"], view=view), timeout=1.5)
+                        else:
+                            await asyncio.wait_for(api.call("views.open", trigger_id=payload["trigger_id"], view=view), timeout=1.5)
+                    except (SlackFailure, asyncio.TimeoutError):
+                        raise HTTPException(503, "결과창을 열지 못했습니다. 버튼을 다시 눌러 주세요.") from None
+                    return JSONResponse({"ok": True})
+                if action.get("action_id") in {"review_edit", "review_final"}:
+                    if payload.get("view", {}).get("callback_id") != "extraction_result":
+                        raise HTTPException(403, "허용된 검토 화면이 아닙니다.")
+                    value = json.loads(action["value"])
+                    mode = "item" if action["action_id"] == "review_edit" else "final"
+                    nonce, snapshot = await quick(reviews.open_form, value["id"], actor,
+                        int(value["version"]), mode, payload["view"]["id"], value.get("position"))
+                    view = item_modal(snapshot, int(value["position"]), nonce) if mode == "item" else final_modal(snapshot, nonce)
+                    try:
+                        await asyncio.wait_for(api.call("views.update", view_id=payload["view"]["id"],
+                            hash=payload["view"]["hash"], view=view), timeout=1.5)
+                    except (SlackFailure, asyncio.TimeoutError):
+                        raise HTTPException(503, "검토창을 열지 못했습니다. 결과를 다시 열어 주세요.") from None
+                    return JSONResponse({"ok": True})
                 if action.get("action_id") != "intake_info":
                     return JSONResponse({"ok": True})
                 if payload.get("channel", {}).get("id") != settings.channel:
@@ -169,6 +226,27 @@ def create_app(settings: SlackSettings | None = None, api: Any = None,
                     raise HTTPException(503, "입력창을 열지 못했습니다. 버튼을 다시 눌러 주세요.") from None
                 await quick(intakes.save_view, result["view"]["id"], row["id"], actor, row["version"])
                 return JSONResponse({"ok": True})
+            if payload.get("type") == "view_submission" and payload["view"].get("callback_id") in {"review_item", "review_final"}:
+                view = payload["view"]
+                mode = view["callback_id"]
+                try:
+                    if mode == "review_item":
+                        edit = read_edit(view["state"]["values"])
+                        intake = await quick(reviews.save_item, view["private_metadata"], view["id"], actor, edit)
+                        job = await quick(jobs.can_view, intake, actor)
+                        snapshot = await quick(reviews.snapshot, intake, actor)
+                        response_view = result_modal(job, 0, snapshot)
+                    else:
+                        selection = view["state"]["values"]["confirm"]["value"].get("selected_option") or {}
+                        if selection.get("value") != "approve":
+                            raise ValueError("최종 승인 확인을 선택해 주세요.")
+                        await quick(reviews.queue_approval, view["private_metadata"], view["id"], actor)
+                        response_view = queued_modal()
+                    return JSONResponse({"response_action": "update", "view": response_view})
+                except (ValueError, KeyError, TypeError):
+                    return JSONResponse({"response_action": "errors", "errors": {
+                        "disposition" if mode == "review_item" else "confirm":
+                        "항목·담당자·기한·최신 화면 여부를 확인해 주세요. 이미 수정·승인했다면 결과를 다시 열어 주세요."}})
             if payload.get("type") == "view_submission" and payload["view"].get("callback_id") == "meeting_intake":
                 try:
                     details = read_details(payload["view"]["state"]["values"])

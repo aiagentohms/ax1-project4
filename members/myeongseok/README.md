@@ -6,7 +6,7 @@
 다음 단계의 로컬 기반으로 영속 승인·예산·알림 큐를 추가했습니다. 전체 계획은 [구현 계획](docs/implementation_plan.md), 무료 시연은 [승인·예산 안내](docs/control_demo.md)를 참고합니다.
 실제 Slack 접수·사람 승인·Google Drive 보관·Slack 완료 안내까지 확인했습니다. Notion·Calendar 등록은 아직 구현하지 않았습니다.
 
-Slack 접수 HTTP 서버와 회의정보 입력창은 [Slack 연결 안내](docs/slack_setup.md), 승인 후 보관은 [Drive 연결 안내](docs/drive_setup.md)를 따릅니다. 운영 전사본의 AI 분석과 최종 업무 승인 연결, Drive 직접 업로드 감지는 후속 단계입니다.
+Slack 접수 HTTP 서버와 회의정보 입력창은 [Slack 연결 안내](docs/slack_setup.md), 승인 후 보관은 [Drive 연결 안내](docs/drive_setup.md)를 따릅니다. [운영 전사본 AI 추출·Slack 결과 보기](docs/live_extraction.md)까지 실제 가상 전사본으로 확인했습니다. [항목별 검토·최종 승인](docs/human_review.md)도 연결했으며, 실제 업무 등록과 Drive 직접 업로드 감지는 후속 단계입니다.
 
 ## 실행 준비
 
@@ -144,7 +144,7 @@ Standard 요청으로 실행하며 캐시 읽기를 반영합니다. 별도의 �
 ## 자동 검사
 
 Google Drive 보관 연결은 [설정 안내](docs/drive_setup.md)를 따릅니다. 개인 Google 계정으로 로그인하고 앱 전용 폴더를 사용합니다.
-Slack에서 보관·분석 시작을 승인한 `.txt`·`.md`만 Drive에 보관하며, AI 분석과 업무 등록은 아직 연결하지 않았습니다.
+Slack에서 보관·분석 시작을 승인한 `.txt`·`.md`만 Drive에 보관하고 AI 추출 후 검토 대기로 저장합니다. 실제 업무 등록은 아직 연결하지 않았습니다.
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest members/myeongseok/tests -q -p no:cacheprovider
