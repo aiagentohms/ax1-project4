@@ -15,7 +15,13 @@ Python 3.13과 uv가 필요하다. 모든 명령은 저장소 루트에서 실�
 uv run --project members/hyeongu hyeongu P1 --trial 1
 ```
 
-결과는 `results/hyeongu/`(연습용은 `practice/`)에 저장된다. 같은 회차로 다시 돌리면 덮어쓴다.
+결과는 `results/hyeongu/`(연습용은 `practice/`)에 저장된다. 이미 있는 회차는 다시 돌리지 않는다. 연습용만 `--overwrite`로 덮어쓸 수 있다.
+
+최종용 전사본 27회는 한 번에 돌린다. 도중에 멈추면 다시 실행한다. 결과가 있는 회차는 건너뛴다.
+
+```powershell
+$env:PYTHONIOENCODING='utf-8'; uv run --project members/hyeongu python -m hyeongu.evaluation.final
+```
 
 3. 결과 파일을 검사한다.
 

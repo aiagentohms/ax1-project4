@@ -13,7 +13,7 @@ class Settings(BaseSettings):
 
     openai_api_key: SecretStr  # 기본값이 없으면 필수. 없으면 시작할 때 오류
     openai_model: str = "gpt-6-luna"
-    openai_timeout: float = 60
+    openai_timeout: float = 180  # 1시간 회의(L2)는 응답이 60초를 넘을 수 있다
     max_attempts: int = 3
     recursion_limit: int = 20
     langfuse_public_key: str | None = None
