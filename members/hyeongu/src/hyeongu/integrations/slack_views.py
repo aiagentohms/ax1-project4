@@ -38,8 +38,6 @@ def approval_blocks(
     deciders = [name for name, role in meeting.attendees.items() if DECIDER in role]
     people = f"승인자: <@{approver_id}> · 결정권자: {escape(', '.join(deciders) or '없음')}"
     blocks = [section(f"*{escape(meeting.title)}* · {meeting.date}\n{people}")]
-    if warning:
-        blocks.insert(0, section(f"⚠️ {warning}"))
     blocks += list_sections(f"*등록할 할 일 {len(confirmed)}개*", confirmed)
 
     if unclear and waiting:
@@ -58,6 +56,9 @@ def approval_blocks(
     # 승인하면 회의 페이지에 적히므로, 할 일이 아니어도 보고 승인하게 한다
     blocks.append(note_section("결정", extraction.decisions))
     blocks.append(note_section("미결", extraction.open_items))
+
+    if warning:  # 누르기 직전에 보이게 버튼 바로 위에 둔다
+        blocks.append(section(f"⚠️ {warning}"))
 
     if waiting:
         blocks.append(
