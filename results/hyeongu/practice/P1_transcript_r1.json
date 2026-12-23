@@ -10,7 +10,7 @@
       "evidence": "식당 예약은 제가 2월 5일 금요일까지 해 두겠습니다."
     },
     {
-      "task": "두 번째 신입 사원에게 못 먹는 음식이 있는지 확인한다",
+      "task": "다른 신입 사원이 못 먹는 음식이 있는지 확인한다",
       "owner": "배수현",
       "due": "2027-02-10",
       "status": "확정",
@@ -19,7 +19,11 @@
   ],
   "decisions": [
     {
-      "text": "신입 사원 환영 점심 장소는 회사 앞 한식집으로 정한다.",
+      "text": "신입 사원 환영 점심은 첫 출근일에 함께 먹는다",
+      "evidence": "점심은 첫날 다 같이 먹으면 좋겠는데, 몇 명이나 될까요?"
+    },
+    {
+      "text": "환영 점심 장소는 회사 앞 한식집으로 한다",
       "evidence": "그럼 장소는 회사 앞 한식집으로 정할게요."
     }
   ],
@@ -29,9 +33,9 @@
     "trial": 1,
     "practice": true,
     "eval_set_version": "1.1",
-    "workflow_version": "336f7d3",
-    "started_at": "2026-12-22T17:55:19.368464+09:00",
-    "finished_at": "2026-12-22T17:55:24.680438+09:00",
+    "workflow_version": "19fdb25",
+    "started_at": "2026-12-23T14:19:32.980093+09:00",
+    "finished_at": "2026-12-23T14:19:40.948414+09:00",
     "models": [
       {
         "step": "extract",
@@ -43,12 +47,12 @@
       }
     ],
     "metrics": {
-      "total_seconds": 5.311974,
+      "total_seconds": 7.968321,
       "stt_seconds": null,
       "llm_calls": 1,
-      "input_tokens": 1457,
-      "output_tokens": 456,
-      "cost_usd": 0.000243,
+      "input_tokens": 1475,
+      "output_tokens": 1126,
+      "cost_usd": 0.000578,
       "usage": [
         {
           "step": "extract",
@@ -57,9 +61,9 @@
           "model": "gpt-6-luna",
           "type": "ok",
           "calls": 1,
-          "input_tokens": 1457,
-          "output_tokens": 456,
-          "cost_usd": 0.00024284
+          "input_tokens": 1475,
+          "output_tokens": 1126,
+          "cost_usd": 0.00057802
         }
       ]
     },

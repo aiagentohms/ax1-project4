@@ -9,7 +9,9 @@ from hyeongu.models import Extraction, Meeting
 from shared.schemas.result import ActionItem, Note
 
 MAX_TEXT = 2900  # section 하나는 3,000자까지
-MAX_CHOICES = 35  # 메시지 하나는 블록 50개까지라, 담당자를 고를 수 있는 할 일 수를 제한한다
+MAX_CHOICES = 35  # 메시지 하나는 블록 50개까지라, 선택 칸을 붙이는 할 일 수를 제한한다
+REGISTER, SKIP = "register", "skip"
+NO_OWNER = "-"  # 담당자 칸의 `미등록`. 이름과 헷갈리지 않는 값이다
 
 STATUS_TEXT = {
     "EXECUTING": "⏳ 등록하는 중",
@@ -26,32 +28,46 @@ def approval_blocks(
     approver_id: str,
     meeting: Meeting,
     extraction: Extraction,
+    excluded: list[str],
     decided_at: datetime | None,
     warning: str | None = None,
 ) -> list[dict[str, Any]]:
     """승인 대기면 버튼이 있고, 처리했으면 버튼 대신 결과가 있다."""
     waiting = status == "WAITING_APPROVAL"
     items = list(enumerate(extraction.action_items, start=1))
-    confirmed = [item for _, item in items if item.status == "확정"]
+    skipped = [item for number, item in items if str(number) in excluded]
+    items = [(number, item) for number, item in items if str(number) not in excluded]
+    confirmed = [(number, item) for number, item in items if item.status == "확정"]
     unclear = [(number, item) for number, item in items if item.status != "확정"]
 
     deciders = [name for name, role in meeting.attendees.items() if DECIDER in role]
     people = f"승인자: <@{approver_id}> · 결정권자: {escape(', '.join(deciders) or '없음')}"
     blocks = [section(f"*{escape(meeting.title)}* · {meeting.date}\n{people}")]
-    blocks += list_sections(f"*등록할 할 일 {len(confirmed)}개*", confirmed)
+    title = f"*등록할 할 일 {len(confirmed)}개*"
+    # 담당자 칸을 먼저 채우고 남는 만큼 등록 칸을 붙인다
+    room = MAX_CHOICES - min(len(unclear), MAX_CHOICES) if waiting else 0
+    selectable, fixed = confirmed[:room], [item for _, item in confirmed[room:]]
+
+    if selectable:
+        blocks.append(section(f"{title}\n뺄 것은 `미등록`으로 바꿔 주세요."))
+        blocks += [register_choice(number, item) for number, item in selectable]
+        title = f"*아래 {len(fixed)}개는 여기서 뺄 수 없습니다. 승인하면 등록합니다.*"
+
+    if fixed or not selectable:
+        blocks += list_sections(title, fixed)
 
     if unclear and waiting:
         guide = "담당자를 고른 것만 함께 등록합니다."
         blocks.append(section(f"*확인이 필요한 할 일 {len(unclear)}개*\n{guide}"))
         names = list(meeting.attendees)
-        blocks += [choice(number, item, names) for number, item in unclear[:MAX_CHOICES]]
+        blocks += [owner_choice(number, item, names) for number, item in unclear[:MAX_CHOICES]]
 
         if len(unclear) > MAX_CHOICES:
             rest = len(unclear) - MAX_CHOICES
             blocks.append(section(f"외 {rest}개는 여기서 고를 수 없습니다. 회의 페이지에 남습니다."))
-    elif unclear:
-        title = f"*등록하지 않은 할 일 {len(unclear)}개*"
-        blocks += list_sections(title, [item for _, item in unclear])
+    elif unclear or skipped:
+        left = skipped + [item for _, item in unclear]
+        blocks += list_sections(f"*등록하지 않은 할 일 {len(left)}개*", left)
 
     # 승인하면 회의 페이지에 적히므로, 할 일이 아니어도 보고 승인하게 한다
     blocks.append(note_section("결정", extraction.decisions))
@@ -105,33 +121,62 @@ def note_section(title: str, notes: list[Note]) -> dict[str, Any]:
     return section(text)
 
 
-def choice(number: int, item: ActionItem, names: list[str]) -> dict[str, Any]:
-    """담당자를 고르는 칸이 붙은 할 일. 고른 값은 승인 버튼을 누를 때 함께 온다."""
-    text = f"{describe(item)}\n> {escape(item.evidence)}"[:MAX_TEXT]
+def register_choice(number: int, item: ActionItem) -> dict[str, Any]:
+    """등록할지 고르는 칸이 붙은 확정 할 일."""
+    options = [("등록", REGISTER), ("미등록", SKIP)]
+
+    return choice("register", number, describe(item), options)
+
+
+def owner_choice(number: int, item: ActionItem, names: list[str]) -> dict[str, Any]:
+    """담당자를 고르는 칸이 붙은 할 일. 담당자를 고르면 등록한다."""
+    text = f"{describe(item)}\n> {escape(item.evidence)}"
+    options = [("미등록", NO_OWNER), *((name, name) for name in names[:99])]
+
+    return choice("owner", number, text, options)
+
+
+def choice(kind: str, number: int, text: str, options: list[tuple[str, str]]) -> dict[str, Any]:
+    """선택 칸이 붙은 할 일. 첫 선택지가 기본값이고, 고른 값은 승인 버튼을 누를 때 함께 온다."""
+    menu = [{"text": plain(label[:75]), "value": value} for label, value in options]
 
     return {
-        **section(text),
-        "block_id": f"owner:{number}",
+        **section(text[:MAX_TEXT]),
+        "block_id": f"{kind}:{number}",
         "accessory": {
             "type": "static_select",
-            "action_id": "owner",
-            "placeholder": plain("담당자 선택"),
-            "options": [{"text": plain(name[:75]), "value": name} for name in names[:100]],
+            "action_id": kind,
+            "options": menu,
+            "initial_option": menu[0],
         },
     }
 
 
 def chosen_owners(payload: dict[str, Any]) -> dict[str, str]:
-    """버튼을 누를 때 함께 온 담당자 선택. 할 일 번호 → 이름."""
-    owners = {}
+    """고른 담당자. 할 일 번호 → 이름."""
+    chosen = chosen_values(payload, "owner")
+
+    return {number: name for number, name in chosen.items() if name != NO_OWNER}
+
+
+def chosen_excluded(payload: dict[str, Any]) -> list[str]:
+    """`미등록`으로 바꾼 확정 할 일의 번호."""
+    chosen = chosen_values(payload, "register")
+
+    return [number for number, value in chosen.items() if value == SKIP]
+
+
+def chosen_values(payload: dict[str, Any], kind: str) -> dict[str, str]:
+    """버튼을 누를 때 함께 온 선택 칸의 값. 할 일 번호 → 값."""
+    values = {}
 
     for block_id, actions in payload.get("state", {}).get("values", {}).items():
-        kind, _, number = block_id.partition(":")
-        selected = actions.get("owner", {}).get("selected_option")
-        if kind == "owner" and selected:
-            owners[number] = selected["value"]
+        block_kind, _, number = block_id.partition(":")
+        selected = actions.get(kind, {}).get("selected_option")
+        if block_kind == kind and selected:
+            values[number] = selected["value"]
 
-    return owners
+    return values
 
 
 def describe(item: ActionItem) -> str:

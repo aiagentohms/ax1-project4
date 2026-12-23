@@ -73,7 +73,11 @@ def wait_approval_node(state: State) -> dict:
         {"tasks": [item.task for item in state["extraction"].action_items]}
     )
 
-    return {"decision": answer["decision"], "owners": answer.get("owners", {})}
+    return {
+        "decision": answer["decision"],
+        "owners": answer.get("owners", {}),
+        "excluded": answer.get("excluded", []),
+    }
 
 
 # 사용자가 확정시 실행
@@ -82,10 +86,11 @@ def execute_node(state: State, runtime: Runtime[Context]) -> dict:
     pool, run_id = runtime.context.pool, runtime.context.run_id
     config = notion.require_settings()
     extraction = apply_owners(state["extraction"], state["owners"])
+    excluded = state.get("excluded", [])  # 이 칸이 생기기 전에 멈춘 실행에는 없다
     confirmed = [
         (number, item)
         for number, item in enumerate(extraction.action_items, start=1)
-        if item.status == "확정"
+        if item.status == "확정" and str(number) not in excluded
     ]
 
     # 쓰기 전에 Notion 표 두 개와 캘린더를 모두 확인한다

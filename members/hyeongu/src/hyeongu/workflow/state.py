@@ -24,6 +24,7 @@ class State(InputState):
     extraction: Extraction
     decision: str
     owners: dict[str, str]  # 승인자가 지정한 담당자. 할 일 번호 → 이름
+    excluded: list[str]  # 승인자가 `미등록`으로 바꾼 할 일 번호
     status: str
 
     attempts: int

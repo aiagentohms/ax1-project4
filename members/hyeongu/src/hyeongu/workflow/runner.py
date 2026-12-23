@@ -17,8 +17,8 @@ from hyeongu.core.db import Pool, create_checkpointer, open_pool
 from hyeongu.core.runs import change_status, create_run, get_run, get_status, run_lock
 from hyeongu.integrations import calendar, notion, slack
 from hyeongu.workflow.approval import (
+    choice_error,
     find_approval,
-    owners_error,
     refresh_approval,
     send_approval,
 )
@@ -143,13 +143,18 @@ def notify(run_id: UUID) -> bool:
 
 
 def resume(
-    run_id: UUID, decision: str, actor: str, owners: dict[str, str] | None = None
+    run_id: UUID,
+    decision: str,
+    actor: str,
+    owners: dict[str, str] | None = None,
+    excluded: list[str] | None = None,
 ) -> tuple[bool, str | None]:
     """승인이나 거절을 반영하고 이어서 끝낸다. 받아들일 수 없으면 False.
 
-    actor는 승인자의 Slack 사용자 ID, owners는 지정한 담당자(할 일 번호 → 이름).
+    actor는 승인자의 Slack 사용자 ID, owners는 지정한 담당자(할 일 번호 → 이름),
+    excluded는 등록하지 않을 확정 할 일의 번호.
     """
-    owners = owners or {}
+    answer = {"decision": decision, "owners": owners or {}, "excluded": excluded or []}
     status = "EXECUTING" if decision == "approve" else "REJECTED"
 
     if decision == "approve":
@@ -168,9 +173,13 @@ def resume(
 
         state = load_state(pool, run_id) if run else {}
 
-        if owners and (error := owners_error(state["extraction"], state["meeting"], owners)):
-            refuse(pool, run_id, "approval", actor, error)
-            return False, get_status(pool, run_id)
+        if owners or excluded:
+            error = choice_error(
+                state["extraction"], state["meeting"], answer["owners"], answer["excluded"]
+            )
+            if error:
+                refuse(pool, run_id, "approval", actor, error)
+                return False, get_status(pool, run_id)
 
         # 그래프를 잇기 전에 상태부터 바꾼다. 동시에 눌러도 하나만 통과한다 (T5)
         accepted = change_status(
@@ -179,14 +188,13 @@ def resume(
             status,
             "approval",
             actor=actor,
-            detail={"decision": decision, "owners": owners},
+            detail=answer,
         )
 
         if accepted:
             refresh_approval(pool, run_id, state)  # 버튼부터 없앤다
 
             try:
-                answer = {"decision": decision, "owners": owners}
                 run_graph(pool, run_id, Command(resume=answer))
             finally:
                 if decision == "approve":  # 거절은 위에서 이미 끝난 상태로 그렸다
@@ -243,7 +251,7 @@ def refusal_reason(run_id: UUID, user_id: str) -> str:
     if run["approver_id"] != user_id:
         return "지정된 승인자만 승인하거나 거절할 수 있습니다."
     if run["status"] == "WAITING_APPROVAL":
-        return "처리하지 못했습니다. 담당자 선택을 확인하고 다시 눌러 주세요."
+        return "처리하지 못했습니다. 선택한 값을 확인하고 다시 눌러 주세요."
 
     return f"이미 처리한 회의입니다. (상태: {run['status']})"
 

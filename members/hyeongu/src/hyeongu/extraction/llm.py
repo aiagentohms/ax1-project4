@@ -9,6 +9,7 @@ from openai import (
 )
 
 from hyeongu.core.config import settings
+from hyeongu.core.meetings import DECIDER
 from hyeongu.core.usage import as_invalid, error_call, received_call
 from hyeongu.models import Extraction, Meeting
 from shared.schemas.result import UsageItem
@@ -53,6 +54,16 @@ class ExtractionError(Exception):
         self.call = call  # 실패한 요청의 사용량
 
 
+def build_input(meeting: Meeting) -> str:
+    lines = [f"회의 날짜: {meeting.date}", f"참석자와 역할: {meeting.attendees}"]
+
+    # 적지 않으면 LLM이 팀장 같은 직위를 결정권자로 여겨 다른 사람의 결정을 빠뜨린다
+    if not any(DECIDER in role for role in meeting.attendees.values()):
+        lines.append(f"{DECIDER}: 없음 (직위가 높아도 {DECIDER}가 아니다)")
+
+    return "\n".join([*lines, "", "대본:", meeting.transcript])
+
+
 def extract_with_llm(meeting: Meeting, attempt: int) -> tuple[Extraction, UsageItem]:
     model = settings.openai_model
     client = OpenAI(
@@ -66,7 +77,7 @@ def extract_with_llm(meeting: Meeting, attempt: int) -> tuple[Extraction, UsageI
         raw = client.responses.with_raw_response.parse(
             model=model,
             instructions=INSTRUCTIONS,
-            input=f"회의 날짜: {meeting.date}\n참석자와 역할: {meeting.attendees}\n\n대본:\n{meeting.transcript}",
+            input=build_input(meeting),
             text_format=Extraction,
         )
     except (APIConnectionError, RateLimitError, InternalServerError) as e:

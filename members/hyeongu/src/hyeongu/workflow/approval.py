@@ -26,8 +26,10 @@ def apply_owners(extraction: Extraction, owners: dict[str, str]) -> Extraction:
     return extraction.model_copy(update={"action_items": items})
 
 
-def owners_error(extraction: Extraction, meeting: Meeting, owners: dict[str, str]) -> str | None:
-    """담당자 지정이 잘못된 이유. 문제가 없으면 None."""
+def choice_error(
+    extraction: Extraction, meeting: Meeting, owners: dict[str, str], excluded: list[str]
+) -> str | None:
+    """담당자 지정이나 미등록 선택이 잘못된 이유. 문제가 없으면 None."""
     unclear = {
         str(number)
         for number, item in enumerate(extraction.action_items, start=1)
@@ -39,6 +41,12 @@ def owners_error(extraction: Extraction, meeting: Meeting, owners: dict[str, str
             return f"담당자를 지정할 수 없는 할 일입니다: {number}"
         if name not in meeting.attendees:
             return f"참석자가 아닌 담당자입니다: {number}"
+
+    confirmed = {str(n) for n in range(1, len(extraction.action_items) + 1)} - unclear
+
+    for number in excluded:
+        if number not in confirmed:
+            return f"미등록으로 바꿀 수 없는 할 일입니다: {number}"
 
     return None
 
@@ -85,14 +93,15 @@ def draw(pool: Pool, run_id: UUID, state: dict[str, Any]) -> tuple[str, list[dic
     run = get_run(pool, run_id)
     assert run is not None
     approval = find_approval(pool, run_id)
-    owners = approval["detail"].get("owners", {}) if approval else {}
+    detail = approval["detail"] if approval else {}
     meeting: Meeting = state["meeting"]
     blocks = approval_blocks(
         run_id,
         run["status"],
         run["approver_id"],
         meeting,
-        apply_owners(state["extraction"], owners),
+        apply_owners(state["extraction"], detail.get("owners", {})),
+        detail.get("excluded", []),
         approval["created_at"] if approval else None,
         duplicate_warning(pool, run_id) if run["status"] == "WAITING_APPROVAL" else None,
     )
