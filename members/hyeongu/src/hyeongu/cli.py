@@ -9,24 +9,32 @@ from langchain_core.runnables import RunnableConfig
 
 from hyeongu import ROOT
 from hyeongu.core.config import settings
+from hyeongu.core.tracing import flush_tracing, tracing_callbacks
 from hyeongu.evaluation.result import build_result, save
 from hyeongu.workflow.graph import build_graph
 
 
 def run(meeting_id: str, trial: int = 1) -> Path:
+    callbacks = tracing_callbacks()
     started_at = datetime.now().astimezone()
 
     thread_id = str(uuid4())
     config: RunnableConfig = {
         "configurable": {"thread_id": thread_id},
         "recursion_limit": settings.recursion_limit,
+        "callbacks": callbacks,
+        "metadata": {"langfuse_session_id": thread_id},
     }
     graph = build_graph()
 
     state = graph.invoke({"meeting_id": meeting_id}, config=config)
     finished_at = datetime.now().astimezone()
 
-    return save(build_result(state, trial, started_at, finished_at))
+    path = save(build_result(state, trial, started_at, finished_at))
+
+    flush_tracing()
+
+    return path
 
 
 def main() -> None:
