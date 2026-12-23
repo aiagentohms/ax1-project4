@@ -197,6 +197,15 @@ def route_extract(state: State) -> str:
 
 # LLM이 놓친 항목 직접 거르기
 def clean_node(state: State) -> dict:
-    clean_extraction = clean(state["extraction"], state["meeting"])
+    before = state["extraction"]
+    after = clean(before, state["meeting"])
 
-    return {"extraction": clean_extraction}
+    # clean은 할 일을 빼거나 순서를 바꾸지 않는다
+    pairs = zip(before.action_items, after.action_items, strict=True)
+    cleared = {
+        str(number): old.owner
+        for number, (old, new) in enumerate(pairs, start=1)
+        if old.owner is not None and new.owner is None
+    }
+
+    return {"extraction": after, "cleared_owners": cleared}

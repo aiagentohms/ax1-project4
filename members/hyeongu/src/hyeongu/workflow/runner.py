@@ -52,6 +52,8 @@ def log_node(
     }
     if calls := update.get("calls"):
         log["detail"] = {"llm": calls[-1].model_dump(mode="json")}
+    if cleared := update.get("cleared_owners"):
+        log["detail"] = {"cleared_owners": cleared}
 
     status = next_status(node, update)
 

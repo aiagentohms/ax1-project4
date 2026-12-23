@@ -22,6 +22,7 @@ class InputState(TypedDict):
 class State(InputState):
     meeting: Meeting
     extraction: Extraction
+    cleared_owners: dict[str, str]  # 참석자가 아니라 코드가 비운 담당자. 할 일 번호 → 원래 이름
     decision: str
     owners: dict[str, str]  # 승인자가 지정한 담당자. 할 일 번호 → 이름
     excluded: list[str]  # 승인자가 `미등록`으로 바꾼 할 일 번호
