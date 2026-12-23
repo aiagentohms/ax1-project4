@@ -14,6 +14,7 @@ MAX_PEOPLE = 50
 MAX_NAME = 30
 MAX_POSITION = 30
 GUESTS = "guests"
+COMMANDS = {"/회의등록": "open_meeting", "/프로젝트등록": "open_project"}  # 명령 → 여는 입력창
 PEOPLE_GUIDE = "한 줄에 한 명씩 '이름, 직위'로 적습니다. 직위는 비워도 됩니다."
 DECIDER_GUIDE = "회의에서 결정을 내리는 사람입니다. 비워 두면 반대가 없었던 말도 결정으로 봅니다."
 
@@ -28,8 +29,8 @@ class FormError(ValueError):
 
 
 def menu_blocks() -> list[dict[str, Any]]:
-    """`/dispatch`를 친 사람에게 보여 주는 버튼."""
-    buttons = [("회의 등록", "open_meeting"), ("프로젝트 만들기", "open_project")]
+    """COMMANDS에 없는 명령을 친 사람에게 보여 주는 버튼."""
+    buttons = [("회의 등록", "open_meeting"), ("프로젝트 등록", "open_project")]
 
     return [
         {
@@ -45,8 +46,8 @@ def menu_blocks() -> list[dict[str, Any]]:
 def project_view() -> View:
     return modal(
         "project",
-        "프로젝트 만들기",
-        "만들기",
+        "프로젝트 등록",
+        "등록",
         [
             field("name", "프로젝트 이름", text_box(60)),
             field("people", "참여자", text_box(3000, multiline=True), PEOPLE_GUIDE),
