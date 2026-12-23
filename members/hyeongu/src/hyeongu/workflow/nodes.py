@@ -4,6 +4,7 @@ from langgraph.runtime import Runtime
 from langgraph.types import interrupt
 
 from hyeongu.core.config import settings
+from hyeongu.core.meetings import ID_PREFIX, read_meeting
 from hyeongu.core.usage import as_invalid
 from hyeongu.evaluation.loader import load_meeting
 from hyeongu.extraction.cleaner import clean
@@ -15,8 +16,13 @@ from hyeongu.workflow.state import Context, State
 
 
 # 텍스트 -> 미팅 객체
-def load_node(state: State) -> dict:
-    meeting = load_meeting(state["meeting_id"])
+def load_node(state: State, runtime: Runtime[Context]) -> dict:
+    meeting_id = state["meeting_id"]
+
+    if meeting_id.startswith(ID_PREFIX):
+        meeting = read_meeting(runtime.context.pool, meeting_id)
+    else:
+        meeting = load_meeting(meeting_id)
 
     return {"meeting": meeting}
 

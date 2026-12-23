@@ -4,6 +4,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
+from hyeongu.core.meetings import DECIDER
 from hyeongu.models import Extraction, Meeting
 from shared.schemas.result import ActionItem
 
@@ -33,7 +34,9 @@ def approval_blocks(
     confirmed = [item for _, item in items if item.status == "확정"]
     unclear = [(number, item) for number, item in items if item.status != "확정"]
 
-    blocks = [section(f"*{escape(meeting.title)}* · {meeting.date}\n승인자: <@{approver_id}>")]
+    deciders = [name for name, role in meeting.attendees.items() if DECIDER in role]
+    people = f"승인자: <@{approver_id}> · 결정권자: {escape(', '.join(deciders) or '없음')}"
+    blocks = [section(f"*{escape(meeting.title)}* · {meeting.date}\n{people}")]
     blocks += list_sections(f"*등록할 할 일 {len(confirmed)}개*", confirmed)
 
     if unclear and waiting:

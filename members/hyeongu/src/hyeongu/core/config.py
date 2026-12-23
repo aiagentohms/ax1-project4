@@ -30,7 +30,7 @@ class Settings(BaseSettings):
     slack_bot_token: SecretStr | None = None
     slack_signing_secret: SecretStr | None = None
     slack_channel_id: str | None = None
-    slack_user_id: str | None = None  # 명령으로 시작할 때의 승인자. 입력창이 생기면 거기서 고른다
+    slack_user_id: str | None = None  # 명령으로 시작할 때의 승인자. 입력창에서는 고른다
 
 
 settings = Settings()  # pyright: ignore[reportCallIssue]  # 값은 .env에서 채워진다
