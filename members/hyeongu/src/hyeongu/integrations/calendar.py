@@ -155,6 +155,30 @@ def undo_event(pool: Pool, item: ExternalItem) -> ExternalItem:
     return mark_item(pool, item, "되돌림", item.external_id)
 
 
+def restore_event(pool: Pool, item: ExternalItem) -> ExternalItem:
+    """지운 일정을 같은 ID로 되살린다. 우리가 쓴 값과 같은지 다시 읽어 확인한다."""
+    event = get_event(pool, item)
+
+    if event["status"] == "cancelled":
+        try:
+            calendar(
+                pool,
+                item.run_id,
+                "PATCH",
+                f"/{item.external_id}",
+                write=True,
+                json={"status": "confirmed"},
+                etag=event["etag"],
+            )
+        except UnknownResultError:
+            pass  # 바로 아래에서 다시 읽어 확인한다 (T6)
+
+    check_event(pool, item)
+    assert item.external_id is not None  # 만든 적이 있는 일정만 되살린다
+
+    return mark_item(pool, item, "생성됨", item.external_id)
+
+
 def find_event(pool: Pool, run_id: UUID, target_id: str) -> dict[str, Any] | None:
     try:
         return calendar(pool, run_id, "GET", f"/{target_id}", write=False)

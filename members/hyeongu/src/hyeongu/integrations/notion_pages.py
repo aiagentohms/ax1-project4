@@ -4,12 +4,15 @@ from typing import Any
 from uuid import UUID
 
 from hyeongu.core.db import Pool
-from hyeongu.core.external_items import ExternalItem
+from hyeongu.core.external_items import ExternalItem, change_payload
+from hyeongu.core.http import ExternalError, UnknownResultError
 from hyeongu.integrations.notion import (
     BODY,
     PageKind,
     Payload,
     from_text,
+    get_page,
+    notion,
     to_text,
     write_page,
 )
@@ -54,6 +57,36 @@ def write_task(
     }
 
     return write_page(pool, run_id, TASK, source_id, item_key, payload)
+
+
+def change_task_status(pool: Pool, item: ExternalItem, status: str) -> None:
+    """할 일의 `상태` 칸만 바꾸고 다시 읽어 확인한다. 다른 칸은 건드리지 않는다."""
+    page = get_page(pool, item)
+
+    if page["in_trash"]:
+        raise ExternalError(f"Notion 페이지가 휴지통에 있습니다: {item.external_id}")
+
+    before = task_from_properties(page["properties"])["상태"]
+
+    if before != status:
+        try:
+            notion(
+                pool,
+                item.run_id,
+                "PATCH",
+                f"/pages/{item.external_id}",
+                write=True,
+                json={"properties": {"상태": {"select": {"name": status}}}},
+            )
+        except UnknownResultError:
+            pass  # 바로 아래에서 다시 읽어 확인한다 (T6)
+
+        page = get_page(pool, item)
+
+        if task_from_properties(page["properties"])["상태"] != status:
+            raise UnknownResultError(f"Notion 상태가 바뀌지 않았습니다: {item.external_id}")
+
+    change_payload(pool, item, {**item.payload, "상태": status}, {"상태": before})
 
 
 def meeting_body(extraction: Extraction) -> list[list[str]]:

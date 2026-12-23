@@ -24,6 +24,7 @@ from hyeongu.workflow.approval import (
 )
 from hyeongu.workflow.graph import build_graph
 from hyeongu.workflow.state import Context
+from hyeongu.workflow.todo import send_tasks
 
 
 def next_status(node: str, update: dict[str, Any]) -> str | None:
@@ -134,12 +135,19 @@ def run_until_approval(pool: Pool, run_id: UUID, meeting_id: str) -> bool:
 
 
 def notify(run_id: UUID) -> bool:
-    """승인 메시지를 다시 보낸다. 승인 대기가 아니거나 보내지 못하면 False."""
-    with open_pool() as pool:
-        if get_status(pool, run_id) != "WAITING_APPROVAL":
-            return False
+    """승인 대기면 승인 메시지를, 등록이 끝났으면 할 일 메시지를 다시 보낸다.
 
-        return send_approval(pool, run_id, load_state(pool, run_id))
+    다른 상태이거나 보내지 못하면 False.
+    """
+    with open_pool() as pool:
+        match get_status(pool, run_id):
+            case "WAITING_APPROVAL":
+                return send_approval(pool, run_id, load_state(pool, run_id))
+            case "SUCCEEDED":
+                title = load_state(pool, run_id)["meeting"].title
+                return send_tasks(pool, run_id, title, again=True)
+
+        return False
 
 
 def resume(

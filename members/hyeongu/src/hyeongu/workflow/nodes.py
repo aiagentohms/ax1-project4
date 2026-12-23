@@ -5,6 +5,7 @@ from langgraph.types import interrupt
 
 from hyeongu.core.config import settings
 from hyeongu.core.meetings import ID_PREFIX, read_meeting
+from hyeongu.core.tasks import save_tasks
 from hyeongu.core.usage import as_invalid
 from hyeongu.evaluation.loader import load_meeting
 from hyeongu.extraction.cleaner import clean
@@ -13,6 +14,8 @@ from hyeongu.extraction.verifier import VerificationError, verify
 from hyeongu.integrations import calendar, notion, notion_pages
 from hyeongu.workflow.approval import apply_owners
 from hyeongu.workflow.state import Context, State
+from hyeongu.workflow.todo import send_tasks
+from shared.schemas.result import ActionItem
 
 
 # 텍스트 -> 미팅 객체
@@ -80,18 +83,25 @@ def wait_approval_node(state: State) -> dict:
     }
 
 
+def items_to_register(state: State) -> list[tuple[int, ActionItem]]:
+    """승인된 할 일과 번호. 담당자를 고른 것은 넣고 `미등록`으로 바꾼 것은 뺀다."""
+    extraction = apply_owners(state["extraction"], state["owners"])
+    excluded = state.get("excluded", [])  # 이 칸이 생기기 전에 멈춘 실행에는 없다
+
+    return [
+        (number, item)
+        for number, item in enumerate(extraction.action_items, start=1)
+        if item.status == "확정" and str(number) not in excluded
+    ]
+
+
 # 사용자가 확정시 실행
 def execute_node(state: State, runtime: Runtime[Context]) -> dict:
     """승인된 내용을 외부 서비스에 쓴다. 예외가 나면 runner.py가 MANUAL_REQUIRED로 바꾼다."""
     pool, run_id = runtime.context.pool, runtime.context.run_id
     config = notion.require_settings()
     extraction = apply_owners(state["extraction"], state["owners"])
-    excluded = state.get("excluded", [])  # 이 칸이 생기기 전에 멈춘 실행에는 없다
-    confirmed = [
-        (number, item)
-        for number, item in enumerate(extraction.action_items, start=1)
-        if item.status == "확정" and str(number) not in excluded
-    ]
+    confirmed = items_to_register(state)
 
     # 쓰기 전에 Notion 표 두 개와 캘린더를 모두 확인한다
     meeting_source = notion.data_source_id(pool, run_id, config.meeting_db_id)
@@ -113,6 +123,15 @@ def execute_node(state: State, runtime: Runtime[Context]) -> dict:
     for number, item in confirmed:
         if item.due:  # 마감일이 없으면 Notion에만 남긴다
             calendar.check_event(pool, calendar.write_event(pool, run_id, number, item))
+
+    return {}
+
+
+# 등록이 끝난 뒤 할 일 알리기. 보낸 메시지는 되돌릴 수 없어 맨 마지막에 둔다
+def notify_node(state: State, runtime: Runtime[Context]) -> dict:
+    pool, run_id = runtime.context.pool, runtime.context.run_id
+    save_tasks(pool, run_id, items_to_register(state))
+    send_tasks(pool, run_id, state["meeting"].title)
 
     return {"status": "SUCCEEDED"}
 
