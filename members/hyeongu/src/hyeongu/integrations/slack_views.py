@@ -43,7 +43,7 @@ def approval_blocks(
     deciders = [name for name, role in meeting.attendees.items() if DECIDER in role]
     people = f"승인자: <@{approver_id}> · 결정권자: {escape(', '.join(deciders) or '없음')}"
     blocks = [section(f"*{escape(meeting.title)}* · {meeting.date}\n{people}")]
-    title = f"*등록할 할 일 {len(confirmed)}개*"
+    title = f"*등록할 업무 {len(confirmed)}개*"
     # 담당자 칸을 먼저 채우고 남는 만큼 등록 칸을 붙인다
     room = MAX_CHOICES - min(len(unclear), MAX_CHOICES) if waiting else 0
     selectable, fixed = confirmed[:room], [item for _, item in confirmed[room:]]
@@ -58,7 +58,7 @@ def approval_blocks(
 
     if unclear and waiting:
         guide = "담당자를 고른 것만 함께 등록합니다."
-        blocks.append(section(f"*확인이 필요한 할 일 {len(unclear)}개*\n{guide}"))
+        blocks.append(section(f"*확인이 필요한 업무 {len(unclear)}개*\n{guide}"))
         names = list(meeting.attendees)
         blocks += [owner_choice(number, item, names) for number, item in unclear[:MAX_CHOICES]]
 
@@ -67,7 +67,7 @@ def approval_blocks(
             blocks.append(section(f"외 {rest}개는 여기서 고를 수 없습니다. 회의 페이지에 남습니다."))
     elif unclear or skipped:
         left = skipped + [item for _, item in unclear]
-        blocks += list_sections(f"*등록하지 않은 할 일 {len(left)}개*", left)
+        blocks += list_sections(f"*등록하지 않은 업무 {len(left)}개*", left)
 
     # 승인하면 회의 페이지에 적히므로, 할 일이 아니어도 보고 승인하게 한다
     blocks.append(note_section("결정", extraction.decisions))

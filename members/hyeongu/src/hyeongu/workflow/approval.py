@@ -108,7 +108,7 @@ def draw(pool: Pool, run_id: UUID, state: dict[str, Any]) -> tuple[str, list[dic
         duplicate_warning(pool, run_id) if run["status"] == "WAITING_APPROVAL" else None,
     )
 
-    return f"회의 할 일 승인: {meeting.title}", blocks
+    return f"회의 업무 승인: {meeting.title}", blocks
 
 
 def duplicate_warning(pool: Pool, run_id: UUID) -> str | None:
@@ -121,9 +121,9 @@ def duplicate_warning(pool: Pool, run_id: UUID) -> str | None:
     at = f"{same['created_at'].astimezone():%m-%d %H:%M}"
 
     if same["status"] == "WAITING_APPROVAL":
-        return f"같은 대본이 이미 승인을 기다리고 있습니다. ({at}에 올림) 둘 다 승인하면 할 일이 중복됩니다."
+        return f"같은 대본이 이미 승인을 기다리고 있습니다. ({at}에 올림) 둘 다 승인하면 업무가 중복됩니다."
 
-    return f"같은 대본을 이미 승인했습니다. ({at}에 올림) 승인하면 할 일이 중복됩니다."
+    return f"같은 대본을 이미 승인했습니다. ({at}에 올림) 승인하면 업무가 중복됩니다."
 
 
 def find_approval(pool: Pool, run_id: UUID) -> dict[str, Any] | None:

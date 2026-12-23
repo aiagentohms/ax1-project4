@@ -9,8 +9,8 @@ from hyeongu.core.audit import write_log
 from hyeongu.core.db import Pool, wait_lock
 from shared.schemas.result import ActionItem
 
-TODO, CANCELED = "할 일", "취소"
-STATUSES: tuple[str, ...] = (TODO, "완료", "보류", CANCELED)
+TODO, CANCELED = "시작 전", "취소"
+STATUSES: tuple[str, ...] = (TODO, "진행 중", "완료", "보류", CANCELED)
 SYNCING = "Notion과 Calendar에 반영하는 중입니다."
 
 

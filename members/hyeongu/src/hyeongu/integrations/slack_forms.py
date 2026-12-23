@@ -86,7 +86,7 @@ def end_view(projects: list[tuple[UUID, str]], project_id: UUID | None) -> View:
 
     guide = (
         "종료하면 회의 등록 목록에서 빠지고 프로젝트 채널을 보관합니다. "
-        "채널에서는 할 일 상태를 더 바꿀 수 없고, 담당자 DM에서는 계속 바꿀 수 있습니다. "
+        "채널에서는 업무 상태를 더 바꿀 수 없고, 담당자 DM에서는 계속 바꿀 수 있습니다. "
         "Notion과 Calendar에 등록한 것은 그대로 둡니다."
     )
 
@@ -174,7 +174,7 @@ def meeting_view(
                 "approver",
                 "승인자",
                 {"type": "users_select", "initial_user": user_id},
-                "AI가 뽑은 할 일을 확인하고 등록 버튼을 누르는 사람입니다.",
+                "AI가 뽑은 업무를 확인하고 등록 버튼을 누르는 사람입니다.",
             ),
             field(
                 "file",

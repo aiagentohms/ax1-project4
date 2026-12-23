@@ -95,11 +95,11 @@ def message_key(run_id: UUID, user_id: str | None) -> str:
 
 def draw(title: str, tasks: list[Task], user_id: str | None) -> tuple[str, list[dict[str, Any]]]:
     if user_id is None:
-        return f"할 일 현황: {title}", board_blocks(title, tasks)
+        return f"업무 현황: {title}", board_blocks(title, tasks)
 
     mine = [task for task in tasks if task.user_id == user_id]
 
-    return f"내 할 일 {len(mine)}개: {title}", todo_blocks(title, mine)
+    return f"내 업무 {len(mine)}개: {title}", todo_blocks(title, mine)
 
 
 def choose_status(
@@ -124,7 +124,7 @@ def update_status(
     task = get_task(pool, run_id, number)
 
     if task is None:
-        return "없는 할 일입니다."
+        return "없는 업무입니다."
 
     # 연결하지 않은 담당자는 본인인지 확인할 수 없어 채널에 있는 누구나 바꿀 수 있다
     if task.user_id and task.user_id != user_id:

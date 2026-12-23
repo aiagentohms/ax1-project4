@@ -96,13 +96,29 @@ CREATE TABLE IF NOT EXISTS tasks (
     owner      text,
     user_id    text,                        -- 담당자의 Slack 사용자 ID. 연결하지 않았으면 비어 있다
     due        date,
-    status     text NOT NULL DEFAULT '할 일' CHECK (status IN ('할 일', '완료', '보류', '취소')),
+    status     text NOT NULL DEFAULT '시작 전'
+        CHECK (status IN ('시작 전', '진행 중', '완료', '보류', '취소')),
     version    integer NOT NULL DEFAULT 1,
     changed_by text,                        -- 마지막으로 바꾼 Slack 사용자
     warning    text,                        -- 외부 서비스에 반영하지 못한 이유
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (run_id, number)
 );
+
+-- 처음 상태의 이름이 `할 일`이던 때 만든 테이블을 고친다
+DO $$ BEGIN
+    IF EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'tasks'::regclass AND conname = 'tasks_status_check'
+          AND pg_get_constraintdef(oid) LIKE '%할 일%'
+    ) THEN
+        ALTER TABLE tasks DROP CONSTRAINT tasks_status_check;
+        UPDATE tasks SET status = '시작 전' WHERE status = '할 일';
+        ALTER TABLE tasks ALTER COLUMN status SET DEFAULT '시작 전';
+        ALTER TABLE tasks ADD CONSTRAINT tasks_status_check
+            CHECK (status IN ('시작 전', '진행 중', '완료', '보류', '취소'));
+    END IF;
+END $$;
 
 CREATE OR REPLACE FUNCTION forbid_audit_change() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
