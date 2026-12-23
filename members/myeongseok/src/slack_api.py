@@ -60,7 +60,7 @@ class SlackAPI:
         # https://docs.slack.dev/reference/methods/files.info/
         # https://docs.slack.dev/reference/methods/chat.postMessage/
         # https://docs.slack.dev/reference/methods/views.open/
-        if method not in {"auth.test", "files.info", "chat.postMessage", "views.open"}:
+        if method not in {"auth.test", "files.info", "chat.postMessage", "views.open", "views.update"}:
             raise ValueError("허용되지 않은 Slack 메서드입니다.")
         try:
             async with httpx.AsyncClient(timeout=2.0, follow_redirects=False) as client:
