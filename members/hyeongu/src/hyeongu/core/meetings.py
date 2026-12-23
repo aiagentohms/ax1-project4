@@ -145,6 +145,10 @@ def project_of_channel(pool: Pool, channel_id: str | None) -> tuple[UUID, str] |
     return (row["project_id"], row["name"]) if row else None
 
 
+def channel_in_use(pool: Pool, channel_id: str) -> bool:
+    return project_of_channel(pool, channel_id) is not None
+
+
 def project_channel(pool: Pool, run_id: UUID) -> str | None:
     """이 실행이 속한 프로젝트의 채널. 단발성 회의와 평가셋 회의는 None."""
     with pool.connection() as conn:

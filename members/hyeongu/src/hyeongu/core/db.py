@@ -48,6 +48,17 @@ def open_pool() -> Generator[Pool]:
         yield pool
 
 
+@contextmanager
+def wait_lock(pool: Pool, key: str) -> Generator[None]:
+    """같은 key를 쓰는 일은 한 번에 하나씩 한다. 먼저 온 것이 끝날 때까지 기다린다."""
+    with pool.connection() as conn:
+        conn.execute("SELECT pg_advisory_lock(hashtextextended(%s, 0))", (key,))
+        try:
+            yield
+        finally:
+            conn.execute("SELECT pg_advisory_unlock(hashtextextended(%s, 0))", (key,))
+
+
 def create_checkpointer(pool: Pool) -> PostgresSaver:
     """LangGraph가 실행 상태를 저장할 곳. 테이블은 라이브러리가 만든다."""
     saver = PostgresSaver(conn=pool, serde=serde)

@@ -5,9 +5,14 @@ import re
 from uuid import UUID
 
 from hyeongu.core.audit import write_log
-from hyeongu.core.db import Pool, open_pool
+from hyeongu.core.db import Pool, open_pool, wait_lock
 from hyeongu.core.http import ExternalError, UnknownResultError
-from hyeongu.core.meetings import get_project, project_channel, save_channel
+from hyeongu.core.meetings import (
+    channel_in_use,
+    get_project,
+    project_channel,
+    save_channel,
+)
 from hyeongu.integrations import slack
 from hyeongu.integrations.slack_views import escape, section
 
@@ -26,18 +31,24 @@ def open_channel(project_id: UUID) -> None:
 
 def ensure_channel(pool: Pool, project_id: UUID) -> str | None:
     """프로젝트 채널의 ID. 없으면 만들고 참여자를 초대한다. 만들지 못하면 None."""
-    project = get_project(pool, project_id)
+    if channel := get_project(pool, project_id).channel_id:
+        return channel
 
-    if project.channel_id:
-        return project.channel_id
+    # 한 번에 하나씩 만든다. 이름이 같아지는 프로젝트 둘이 채널 하나를 함께 쓰지 않게 한다
+    with wait_lock(pool, "project_channels"):
+        project = get_project(pool, project_id)
 
-    try:
-        channel = create_channel(pool, project_id, project.name)
-    except ExternalError as e:
-        log(pool, None, "channel_create_failed", str(e), {"project_id": str(project_id)})
-        return None
+        if project.channel_id:  # 기다리는 동안 다른 요청이 만들었다
+            return project.channel_id
 
-    save_channel(pool, project_id, channel)
+        try:
+            channel = create_channel(pool, project_id, project.name)
+        except ExternalError as e:
+            log(pool, None, "channel_create_failed", str(e), {"project_id": str(project_id)})
+            return None
+
+        save_channel(pool, project_id, channel)
+
     log(pool, None, "channel_created", None, {"project_id": str(project_id), "channel": channel})
     invite(pool, None, channel, project.user_ids)
 
@@ -45,16 +56,21 @@ def ensure_channel(pool: Pool, project_id: UUID) -> str | None:
 
 
 def create_channel(pool: Pool, project_id: UUID, project_name: str) -> str:
+    """`dispatch-결제-개편`. 다른 채널이 쓰는 이름이면 뒤에 프로젝트 ID를 붙인다."""
     key = str(project_id)[:8]
+    name = channel_name(project_name)
 
     try:
-        return create_or_find(pool, channel_name(project_name, key), key)
+        if name and (channel := create_or_find(pool, name)):
+            return channel
+        if name:
+            return create_with_key(pool, f"{name}-{key}")
     except slack.SlackError as e:
         if not e.code.startswith("invalid_name"):
             raise
 
     # Slack이 받지 않는 글자가 있으면 프로젝트 이름은 채널의 첫 메시지에 적는다
-    channel = create_or_find(pool, f"{PREFIX}{key}", key)
+    channel = create_with_key(pool, f"{PREFIX}{key}")
     text = f"*{escape(project_name)}* 프로젝트 채널입니다."
 
     try:
@@ -65,32 +81,45 @@ def create_channel(pool: Pool, project_id: UUID, project_name: str) -> str:
     return channel
 
 
-def create_or_find(pool: Pool, name: str, key: str) -> str:
-    """채널을 만든다. 이미 만들었거나 만들었는지 모르면 찾아본다 (T6).
+def create_with_key(pool: Pool, name: str) -> str:
+    if channel := create_or_find(pool, name):
+        return channel
 
-    이름 끝의 key가 프로젝트마다 달라서, 찾은 채널은 이 프로젝트의 것이다.
+    raise ExternalError(f"다른 채널이 쓰는 이름입니다: {name}")
+
+
+def create_or_find(pool: Pool, name: str) -> str | None:
+    """채널을 만든다. 이미 있거나 만들었는지 모르면 찾아본다 (T6).
+
+    찾은 채널은 우리 봇이 만들었고 다른 프로젝트가 쓰지 않을 때만 쓴다. 아니면 None.
     """
     try:
         return slack.create_channel(pool, name)
     except UnknownResultError:
-        found = slack.find_channel(pool, PREFIX, key)
+        found = slack.find_channel(pool, name)
         if found is None:
             raise
     except slack.SlackError as e:
         if e.code != "name_taken":
             raise
-        found = slack.find_channel(pool, PREFIX, key)
-        if found is None:
-            raise
+        found = slack.find_channel(pool, name)
+        if found is None:  # 보관했거나 비공개인 채널이 이름을 쓰고 있다
+            return None
 
-    return found
+    channel, creator = found
+    is_ours = creator == slack.bot_user_id(pool) and not channel_in_use(pool, channel)
+
+    return channel if is_ours else None
 
 
-def channel_name(project_name: str, key: str) -> str:
-    """`결제 개편` → `dispatch-결제-개편-3f2a91bc`. Slack 제한은 80자다."""
+def channel_name(project_name: str) -> str | None:
+    """`결제 개편` → `dispatch-결제-개편`. 쓸 수 있는 글자가 없으면 None.
+
+    Slack 제한은 80자다. 뒤에 ID를 붙일 자리를 남긴다.
+    """
     name = re.sub(r"[\W_]+", "-", project_name.lower())[:60].strip("-")
 
-    return f"{PREFIX}{name}-{key}" if name else f"{PREFIX}{key}"
+    return f"{PREFIX}{name}" if name else None
 
 
 def invite(pool: Pool, run_id: UUID | None, channel: str, user_ids: list[str]) -> None:

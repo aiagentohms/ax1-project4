@@ -78,16 +78,20 @@ def create_channel(pool: Pool, name: str) -> str:
     return slack(pool, None, "conversations.create", {"name": name})["channel"]["id"]
 
 
-def find_channel(pool: Pool, prefix: str, suffix: str) -> str | None:
-    """이름의 앞과 끝이 맞는 공개 채널의 ID."""
+def bot_user_id(pool: Pool) -> str:
+    return get(pool, None, "auth.test", {})["user_id"]
+
+
+def find_channel(pool: Pool, name: str) -> tuple[str, str] | None:
+    """이 이름을 쓰는 공개 채널의 ID와 만든 사용자. 보관한 채널은 뺀다."""
     params = {"types": "public_channel", "exclude_archived": "true", "limit": "200"}
 
     while True:
         answer = get(pool, None, "conversations.list", params)
 
         for channel in answer["channels"]:
-            if channel["name"].startswith(prefix) and channel["name"].endswith(suffix):
-                return channel["id"]
+            if channel["name"] == name:
+                return channel["id"], channel["creator"]
 
         cursor = answer.get("response_metadata", {}).get("next_cursor")
         if not cursor:
