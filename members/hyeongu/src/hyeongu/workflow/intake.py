@@ -175,7 +175,7 @@ def process_meeting(meeting: NewMeeting) -> None:
             result = "✅ 분석했습니다. 승인자에게 DM을 보냈습니다."
 
             if get_status(pool, run_id) == "FAILED":
-                result = "❌ 할 일을 뽑지 못했습니다. 다시 올려 주세요."
+                result = "❌ 업무를 뽑지 못했습니다. 다시 올려 주세요."
             elif not sent:
                 result = "⚠️ 분석했지만 승인 메시지를 보내지 못했습니다."
         except TranscriptError as e:

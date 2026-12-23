@@ -8,19 +8,19 @@ from hyeongu.integrations.slack_views import MAX_TEXT, escape, plain, section
 
 MAX_TASKS = 45  # 메시지 하나는 블록 50개까지
 ACTION = "task_status"
-MARKS = dict(zip(STATUSES, ("⬜", "✅", "⏸️", "🚫"), strict=True))
+MARKS = dict(zip(STATUSES, ("⬜", "▶️", "✅", "⏸️", "🚫"), strict=True))
 
 
 def board_blocks(title: str, tasks: list[Task]) -> list[dict[str, Any]]:
     """채널에 보내는 현황. Slack에 연결하지 않은 담당자의 할 일만 여기서 바꾼다."""
-    guide = "선택 칸이 있는 할 일은 여기서, 나머지는 담당자가 DM에서 바꿉니다."
+    guide = "선택 칸이 있는 업무는 여기서, 나머지는 담당자가 DM에서 바꿉니다."
 
-    return task_blocks(f"📋 *{escape(title)}* 할 일 현황 {len(tasks)}개\n{guide}", tasks, False)
+    return task_blocks(f"📋 *{escape(title)}* 업무 현황 {len(tasks)}개\n{guide}", tasks, False)
 
 
 def todo_blocks(title: str, tasks: list[Task]) -> list[dict[str, Any]]:
     """담당자 한 명에게 보내는 DM."""
-    return task_blocks(f"📋 *{escape(title)}* 내 할 일 {len(tasks)}개", tasks, True)
+    return task_blocks(f"📋 *{escape(title)}* 내 업무 {len(tasks)}개", tasks, True)
 
 
 def task_blocks(header: str, tasks: list[Task], is_dm: bool) -> list[dict[str, Any]]:
@@ -31,7 +31,7 @@ def task_blocks(header: str, tasks: list[Task], is_dm: bool) -> list[dict[str, A
         blocks.append(block | status_menu(task) if is_dm or task.user_id is None else block)
 
     if len(tasks) > MAX_TASKS:
-        blocks.append(section(f"외 {len(tasks) - MAX_TASKS}개는 Notion 할 일 표에서 봐 주세요."))
+        blocks.append(section(f"외 {len(tasks) - MAX_TASKS}개는 Notion 업무 표에서 봐 주세요."))
 
     return blocks
 

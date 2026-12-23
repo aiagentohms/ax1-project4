@@ -6,6 +6,7 @@ from uuid import UUID
 from hyeongu.core.db import Pool
 from hyeongu.core.external_items import ExternalItem, change_payload
 from hyeongu.core.http import ExternalError, UnknownResultError
+from hyeongu.core.tasks import TODO
 from hyeongu.integrations.notion import (
     BODY,
     PageKind,
@@ -48,7 +49,7 @@ def write_task(
         "제목": task.task,
         "담당자": task.owner,
         "마감일": task.due.isoformat() if task.due else None,
-        "상태": "할 일",
+        "상태": TODO,
         "근거": task.evidence,
         "회의록 링크": meeting_url,
         "run_id": str(run_id),
@@ -95,7 +96,7 @@ def meeting_body(extraction: Extraction) -> list[list[str]]:
     sections = {
         "결정": [with_evidence(d.text, d.evidence) for d in extraction.decisions],
         "정하지 못한 것": [with_evidence(o.text, o.evidence) for o in extraction.open_items],
-        "확인이 필요한 할 일": [
+        "확인이 필요한 업무": [
             with_evidence(
                 f"{t.task} (담당자 {t.owner or '없음'}, 기한 {t.due or '없음'})", t.evidence
             )
