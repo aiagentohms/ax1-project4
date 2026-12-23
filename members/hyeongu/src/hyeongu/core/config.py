@@ -16,6 +16,9 @@ class Settings(BaseSettings):
     openai_timeout: float = 60
     max_attempts: int = 3
     recursion_limit: int = 20
+    langfuse_public_key: str | None = None
+    langfuse_secret_key: SecretStr | None = None
+    langfuse_base_url: str = "https://cloud.langfuse.com"
 
 
 settings = Settings()  # pyright: ignore[reportCallIssue]  # 값은 .env에서 채워진다
