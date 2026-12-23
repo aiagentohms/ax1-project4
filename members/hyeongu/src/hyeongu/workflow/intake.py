@@ -37,7 +37,7 @@ from hyeongu.integrations.slack_forms import (
 )
 from hyeongu.integrations.slack_views import escape, section
 from hyeongu.transcript import TranscriptError, decode, parse_transcript
-from hyeongu.workflow.channels import channel_for, ensure_channel, invite, open_channel
+from hyeongu.workflow.channels import ensure_channel, invite, open_channel
 from hyeongu.workflow.runner import run_until_approval
 
 logger = logging.getLogger("uvicorn.error")
@@ -120,7 +120,7 @@ def show(view: View) -> dict[str, Any]:
 
 
 def process_meeting(meeting: NewMeeting) -> None:
-    """대본을 내려받아 승인 대기까지 실행한다. 진행 상황은 채널 메시지 하나로 알린다."""
+    """대본을 내려받아 승인 대기까지 실행한다. 진행 상황은 올린 사람에게 DM 하나로 알린다."""
     with open_pool() as pool:
         # 같은 입력창이 두 번 오면 여기서 멈춘다 (T4)
         run_id, created = create_run(
@@ -138,7 +138,7 @@ def process_meeting(meeting: NewMeeting) -> None:
             parse_transcript(text, {person.name for person in meeting.attendees})
             save_transcript(pool, meeting.meeting_id, text)
             sent = run_until_approval(pool, run_id, meeting.meeting_id)
-            result = "✅ 분석했습니다. 승인 메시지를 확인해 주세요."
+            result = "✅ 분석했습니다. 승인자에게 DM을 보냈습니다."
 
             if get_status(pool, run_id) == "FAILED":
                 result = "❌ 할 일을 뽑지 못했습니다. 다시 올려 주세요."
@@ -165,24 +165,23 @@ def prepare_channel(pool: Pool, run_id: UUID, meeting: NewMeeting) -> None:
         if channel := ensure_channel(pool, meeting.project_id):
             invite(pool, run_id, channel, [meeting.uploaded_by, meeting.approver_id])
     except Exception:
-        # 채널이 없으면 기본 채널로 보낸다
+        # 채널이 없어도 접수와 승인은 DM으로 간다
         logger.exception("프로젝트 채널을 준비하지 못함: %s", meeting.project_id)
 
 
 def send_receipt(pool: Pool, run_id: UUID, meeting: NewMeeting) -> None:
     """"분석하는 중" 메시지. 보내지 못해도 회의는 계속 처리한다."""
-    channel = channel_for(pool, run_id)
-    payload = {"channel": channel}
+    payload = {"channel": meeting.uploaded_by}
     item, _ = plan_item(pool, run_id, slack.SERVICE, f"{run_id}:receipt", payload)
 
     try:
         text, blocks = receipt(meeting, "⏳ 분석하는 중입니다.")
-        ts = slack.post_message(pool, run_id, channel, text, blocks)
+        channel, ts = slack.post_message(pool, run_id, meeting.uploaded_by, text, blocks)
     except ExternalError as e:
         log_receipt_failure(pool, run_id, e)
         return
 
-    mark_item(pool, item, "생성됨", ts)
+    mark_item(pool, item, "생성됨", ts, {"channel": channel})
 
 
 def update_receipt(pool: Pool, run_id: UUID, meeting: NewMeeting, result: str) -> None:

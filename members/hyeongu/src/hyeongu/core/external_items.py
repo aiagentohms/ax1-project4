@@ -64,18 +64,28 @@ def get_item(pool: Pool, service: str, item_key: str) -> ExternalItem | None:
 
 
 def mark_item(
-    pool: Pool, item: ExternalItem, status: str, external_id: str
+    pool: Pool,
+    item: ExternalItem,
+    status: str,
+    external_id: str,
+    payload: dict[str, Any] | None = None,
 ) -> ExternalItem:
-    """상태를 바꾸고 감사로그를 함께 남긴다."""
+    """상태를 바꾸고 감사로그를 함께 남긴다. payload를 주면 그 값으로 바꾼다."""
     with pool.connection() as conn, conn.transaction():
         row = conn.execute(
             """
             UPDATE external_items
-            SET status = %s, external_id = %s, updated_at = now()
+            SET status = %s, external_id = %s, payload = %s, updated_at = now()
             WHERE service = %s AND item_key = %s
             RETURNING service, item_key, run_id, status, external_id, payload
             """,
-            (status, external_id, item.service, item.item_key),
+            (
+                status,
+                external_id,
+                Jsonb(item.payload if payload is None else payload),
+                item.service,
+                item.item_key,
+            ),
         ).fetchone()
         assert row is not None
 

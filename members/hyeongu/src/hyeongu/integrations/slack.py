@@ -44,11 +44,15 @@ def require_settings() -> tuple[str, str, str]:
 
 def post_message(
     pool: Pool, run_id: UUID | None, channel: str, text: str, blocks: list[dict[str, Any]]
-) -> str:
-    """메시지를 보내고 ts를 돌려준다. ts는 나중에 메시지를 고칠 때 쓴다."""
-    body = {"channel": channel, "text": text, "blocks": blocks}
+) -> tuple[str, str]:
+    """메시지를 보내고 채널 ID와 ts를 돌려준다. 둘 다 나중에 메시지를 고칠 때 쓴다.
 
-    return slack(pool, run_id, "chat.postMessage", body)["ts"]
+    channel에 사용자 ID를 넣으면 DM으로 간다. 고칠 때는 돌려받은 DM 채널 ID를 써야 한다.
+    """
+    body = {"channel": channel, "text": text, "blocks": blocks}
+    answer = slack(pool, run_id, "chat.postMessage", body)
+
+    return answer["channel"], answer["ts"]
 
 
 def update_message(

@@ -12,7 +12,6 @@ from hyeongu.core.runs import get_run
 from hyeongu.integrations import slack
 from hyeongu.integrations.slack_views import approval_blocks
 from hyeongu.models import Extraction, Meeting
-from hyeongu.workflow.channels import channel_for
 
 
 def apply_owners(extraction: Extraction, owners: dict[str, str]) -> Extraction:
@@ -53,21 +52,23 @@ def choice_error(
 
 
 def send_approval(pool: Pool, run_id: UUID, state: dict[str, Any]) -> bool:
-    """승인 메시지를 보낸다. 실패하면 기록만 남기고 False. 실행은 승인 대기로 남는다.
+    """승인자에게 DM으로 승인 메시지를 보낸다. 실패하면 기록만 남기고 False. 실행은 승인 대기로 남는다.
 
     두 번 가도 승인은 한 번만 되므로(T5), 다시 보내도 안전하다.
     """
-    channel = channel_for(pool, run_id)
-    item, _ = plan_item(pool, run_id, slack.SERVICE, f"{run_id}:approval", {"channel": channel})
+    run = get_run(pool, run_id)
+    assert run is not None
+    approver = run["approver_id"]
+    item, _ = plan_item(pool, run_id, slack.SERVICE, f"{run_id}:approval", {"channel": approver})
     text, blocks = draw(pool, run_id, state)
 
     try:
-        ts = slack.post_message(pool, run_id, channel, text, blocks)
+        channel, ts = slack.post_message(pool, run_id, approver, text, blocks)
     except ExternalError as e:
         log_failure(pool, run_id, e)
         return False
 
-    mark_item(pool, item, "생성됨", ts)
+    mark_item(pool, item, "생성됨", ts, {"channel": channel})
 
     return True
 
