@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from shared.schemas.result import ActionItem, Metrics, ModelUse, Note, ResultFile, RunInfo, UsageItem
 from shared.tools.validate import check
+from .control import BudgetExceeded
 
 ROOT = Path(__file__).resolve().parents[3]
 MEMBER = ROOT / "members" / "myeongseok"
@@ -212,9 +213,12 @@ def build_graph(extractor: Extractor) -> Any:
         return {"meeting": meeting, "transcript": transcript}
 
     def extract_items(state: State) -> dict[str, Any]:
-        print("[2/4] " + ("고정 응답 데모 (API 호출 없음)" if state["demo"] else f"{MODEL} 추출 요청 (1회)"))
+        print("[2/4] " + ("고정 응답 데모 (API 호출 없음)" if state["demo"] else f"{MODEL} 추출 준비 (최대 1회)"))
         try:
             return {"reply": extractor(state["meeting"], state["transcript"])}
+        except BudgetExceeded:
+            return {"errors": ["하루 LLM 예산이 부족해 요청 전에 중단했습니다."],
+                    "reply": Reply("", input_tokens=0, output_tokens=0, calls=0, complete=False)}
         except APIError as exc:
             # API 오류 본문에는 입력이나 비밀정보가 있을 수 있어 출력하지 않습니다.
             status = getattr(exc, "status_code", None)

@@ -3,6 +3,9 @@
 첫 목표인 `전사본 → OpenAI 추출 → 결과 저장 → 팀 형식 검사`를 LangGraph로 연결한 프로그램입니다.
 먼저 작동하는 작은 완성본을 보고, 읽기·추출·검증·저장 코드를 하나씩 바꾸며 배웁니다.
 
+다음 단계의 로컬 기반으로 영속 승인·예산·알림 큐를 추가했습니다. 전체 계획은 [구현 계획](docs/implementation_plan.md), 무료 시연은 [승인·예산 안내](docs/control_demo.md)를 참고합니다.
+실제 Slack·Drive·Notion·Calendar 연동은 아직 구현하지 않았습니다.
+
 ## 실행 준비
 
 프로젝트 루트 PowerShell에서 실행합니다. 이 환경에는 `.venv`와 패키지를 준비해 두었습니다.
@@ -20,6 +23,17 @@ uv pip install --python .venv/Scripts/python.exe -r members/myeongseok/requireme
 
 키는 `members/myeongseok/.env`의 `OPENAI_API_KEY`에만 입력합니다.
 예제는 `.env.example`이며, 기존 `.env`는 덮어쓰지 않습니다. 키를 터미널·채팅·로그에 출력하지 않습니다.
+
+실제 추출을 새로 실행하려면 비용을 기록할 프로젝트도 초기화합니다. 기존 프로젝트가 있으면 init은 생략합니다.
+
+```powershell
+.\.venv\Scripts\python.exe -m members.myeongseok.src.control_cli init --project dispatch --admin myeongseok
+.\.venv\Scripts\python.exe -m members.myeongseok.src.control_cli import-practice --project dispatch --actor myeongseok
+.\.venv\Scripts\python.exe -m members.myeongseok.src.control_cli budget --project dispatch
+```
+
+기본 상한은 한국 날짜 기준 프로젝트 하루 $1입니다. 요청 전 예산을 예약하고 사용량으로 정산합니다.
+데모·미리보기에는 예산 초기화나 키가 필요하지 않습니다. 운영 장부와 체크포인트는 Git에서 제외한 data/에 저장합니다.
 
 ## 먼저 흐름 보기 — API 호출 없음
 
@@ -132,3 +146,4 @@ Standard 요청으로 실행하며 캐시 읽기를 반영합니다. 별도의 �
 ```
 
 자동 검사는 네트워크를 사용하지 않습니다. 입력 경계, 잘못된 출력 거부, 실패 기록, 중복 실행 차단, 비용 계산, SDK 요청 형식을 확인합니다.
+운영 기반 검사는 동시 예산 예약·과거 비용 중복 없는 이관·한국 날짜 경계·승인 권한·재시작 후 재개·중복 승인·예약 알림과 재시도 상한을 추가로 확인합니다.

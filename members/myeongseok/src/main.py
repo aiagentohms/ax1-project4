@@ -6,14 +6,19 @@ import sys
 from datetime import datetime, timezone
 
 from .workflow import MEMBER, ROOT, demo_extractor, load_api_key, openai_extractor, read_practice, run
+from .budget import metered
+from .control import Store
 
 
 def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description="P1·P2 회의록 추출을 실행합니다.")
     parser.add_argument("meeting", choices=["P1", "P2"])
     parser.add_argument("--trial", type=int, choices=[1, 2, 3], default=1)
+    parser.add_argument("--project", default="dispatch", help="비용을 기록할 등록된 프로젝트 ID")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--preview", action="store_true", help="입력만 확인. API 호출·저장 없음")
     mode.add_argument("--demo", action="store_true", help="P1 고정 응답 시연. 실제 LLM 결과 아님")
@@ -34,6 +39,10 @@ def main() -> int:
         if output.exists():
             raise FileExistsError("이 회차의 결과가 이미 있습니다. --trial 2 또는 --trial 3을 선택하세요.")
         extractor = demo_extractor if args.demo else openai_extractor(load_api_key())
+        if not args.demo:
+            store = Store(MEMBER / "data" / "control.sqlite3")
+            store.project(args.project)
+            extractor = metered(extractor, store, args.project, str(output.relative_to(ROOT)))
         state = run(args.meeting, args.trial, output, extractor, demo=args.demo)
         result = state["result"]
         print("\n" + ("[시연] 미리 작성한 고정 응답입니다. 실제 추출 결과가 아닙니다." if args.demo else "[실제 실행] OpenAI 응답 결과입니다."))
