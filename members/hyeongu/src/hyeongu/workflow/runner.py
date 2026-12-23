@@ -1,6 +1,6 @@
 """그래프를 실행하고, 노드가 끝날 때마다 상태와 감사로그를 남긴다.
 
-지금은 명령으로 부르고, 나중에 Slack 서버가 start, resume, continue_run을 부른다.
+명령으로 부르거나, server.py가 Slack 버튼을 받아 resume을 부른다.
 """
 
 import sys
@@ -14,8 +14,14 @@ from langgraph.types import Command
 from hyeongu.core.audit import write_log
 from hyeongu.core.config import settings
 from hyeongu.core.db import Pool, create_checkpointer, open_pool
-from hyeongu.core.runs import change_status, create_run, get_status, run_lock
-from hyeongu.integrations import calendar, notion
+from hyeongu.core.runs import change_status, create_run, get_run, get_status, run_lock
+from hyeongu.integrations import calendar, notion, slack
+from hyeongu.workflow.approval import (
+    find_approval,
+    owners_error,
+    refresh_approval,
+    send_approval,
+)
 from hyeongu.workflow.graph import build_graph
 from hyeongu.workflow.state import Context
 
@@ -57,6 +63,7 @@ def require_settings() -> None:
     """외부 서비스 설정이 하나라도 없으면 예외."""
     notion.require_settings()
     calendar.require_settings()
+    slack.require_settings()
 
 
 def graph_config(run_id: UUID) -> RunnableConfig:
@@ -64,6 +71,13 @@ def graph_config(run_id: UUID) -> RunnableConfig:
         "configurable": {"thread_id": str(run_id)},
         "recursion_limit": settings.recursion_limit,
     }
+
+
+def load_state(pool: Pool, run_id: UUID) -> dict[str, Any]:
+    """체크포인트에 저장된 회의와 추출 결과."""
+    graph = build_graph(create_checkpointer(pool))
+
+    return graph.get_state(graph_config(run_id)).values
 
 
 def run_graph(pool: Pool, run_id: UUID, graph_input: Any) -> None:
@@ -95,19 +109,39 @@ def run_graph(pool: Pool, run_id: UUID, graph_input: Any) -> None:
         raise
 
 
-def start(meeting_id: str, event_id: str) -> tuple[UUID, str | None]:
-    """이벤트를 받아 승인 대기까지 실행한다. 이미 받은 이벤트면 실행하지 않는다."""
+def start(meeting_id: str, event_id: str, approver_id: str) -> tuple[UUID, str | None]:
+    """승인 대기까지 실행하고 승인 메시지를 보낸다. 이미 받은 이벤트면 실행하지 않는다."""
+    slack.require_settings()
+
     with open_pool() as pool:
-        run_id, created = create_run(pool, event_id, meeting_id)
+        run_id, created = create_run(pool, event_id, meeting_id, approver_id)
 
         if created:
             run_graph(pool, run_id, {"meeting_id": meeting_id})
+            # 노드가 아니라 여기서 보내야 평가 실행(cli.py)이 메시지를 보내지 않는다
+            if get_status(pool, run_id) == "WAITING_APPROVAL":
+                send_approval(pool, run_id, load_state(pool, run_id))
 
         return run_id, get_status(pool, run_id)
 
 
-def resume(run_id: UUID, decision: str, actor: str) -> tuple[bool, str | None]:
-    """승인이나 거절을 반영하고 이어서 끝낸다. 이미 처리한 실행이면 False."""
+def notify(run_id: UUID) -> bool:
+    """승인 메시지를 다시 보낸다. 승인 대기가 아니거나 보내지 못하면 False."""
+    with open_pool() as pool:
+        if get_status(pool, run_id) != "WAITING_APPROVAL":
+            return False
+
+        return send_approval(pool, run_id, load_state(pool, run_id))
+
+
+def resume(
+    run_id: UUID, decision: str, actor: str, owners: dict[str, str] | None = None
+) -> tuple[bool, str | None]:
+    """승인이나 거절을 반영하고 이어서 끝낸다. 받아들일 수 없으면 False.
+
+    actor는 승인자의 Slack 사용자 ID, owners는 지정한 담당자(할 일 번호 → 이름).
+    """
+    owners = owners or {}
     status = "EXECUTING" if decision == "approve" else "REJECTED"
 
     if decision == "approve":
@@ -118,13 +152,37 @@ def resume(run_id: UUID, decision: str, actor: str) -> tuple[bool, str | None]:
             refuse(pool, run_id, "approval", actor, "다른 곳에서 처리 중입니다.")
             return False, get_status(pool, run_id)
 
+        run = get_run(pool, run_id)
+
+        if run and run["approver_id"] != actor:
+            refuse(pool, run_id, "approval", actor, "승인자가 아닙니다.")
+            return False, run["status"]
+
+        state = load_state(pool, run_id) if run else {}
+
+        if owners and (error := owners_error(state["extraction"], state["meeting"], owners)):
+            refuse(pool, run_id, "approval", actor, error)
+            return False, get_status(pool, run_id)
+
         # 그래프를 잇기 전에 상태부터 바꾼다. 동시에 눌러도 하나만 통과한다 (T5)
         accepted = change_status(
-            pool, run_id, status, "approval", actor=actor, detail={"decision": decision}
+            pool,
+            run_id,
+            status,
+            "approval",
+            actor=actor,
+            detail={"decision": decision, "owners": owners},
         )
 
         if accepted:
-            run_graph(pool, run_id, Command(resume={"decision": decision}))
+            refresh_approval(pool, run_id, state)  # 버튼부터 없앤다
+
+            try:
+                answer = {"decision": decision, "owners": owners}
+                run_graph(pool, run_id, Command(resume=answer))
+            finally:
+                if decision == "approve":  # 거절은 위에서 이미 끝난 상태로 그렸다
+                    refresh_approval(pool, run_id, state)
 
         return accepted, get_status(pool, run_id)
 
@@ -150,28 +208,36 @@ def continue_run(run_id: UUID, actor: str) -> tuple[bool, str | None]:
         graph = build_graph(create_checkpointer(pool))
         state = graph.get_state(graph_config(run_id))
 
-        if state.next == ("wait_approval",):
-            # 승인 상태만 저장되고 그래프에는 전달되지 않은 채 꺼졌다
-            run_graph(pool, run_id, Command(resume=saved_approval(pool, run_id)))
-        elif state.next:
-            run_graph(pool, run_id, None)
-        else:
-            # 그래프는 끝났고 마지막 상태만 저장하지 못했다
-            change_status(pool, run_id, state.values["status"], "continue")
+        try:
+            if state.next == ("wait_approval",):
+                # 승인 상태만 저장되고 그래프에는 전달되지 않은 채 꺼졌다
+                approval = find_approval(pool, run_id)
+                assert approval is not None  # EXECUTING은 승인을 저장해야만 될 수 있다
+                run_graph(pool, run_id, Command(resume=approval["detail"]))
+            elif state.next:
+                run_graph(pool, run_id, None)
+            else:
+                # 그래프는 끝났고 마지막 상태만 저장하지 못했다
+                change_status(pool, run_id, state.values["status"], "continue")
+        finally:
+            refresh_approval(pool, run_id, state.values)
 
         return True, get_status(pool, run_id)
 
 
-def saved_approval(pool: Pool, run_id: UUID) -> dict[str, Any]:
-    """감사로그에 남은 승인 내용. EXECUTING은 승인을 저장해야만 될 수 있다."""
-    with pool.connection() as conn:
-        row = conn.execute(
-            "SELECT detail FROM audit_logs WHERE run_id = %s AND action = 'approval'",
-            (run_id,),
-        ).fetchone()
-    assert row is not None
+def refusal_reason(run_id: UUID, user_id: str) -> str:
+    """버튼을 눌렀지만 처리하지 않은 이유. 누른 사람에게 보여 준다."""
+    with open_pool() as pool:
+        run = get_run(pool, run_id)
 
-    return row["detail"]
+    if run is None:
+        return "없는 회의입니다."
+    if run["approver_id"] != user_id:
+        return "지정된 승인자만 승인하거나 거절할 수 있습니다."
+    if run["status"] == "WAITING_APPROVAL":
+        return "처리하지 못했습니다. 담당자 선택을 확인하고 다시 눌러 주세요."
+
+    return f"이미 처리한 회의입니다. (상태: {run['status']})"
 
 
 def refuse(pool: Pool, run_id: UUID, action: str, actor: str, reason: str) -> None:
@@ -202,15 +268,25 @@ def show_log(run_id: UUID) -> None:
         print(at, row["action"], step, change, call, row["actor"] or "", row["error"] or "")
 
 
+def cli_user() -> str:
+    """명령으로 실행할 때의 승인자."""
+    if not settings.slack_user_id:
+        raise SystemExit("SLACK_USER_ID가 필요합니다. .env를 확인하세요.")
+
+    return settings.slack_user_id
+
+
 if __name__ == "__main__":
     match sys.argv[1:]:
         case ["start", meeting_id]:
-            print(*start(meeting_id, event_id=f"cli:{uuid4()}"))
+            print(*start(meeting_id, event_id=f"cli:{uuid4()}", approver_id=cli_user()))
         case ["start", meeting_id, event_id]:
-            print(*start(meeting_id, event_id))
+            print(*start(meeting_id, event_id, approver_id=cli_user()))
         case ["resume", run_id, ("approve" | "reject") as decision]:
-            accepted, status = resume(UUID(run_id), decision, actor="cli")
+            accepted, status = resume(UUID(run_id), decision, actor=cli_user())
             print("처리함" if accepted else "처리하지 않음", status)
+        case ["notify", run_id]:
+            print("보냄" if notify(UUID(run_id)) else "보내지 않음")
         case ["continue", run_id]:
             accepted, status = continue_run(UUID(run_id), actor="cli")
             print("처리함" if accepted else "처리하지 않음", status)
@@ -219,5 +295,6 @@ if __name__ == "__main__":
         case _:
             print("사용법: start <회의 ID> [이벤트 ID]")
             print("        resume <run_id> <approve|reject>")
+            print("        notify <run_id>")
             print("        continue <run_id>")
             print("        log <run_id>")

@@ -1,0 +1,112 @@
+"""승인 메시지와 승인자가 지정한 담당자."""
+
+from typing import Any
+from uuid import UUID
+
+from hyeongu.core.audit import write_log
+from hyeongu.core.db import Pool
+from hyeongu.core.external_items import get_item, mark_item, plan_item
+from hyeongu.core.http import ExternalError
+from hyeongu.core.runs import get_run
+from hyeongu.integrations import slack
+from hyeongu.integrations.slack_views import approval_blocks
+from hyeongu.models import Extraction, Meeting
+
+
+def apply_owners(extraction: Extraction, owners: dict[str, str]) -> Extraction:
+    """승인자가 담당자를 고른 할 일을 `확정`으로 바꾼 사본. 원본은 AI 결과로 남긴다 (D4)."""
+    items = [
+        item.model_copy(update={"owner": owners[str(number)], "status": "확정"})
+        if str(number) in owners
+        else item
+        for number, item in enumerate(extraction.action_items, start=1)
+    ]
+
+    return extraction.model_copy(update={"action_items": items})
+
+
+def owners_error(extraction: Extraction, meeting: Meeting, owners: dict[str, str]) -> str | None:
+    """담당자 지정이 잘못된 이유. 문제가 없으면 None."""
+    unclear = {
+        str(number)
+        for number, item in enumerate(extraction.action_items, start=1)
+        if item.status != "확정"
+    }
+
+    for number, name in owners.items():
+        if number not in unclear:
+            return f"담당자를 지정할 수 없는 할 일입니다: {number}"
+        if name not in meeting.attendees:
+            return f"참석자가 아닌 담당자입니다: {number}"
+
+    return None
+
+
+def send_approval(pool: Pool, run_id: UUID, state: dict[str, Any]) -> bool:
+    """승인 메시지를 보낸다. 실패하면 기록만 남기고 False. 실행은 승인 대기로 남는다.
+
+    두 번 가도 승인은 한 번만 되므로(T5), 다시 보내도 안전하다.
+    """
+    _, _, channel = slack.require_settings()
+    item, _ = plan_item(pool, run_id, slack.SERVICE, f"{run_id}:approval", {"channel": channel})
+    text, blocks = draw(pool, run_id, state)
+
+    try:
+        ts = slack.post_message(pool, run_id, channel, text, blocks)
+    except ExternalError as e:
+        log_failure(pool, run_id, e)
+        return False
+
+    mark_item(pool, item, "생성됨", ts)
+
+    return True
+
+
+def refresh_approval(pool: Pool, run_id: UUID, state: dict[str, Any]) -> None:
+    """승인 메시지를 지금 상태로 다시 그린다. 실패해도 실행에는 영향이 없다."""
+    item = get_item(pool, slack.SERVICE, f"{run_id}:approval")
+
+    if item is None or item.external_id is None:
+        return
+
+    text, blocks = draw(pool, run_id, state)
+
+    try:
+        slack.update_message(
+            pool, run_id, item.payload["channel"], item.external_id, text, blocks
+        )
+    except ExternalError as e:
+        log_failure(pool, run_id, e)
+
+
+def draw(pool: Pool, run_id: UUID, state: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
+    """알림에 쓰는 짧은 글과 메시지 본문."""
+    run = get_run(pool, run_id)
+    assert run is not None
+    approval = find_approval(pool, run_id)
+    owners = approval["detail"].get("owners", {}) if approval else {}
+    meeting: Meeting = state["meeting"]
+    blocks = approval_blocks(
+        run_id,
+        run["status"],
+        run["approver_id"],
+        meeting,
+        apply_owners(state["extraction"], owners),
+        approval["created_at"] if approval else None,
+    )
+
+    return f"회의 할 일 승인: {meeting.title}", blocks
+
+
+def find_approval(pool: Pool, run_id: UUID) -> dict[str, Any] | None:
+    """감사로그에 남은 승인이나 거절. 받아들인 것은 실행마다 하나뿐이다."""
+    with pool.connection() as conn:
+        return conn.execute(
+            "SELECT detail, created_at FROM audit_logs WHERE run_id = %s AND action = 'approval'",
+            (run_id,),
+        ).fetchone()
+
+
+def log_failure(pool: Pool, run_id: UUID, error: ExternalError) -> None:
+    with pool.connection() as conn:
+        write_log(conn, "approval_message_failed", run_id=run_id, error=str(error))

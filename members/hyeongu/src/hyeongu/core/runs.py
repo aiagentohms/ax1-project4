@@ -19,17 +19,19 @@ NEXT_STATUS: dict[str, set[str]] = {
 }
 
 
-def create_run(pool: Pool, event_id: str, meeting_id: str) -> tuple[UUID, bool]:
+def create_run(
+    pool: Pool, event_id: str, meeting_id: str, approver_id: str
+) -> tuple[UUID, bool]:
     """실행을 만든다. 이미 받은 이벤트면 기존 실행 ID와 False를 돌려준다."""
     with pool.connection() as conn, conn.transaction():
         row = conn.execute(
             """
-            INSERT INTO runs (run_id, event_id, meeting_id, status)
-            VALUES (%s, %s, %s, 'RECEIVED')
+            INSERT INTO runs (run_id, event_id, meeting_id, approver_id, status)
+            VALUES (%s, %s, %s, %s, 'RECEIVED')
             ON CONFLICT (event_id) DO NOTHING
             RETURNING run_id
             """,
-            (uuid4(), event_id, meeting_id),
+            (uuid4(), event_id, meeting_id, approver_id),
         ).fetchone()
 
         if row:
@@ -73,13 +75,17 @@ def run_lock(pool: Pool, run_id: UUID) -> Generator[bool]:
                 )
 
 
-def get_status(pool: Pool, run_id: UUID) -> str | None:
+def get_run(pool: Pool, run_id: UUID) -> dict[str, Any] | None:
     with pool.connection() as conn:
-        row = conn.execute(
-            "SELECT status FROM runs WHERE run_id = %s", (run_id,)
+        return conn.execute(
+            "SELECT status, approver_id FROM runs WHERE run_id = %s", (run_id,)
         ).fetchone()
 
-    return row["status"] if row else None
+
+def get_status(pool: Pool, run_id: UUID) -> str | None:
+    run = get_run(pool, run_id)
+
+    return run["status"] if run else None
 
 
 def change_status(

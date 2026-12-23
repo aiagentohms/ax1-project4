@@ -2,7 +2,7 @@
 
 회의 전사본에서 할 일·결정·미결을 뽑고, 사람 승인 후 Notion·Calendar·Slack에 반영하는 LangGraph 워크플로우.
 
-> 2026-12-23 기준 추출·검증·승인 대기, DB 저장, Notion과 Calendar 쓰기까지 동작한다. Slack은 아직 없다.
+> 2026-12-23 기준 추출·검증·승인 대기, DB 저장, Slack 버튼 승인, Notion과 Calendar 쓰기까지 동작한다. Slack 입력창과 할 일 알림은 아직 없다.
 
 ## 실행 방법
 
@@ -39,7 +39,18 @@ docker compose -f members/hyeongu/compose.yaml up -d --wait
 uv run --project members/hyeongu python -m hyeongu.workflow.runner start P2
 ```
 
-출력된 실행 ID로 승인하거나(`approve`) 거절한다(`reject`). 프로그램을 껐다 켜도 이어진다.
+승인 대기가 되면 `SLACK_CHANNEL_ID` 채널에 승인 메시지가 간다. 승인자는 `SLACK_USER_ID`이고, 봇이 채널에 들어가 있어야 한다. 메시지가 가지 않았으면 `notify <run_id>`로 다시 보낸다.
+
+버튼을 받으려면 서버를 켜고, 공개 주소의 `/slack/interactions`를 Slack 앱의 Interactivity Request URL에 등록한다.
+
+```powershell
+uv run --project members/hyeongu uvicorn hyeongu.server:app --port 8000
+```
+```powershell
+tailscale funnel 8000
+```
+
+버튼 대신 명령으로도 처리할 수 있다. 출력된 실행 ID로 승인하거나(`approve`) 거절한다(`reject`). 프로그램을 껐다 켜도 이어진다.
 
 ```powershell
 uv run --project members/hyeongu python -m hyeongu.workflow.runner resume <run_id> approve
@@ -76,14 +87,14 @@ load → extract → clean → verify → wait_approval → execute / reject
 - **extract:** LLM이 할 일·결정·미결을 뽑는다. 요청마다 횟수, 토큰, 비용을 기록한다.
 - **clean:** 할 일과 근거가 같은 결정·미결을 빼고, 명단에 없는 담당자를 비운다.
 - **verify:** 근거가 대본에 있는지, 담당자가 참석자인지, 기한이 회의 날짜보다 빠르지 않은지 검사한다.
-- **wait_approval:** `interrupt()`로 멈춘다. 평가 실행은 여기서 멈춘 결과를 저장하고 끝난다.
+- **wait_approval:** `interrupt()`로 멈춘다. Slack 메시지에서 지정된 승인자가 승인하거나 거절한다. `확인 필요` 할 일은 담당자를 고른 것만 등록한다. 평가 실행은 여기서 멈춘 결과를 저장하고 끝난다.
 - **execute:** Notion에 회의 페이지(결정, 미결, 확인이 필요한 할 일)와 `확정` 할 일을 쓰고, Calendar에 마감 일정을 만든 뒤 다시 읽어 비교한다. 만든 것은 `external_items` 테이블에 적는다. 결과를 모르는 쓰기는 먼저 조회한다. 없으면 Notion은 `MANUAL_REQUIRED`로 넘기고, Calendar는 같은 ID로 다시 보낸다.
 
 설계 이유는 [docs/decisions.md](docs/decisions.md)에 있다.
 
 ## 아직 안 되는 것
 
-- Slack 알림
+- Slack 할 일 알림과 [완료] 버튼
 - 실패했을 때 자동으로 되돌리기(되돌리는 함수만 있다)
-- Slack 트리거, 승인 버튼, 승인자 확인
+- Slack 입력창(회의 등록으로 시작하기)
 - 녹음 파일 입력(audio 방식)

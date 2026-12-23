@@ -11,6 +11,9 @@ CREATE TABLE IF NOT EXISTS runs (
     updated_at timestamptz NOT NULL DEFAULT now()
 );
 
+-- 승인할 수 있는 사람의 Slack 사용자 ID (T5)
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS approver_id text;
+
 -- 일어난 일을 순서대로 쌓는다. 추가만 한다.
 CREATE TABLE IF NOT EXISTS audit_logs (
     id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -32,7 +35,7 @@ CREATE INDEX IF NOT EXISTS audit_logs_run_id_idx ON audit_logs (run_id, id);
 
 -- 외부 서비스에 만드는 것 하나에 한 줄. 요청을 보내기 전에 먼저 적는다.
 CREATE TABLE IF NOT EXISTS external_items (
-    service     text NOT NULL,              -- notion, calendar
+    service     text NOT NULL,              -- notion, calendar, slack
     item_key    text NOT NULL,              -- 실행 ID:번호. 외부 서비스에도 적어 두고 조회에 쓴다
     run_id      uuid NOT NULL REFERENCES runs,
     status      text NOT NULL DEFAULT '예정' CHECK (status IN ('예정', '생성됨', '되돌림')),
