@@ -78,7 +78,7 @@ def run_lock(pool: Pool, run_id: UUID) -> Generator[bool]:
 def get_run(pool: Pool, run_id: UUID) -> dict[str, Any] | None:
     with pool.connection() as conn:
         return conn.execute(
-            "SELECT status, approver_id FROM runs WHERE run_id = %s", (run_id,)
+            "SELECT status, approver_id, meeting_id FROM runs WHERE run_id = %s", (run_id,)
         ).fetchone()
 
 

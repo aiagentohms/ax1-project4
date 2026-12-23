@@ -257,6 +257,33 @@ def save_meeting(pool: Pool, meeting: NewMeeting) -> None:
         )
 
 
+def get_upload(pool: Pool, run_id: UUID) -> NewMeeting | None:
+    """Slack에서 올린 회의. 평가셋 회의로 시작한 실행이면 None."""
+    with pool.connection() as conn:
+        row = conn.execute(
+            """
+            SELECT m.*, r.approver_id
+            FROM runs r JOIN meetings m USING (meeting_id) WHERE r.run_id = %s
+            """,
+            (run_id,),
+        ).fetchone()
+
+    if row is None:
+        return None
+
+    return NewMeeting(
+        meeting_id=row["meeting_id"],
+        project_id=row["project_id"],
+        title=row["title"],
+        date=row["held_on"],
+        attendees=[Person(person["name"], person["position"]) for person in row["attendees"]],
+        decider=row["decider"],
+        approver_id=row["approver_id"],
+        file_id=row["file_id"],
+        uploaded_by=row["uploaded_by"],
+    )
+
+
 def save_transcript(pool: Pool, meeting_id: str, transcript: str) -> None:
     with pool.connection() as conn:
         conn.execute(

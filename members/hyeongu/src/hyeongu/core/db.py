@@ -3,6 +3,7 @@
 from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
+from threading import Lock
 
 from langgraph.checkpoint.postgres import PostgresSaver
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
@@ -15,6 +16,10 @@ from hyeongu.core.config import settings
 type Pool = ConnectionPool[Connection[DictRow]]
 
 SCHEMA = Path(__file__).with_name("schema.sql")
+
+# ALTER TABLE은 테이블을 잠그므로, 요청마다 실행하면 동시에 온 요청끼리 deadlock이 난다
+schema_lock = Lock()
+schema_ready = False
 
 # DB에서 State를 꺼낼 때 복원해도 되는 우리 클래스
 serde = JsonPlusSerializer(
@@ -29,7 +34,7 @@ serde = JsonPlusSerializer(
 
 @contextmanager
 def open_pool() -> Generator[Pool]:
-    """연결 풀을 열고 우리 테이블을 준비한다."""
+    """연결 풀을 연다. 처음 열 때 우리 테이블도 준비한다."""
     database_url = settings.database_url
 
     if not database_url:
@@ -40,12 +45,25 @@ def open_pool() -> Generator[Pool]:
         connection_class=Connection[DictRow],  # 타입 검사기에 알려 주는 용도
         kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
     ) as pool:
+        prepare_schema(pool)
+
+        yield pool
+
+
+def prepare_schema(pool: Pool) -> None:
+    """우리 테이블을 준비한다. 프로그램이 켜진 뒤 한 번만 한다."""
+    global schema_ready
+
+    with schema_lock:
+        if schema_ready:
+            return
+
         with pool.connection() as conn, conn.transaction():
             # 두 프로세스가 동시에 켜져도 테이블은 한 번에 하나씩 만든다
             conn.execute("SELECT pg_advisory_xact_lock(4001)")
             conn.execute(SCHEMA.read_bytes(), prepare=False)  # SQL 여러 개라 끈다
 
-        yield pool
+        schema_ready = True
 
 
 @contextmanager
