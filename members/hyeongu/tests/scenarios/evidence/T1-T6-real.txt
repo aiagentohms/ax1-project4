@@ -1,0 +1,62 @@
+T1, T2, T4, T5, T6 실제 서비스 확인 (2026-12-23, 커밋 5c54faa)
+실제: Notion·Calendar 쓰기와 조회, Slack 메시지. 진짜 서명 비밀로 서명한 요청을 서버 코드에 직접 보냈다(Slack 화면에서 누른 것이 아니다).
+가짜: LLM(저장된 P2 결과), 올린 파일 내려받기, 승인자가 아닌 사용자 ID, DB(시험용).
+T6 주입 지점: httpx 요청. 응답 잃음 = 실제로 보낸 뒤 ReadTimeout, 못 감 = 보내지 않고 ReadTimeout.
+
+[T1 승인, T4 같은 이벤트, T5 중복·권한 없는 승인]
+   run_id fbfdf36f-2392-4073-8e42-deb30006d4a5 WAITING_APPROVAL
+   OK  승인 전 변경 없음 {'회의 페이지': 0, '업무': 0, '일정': 0}
+   OK  T4 승인 전에 같은 제출을 다시 → 실행 1개, Slack 메시지 2개 그대로
+   OK  T5 승인자가 아닌 사용자 → WAITING_APPROVAL, 기록 ['승인자가 아닙니다.']
+   OK  T1 승인 → SUCCEEDED, 다시 조회 {'회의 페이지': 1, '업무': 3, '일정': 3}
+   만든 것 (ID로 다시 조회)
+      notion meeting 43f6d0d2-5caa-81ad-ae11-d652ba17f7b7 | 있음
+      notion 1 43f6d0d2-5caa-817b-b212-d4e5bdbce0e2 | 있음
+      notion 2 43f6d0d2-5caa-8138-982f-fb238a440318 | 있음
+      notion 3 43f6d0d2-5caa-8189-a612-c8ce63ab1c40 | 있음
+      calendar 1 fbfdf36f239240738e42deb30006d4a51 | confirmed
+      calendar 2 fbfdf36f239240738e42deb30006d4a52 | confirmed
+      calendar 3 fbfdf36f239240738e42deb30006d4a53 | confirmed
+   OK  T5 같은 승인을 다시 → 쓰기 {'POST /v1/pages': 4, 'POST /calendar': 3} 그대로, 기록 [None]
+   OK  T4 등록 뒤에 같은 제출을 다시 → 다시 조회 {'회의 페이지': 1, '업무': 3, '일정': 3}, Slack 메시지 3개 그대로
+
+[T2 거절]
+   run_id 34704a1d-5315-4e43-812b-092fc00bd900
+   OK  거절 → REJECTED, 다시 조회 {'회의 페이지': 0, '업무': 0, '일정': 0}, 쓰기 {'POST /v1/pages': 0, 'POST /calendar': 0}
+
+[T6 쓰기 timeout]
+   run_id 68a5e3d3-bc14-42fc-b1fb-3bc773d49159
+   [주입] 응답 잃음 /pages 2 번째, 실제 응답 200
+   [주입] 응답 잃음 /events 1 번째, 실제 응답 200
+   [주입] 요청이 못 감 /events 2 번째
+   OK  SUCCEEDED, 다시 조회 {'회의 페이지': 1, '업무': 3, '일정': 3}, 쓰기 시도 {'POST /v1/pages': 4, 'POST /calendar': 4}
+   만든 것 (ID로 다시 조회)
+      calendar 1 68a5e3d3bc1442fcb1fb3bc773d491591 | confirmed
+      notion meeting 43f6d0d2-5caa-811d-987d-d42a68afb24c | 있음
+      notion 1 43f6d0d2-5caa-812c-ac11-fff450e7251b | 있음
+      notion 2 43f6d0d2-5caa-81f7-a3b7-fb8edc6ba167 | 있음
+      notion 3 43f6d0d2-5caa-81fc-b5b5-e6c781cacf52 | 있음
+      calendar 2 68a5e3d3bc1442fcb1fb3bc773d491592 | confirmed
+      calendar 3 68a5e3d3bc1442fcb1fb3bc773d491593 | confirmed
+
+[정리]
+   fbfdf36f-2392-4073-8e42-deb30006d4a5 되돌림 True 남은 것 [] 메시지 삭제 [True, True, True]
+   34704a1d-5315-4e43-812b-092fc00bd900 되돌림 True 남은 것 [] 메시지 삭제 [True, True]
+   68a5e3d3-bc14-42fc-b1fb-3bc773d49159 되돌림 True 남은 것 [] 메시지 삭제 [True, True, True]
+   정리한 뒤 fbfdf36f-2392-4073-8e42-deb30006d4a5
+      notion 3 43f6d0d2-5caa-8189-a612-c8ce63ab1c40 | 휴지통
+      notion 1 43f6d0d2-5caa-817b-b212-d4e5bdbce0e2 | 휴지통
+      notion 2 43f6d0d2-5caa-8138-982f-fb238a440318 | 휴지통
+      calendar 1 fbfdf36f239240738e42deb30006d4a51 | cancelled
+      calendar 2 fbfdf36f239240738e42deb30006d4a52 | cancelled
+      calendar 3 fbfdf36f239240738e42deb30006d4a53 | cancelled
+      notion meeting 43f6d0d2-5caa-81ad-ae11-d652ba17f7b7 | 휴지통
+   정리한 뒤 34704a1d-5315-4e43-812b-092fc00bd900
+   정리한 뒤 68a5e3d3-bc14-42fc-b1fb-3bc773d49159
+      calendar 1 68a5e3d3bc1442fcb1fb3bc773d491591 | cancelled
+      calendar 3 68a5e3d3bc1442fcb1fb3bc773d491593 | cancelled
+      calendar 2 68a5e3d3bc1442fcb1fb3bc773d491592 | cancelled
+      notion 1 43f6d0d2-5caa-812c-ac11-fff450e7251b | 휴지통
+      notion 2 43f6d0d2-5caa-81f7-a3b7-fb8edc6ba167 | 휴지통
+      notion 3 43f6d0d2-5caa-81fc-b5b5-e6c781cacf52 | 휴지통
+      notion meeting 43f6d0d2-5caa-811d-987d-d42a68afb24c | 휴지통

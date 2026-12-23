@@ -1,0 +1,128 @@
+{
+  "meeting_id": "M6",
+  "input_mode": "transcript",
+  "action_items": [
+    {
+      "task": "결제 승인 API에 멱등 키를 적용한다",
+      "owner": "한지원",
+      "due": "2027-03-19",
+      "status": "확정",
+      "evidence": "결제 승인 API에 멱등 키 넣는 건 제가 내일까지 끝내겠습니다."
+    },
+    {
+      "task": "결제 화면에서 사파리 리다이렉트 오류를 수정한다",
+      "owner": "한지연",
+      "due": "2027-03-24",
+      "status": "확정",
+      "evidence": "네, 다음 주 수요일까지 고치겠습니다."
+    },
+    {
+      "task": "부분 환불과 쿠폰을 함께 사용한 환불 테스트 케이스를 작성해 올린다",
+      "owner": "오세린",
+      "due": "2027-03-22",
+      "status": "확정",
+      "evidence": "환불 테스트 케이스는 제가 다음 주 월요일까지 써서 올리겠습니다."
+    },
+    {
+      "task": "PG사 웹훅 서명 검증을 적용한다",
+      "owner": "한지원",
+      "due": "2027-03-29",
+      "status": "확정",
+      "evidence": "웹훅 서명 검증은 다다음 주 월요일까지 넣을게요."
+    },
+    {
+      "task": "결제 SDK를 4점대 버전으로 올린다",
+      "owner": "한지연",
+      "due": "2027-04-01",
+      "status": "확정",
+      "evidence": "오늘부터 딱 2주 뒤까지 SDK를 4점대로 올려 두겠습니다."
+    },
+    {
+      "task": "결제 개편 배포 전 부하 테스트 결과를 정리해 공유한다",
+      "owner": "오세린",
+      "due": "2027-04-06",
+      "status": "확정",
+      "evidence": "부하 테스트 결과는 제가 배포 이틀 전까지 정리해서 공유하겠습니다."
+    },
+    {
+      "task": "PG사에 장애 대응 시간을 포함한 SLA 문서를 요청한다",
+      "owner": "임도현",
+      "due": "2027-03-31",
+      "status": "확정",
+      "evidence": "SLA 문서 요청은 제가 이달 말일까지 하겠습니다."
+    },
+    {
+      "task": "결제 화면 변경에 관한 고객센터 안내문을 작성해 보낸다",
+      "owner": "임도현",
+      "due": "2027-04-02",
+      "status": "확정",
+      "evidence": "고객센터 안내문도 제가 쓸게요. 다음 달 첫째 주 금요일까지 보내겠습니다."
+    }
+  ],
+  "decisions": [
+    {
+      "text": "결제 개편 배포일을 2027년 4월 8일로 정한다.",
+      "evidence": "그럼 배포는 4월 8일 목요일로 확정하겠습니다."
+    },
+    {
+      "text": "카나리 배포를 하고 처음에는 트래픽의 5퍼센트부터 새 버전으로 보낸다.",
+      "evidence": "네, 카나리 배포로 하고 5퍼센트부터 시작하겠습니다."
+    },
+    {
+      "text": "결제 실패율이 1퍼센트를 넘으면 롤백한다.",
+      "evidence": "좋습니다. 실패율이 1퍼센트를 넘으면 롤백, 이걸로 확정할게요."
+    }
+  ],
+  "open_items": [
+    {
+      "text": "간편결제 업체 추가 여부를 이번 배포가 끝난 뒤 다시 논의한다.",
+      "evidence": "간편결제 추가는 이번 배포가 끝난 다음에 다시 논의하죠."
+    }
+  ],
+  "run": {
+    "member": "hyeongu",
+    "trial": 3,
+    "practice": false,
+    "eval_set_version": "1.1",
+    "workflow_version": "5c54faa",
+    "started_at": "2026-12-23T15:55:42.044122+09:00",
+    "finished_at": "2026-12-23T15:55:50.098583+09:00",
+    "models": [
+      {
+        "step": "extract",
+        "provider": "openai",
+        "model": "gpt-6-luna",
+        "version": null,
+        "params": null,
+        "effort": "medium"
+      }
+    ],
+    "metrics": {
+      "total_seconds": 8.054461,
+      "stt_seconds": null,
+      "llm_calls": 1,
+      "input_tokens": 2862,
+      "output_tokens": 1650,
+      "cost_usd": 0.000854,
+      "usage": [
+        {
+          "step": "extract",
+          "kind": "llm",
+          "provider": "openai",
+          "model": "gpt-6-luna",
+          "type": "ok",
+          "calls": 1,
+          "input_tokens": 2862,
+          "output_tokens": 1650,
+          "cost_usd": 0.00085389
+        }
+      ]
+    },
+    "audio_split": null,
+    "final_status": null,
+    "approval": null,
+    "effects": [],
+    "errors": [],
+    "notes": ""
+  }
+}

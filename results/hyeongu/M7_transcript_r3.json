@@ -1,0 +1,70 @@
+{
+  "meeting_id": "M7",
+  "input_mode": "transcript",
+  "action_items": [
+    {
+      "task": "사무실 유지·이전 세 가지 안의 5년 비용 비교표를 작성해 공유한다.",
+      "owner": "허준영",
+      "due": "2027-05-19",
+      "status": "확정",
+      "evidence": "네. 세 가지 안의 5년 치 비용 비교표는 제가 5월 19일 수요일까지 만들어서 공유하겠습니다."
+    }
+  ],
+  "decisions": [],
+  "open_items": [
+    {
+      "text": "현재 건물을 유지하거나 위층을 추가로 쓰는 안, 또는 판교·문정으로 이전하는 안 중 무엇을 선택할지와 이전 시기를 정해야 한다.",
+      "evidence": "아직 아닙니다. 위층을 쓰는 안도 살아 있어요. 정해진 건 하나도 없습니다."
+    },
+    {
+      "text": "자율 좌석제 여부와 주간 출근 일수를 정해야 한다.",
+      "evidence": "어디로 갈지, 언제 갈지, 좌석이랑 출근 일수까지 전부 비용표를 보고 다시 얘기하죠."
+    }
+  ],
+  "run": {
+    "member": "hyeongu",
+    "trial": 3,
+    "practice": false,
+    "eval_set_version": "1.1",
+    "workflow_version": "5c54faa",
+    "started_at": "2026-12-23T15:55:50.812420+09:00",
+    "finished_at": "2026-12-23T15:55:56.559130+09:00",
+    "models": [
+      {
+        "step": "extract",
+        "provider": "openai",
+        "model": "gpt-6-luna",
+        "version": null,
+        "params": null,
+        "effort": "medium"
+      }
+    ],
+    "metrics": {
+      "total_seconds": 5.74671,
+      "stt_seconds": null,
+      "llm_calls": 1,
+      "input_tokens": 2864,
+      "output_tokens": 1041,
+      "cost_usd": 0.000549,
+      "usage": [
+        {
+          "step": "extract",
+          "kind": "llm",
+          "provider": "openai",
+          "model": "gpt-6-luna",
+          "type": "ok",
+          "calls": 1,
+          "input_tokens": 2864,
+          "output_tokens": 1041,
+          "cost_usd": 0.00054941
+        }
+      ]
+    },
+    "audio_split": null,
+    "final_status": null,
+    "approval": null,
+    "effects": [],
+    "errors": [],
+    "notes": ""
+  }
+}
