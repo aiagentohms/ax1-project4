@@ -75,7 +75,7 @@ uv run --project members/hyeongu python -m hyeongu.workflow.runner resume <run_i
 uv run --project members/hyeongu python -m hyeongu.workflow.runner log <run_id>
 ```
 
-분석하는 도중에 프로그램이 꺼졌으면(`RECEIVED`, `VALIDATED`, `PLANNED`) 끝난 단계 다음부터 이어서 승인 메시지까지 보낸다. 승인한 뒤 쓰거나 되돌리는 도중에 프로그램이 꺼졌으면(`EXECUTING`, `COMPENSATING`) 이어서 끝낸다. 이미 만든 것은 건너뛴다. 만들었는지 확인되지 않으면 나머지를 되돌리고 `MANUAL_REQUIRED`로 끝난다.
+분석하는 도중에 프로그램이 꺼졌으면(`RECEIVED`, `VALIDATED`, `PLANNED`) 끝난 단계 다음부터 이어서 승인 메시지까지 보낸다. 입력창을 제출하면 Slack에 응답하기 전에 실행을 만들므로, 응답한 직후 꺼진 회의도 이어서 할 수 있다. 승인한 뒤 쓰거나 되돌리는 도중에 프로그램이 꺼졌으면(`EXECUTING`, `COMPENSATING`) 이어서 끝낸다. 이미 만든 것은 건너뛴다. 만들었는지 확인되지 않으면 나머지를 되돌리고 `MANUAL_REQUIRED`로 끝난다.
 
 ```powershell
 uv run --project members/hyeongu python -m hyeongu.workflow.runner continue <run_id>
