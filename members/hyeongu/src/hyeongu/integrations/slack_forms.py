@@ -13,6 +13,7 @@ MAX_PROJECTS = 99  # 선택 메뉴는 100개까지. 하나는 `없음`이다
 MAX_PEOPLE = 50
 MAX_NAME = 30
 MAX_POSITION = 30
+GUESTS = "guests"
 PEOPLE_GUIDE = "한 줄에 한 명씩 '이름, 직위'로 적습니다. 직위는 비워도 됩니다."
 DECIDER_GUIDE = "회의에서 결정을 내리는 사람입니다. 비워 두면 반대가 없었던 말도 결정으로 봅니다."
 
@@ -89,11 +90,20 @@ def meeting_view(
     if project_id:
         people = [option(label(p), p.name) for p in members]
         # 프로젝트마다 block_id를 다르게 해야 앞에서 고른 사람이 남지 않는다
-        who = field(
-            f"attendees:{project_id}",
-            "참석자",
-            {"type": "multi_static_select", "options": people, "initial_options": people},
-        )
+        who = [
+            field(
+                f"attendees:{project_id}",
+                "참석자",
+                {"type": "multi_static_select", "options": people, "initial_options": people},
+            ),
+            field(
+                GUESTS,
+                "추가 참석자",
+                text_box(3000, multiline=True),
+                f"프로젝트 참여자가 아닌 사람. 이 회의에만 들어갑니다. {PEOPLE_GUIDE}",
+                optional=True,
+            ),
+        ]
         decider = field(
             f"decider:{project_id}",
             "결정권자",
@@ -102,7 +112,7 @@ def meeting_view(
             optional=True,
         )
     else:
-        who = field("attendees", "참석자", text_box(3000, multiline=True), PEOPLE_GUIDE)
+        who = [field("attendees", "참석자", text_box(3000, multiline=True), PEOPLE_GUIDE)]
         decider = field(
             "decider", "결정권자", text_box(MAX_NAME), f"이름만 적습니다. {DECIDER_GUIDE}", optional=True
         )
@@ -129,7 +139,7 @@ def meeting_view(
                 {"type": "datepicker", "initial_date": today.isoformat()},
                 "'다음 주 금요일' 같은 기한을 이 날짜로 계산합니다.",
             ),
-            who,
+            *who,
             decider,
             field(
                 "approver",
@@ -188,6 +198,7 @@ def read_meeting_form(view: View, members: list[Person], user_id: str) -> NewMee
 
         names = {o["value"] for o in values[who]["input"]["selected_options"]}
         attendees = [person for person in members if person.name in names]
+        attendees += read_guests(values[GUESTS]["input"].get("value"), members)
         selected = values[decide]["input"].get("selected_option")
         decider = selected["value"] if selected else None
     else:
@@ -226,6 +237,22 @@ def read_meeting_form(view: View, members: list[Person], user_id: str) -> NewMee
         file_id=files[0]["id"],
         uploaded_by=user_id,
     )
+
+
+def read_guests(text: str | None, members: list[Person]) -> list[Person]:
+    """프로젝트 참여자가 아닌 참석자. 비워 두면 없다."""
+    if not (text or "").strip():
+        return []
+
+    guests = read_people(text, GUESTS)
+    names = {person.name for person in members}
+
+    for guest in guests:
+        if guest.name in names:
+            reason = f"{guest.name}은(는) 프로젝트 참여자입니다. 참석자 칸에서 골라 주세요."
+            raise FormError({GUESTS: reason})
+
+    return guests
 
 
 def read_people(text: str | None, block_id: str) -> list[Person]:
