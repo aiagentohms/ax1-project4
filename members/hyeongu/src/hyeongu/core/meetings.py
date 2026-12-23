@@ -34,6 +34,13 @@ class NewMeeting:
     uploaded_by: str
 
 
+@dataclass(frozen=True)
+class Project:
+    name: str
+    channel_id: str | None
+    user_ids: list[str]  # 만든 사람과 Slack에 연결한 참여자
+
+
 def create_project(pool: Pool, name: str, members: list[Person], user_id: str) -> UUID | None:
     """프로젝트와 참여자를 함께 저장한다. 같은 이름이 있으면 None."""
     with pool.connection() as conn, conn.transaction():
@@ -96,6 +103,53 @@ def get_members(pool: Pool, project_id: UUID) -> list[Person]:
         ).fetchall()
 
     return [Person(row["name"], row["position"]) for row in rows]
+
+
+def get_project(pool: Pool, project_id: UUID) -> Project:
+    with pool.connection() as conn:
+        project = conn.execute(
+            "SELECT name, created_by, slack_channel_id FROM projects WHERE project_id = %s",
+            (project_id,),
+        ).fetchone()
+        members = conn.execute(
+            """
+            SELECT slack_user_id FROM project_members
+            WHERE project_id = %s AND slack_user_id IS NOT NULL ORDER BY sort_order
+            """,
+            (project_id,),
+        ).fetchall()
+
+    if project is None:
+        raise ValueError(f"없는 프로젝트입니다: {project_id}")
+
+    user_ids = [project["created_by"], *(row["slack_user_id"] for row in members)]
+
+    return Project(project["name"], project["slack_channel_id"], user_ids)
+
+
+def save_channel(pool: Pool, project_id: UUID, channel_id: str) -> None:
+    with pool.connection() as conn:
+        conn.execute(
+            "UPDATE projects SET slack_channel_id = %s WHERE project_id = %s",
+            (channel_id, project_id),
+        )
+
+
+def project_channel(pool: Pool, run_id: UUID) -> str | None:
+    """이 실행이 속한 프로젝트의 채널. 단발성 회의와 평가셋 회의는 None."""
+    with pool.connection() as conn:
+        row = conn.execute(
+            """
+            SELECT p.slack_channel_id
+            FROM runs r
+            JOIN meetings m USING (meeting_id)
+            JOIN projects p USING (project_id)
+            WHERE r.run_id = %s
+            """,
+            (run_id,),
+        ).fetchone()
+
+    return row["slack_channel_id"] if row else None
 
 
 def save_meeting(pool: Pool, meeting: NewMeeting) -> None:

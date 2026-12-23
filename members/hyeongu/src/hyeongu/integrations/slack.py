@@ -1,4 +1,4 @@
-"""Slack 메시지, 입력창, 파일 내려받기와 요청 서명 검증."""
+"""Slack 메시지, 입력창, 채널, 파일 내려받기와 요청 서명 검증."""
 
 import hashlib
 import hmac
@@ -19,6 +19,15 @@ SERVICE = "slack"
 MAX_AGE = 300  # 이보다 오래된 요청은 받지 않는다(초). 훔친 요청을 다시 보내는 것을 막는다
 
 
+class SlackError(ExternalError):
+    """Slack이 요청을 거절했다. code는 `name_taken` 같은 Slack 오류 이름."""
+
+    def __init__(self, message: str, code: str, answer: dict[str, Any]) -> None:
+        super().__init__(message)
+        self.code = code
+        self.answer = answer
+
+
 def require_settings() -> tuple[str, str, str]:
     """봇 토큰, 서명 비밀, 채널 ID. 하나라도 없으면 예외."""
     token, secret = settings.slack_bot_token, settings.slack_signing_secret
@@ -34,12 +43,16 @@ def require_settings() -> tuple[str, str, str]:
 
 
 def post_message(
-    pool: Pool, run_id: UUID, channel: str, text: str, blocks: list[dict[str, Any]]
-) -> str:
-    """메시지를 보내고 ts를 돌려준다. ts는 나중에 메시지를 고칠 때 쓴다."""
-    body = {"channel": channel, "text": text, "blocks": blocks}
+    pool: Pool, run_id: UUID | None, channel: str, text: str, blocks: list[dict[str, Any]]
+) -> tuple[str, str]:
+    """메시지를 보내고 채널 ID와 ts를 돌려준다. 둘 다 나중에 메시지를 고칠 때 쓴다.
 
-    return slack(pool, run_id, "chat.postMessage", body)["ts"]
+    channel에 사용자 ID를 넣으면 DM으로 간다. 고칠 때는 돌려받은 DM 채널 ID를 써야 한다.
+    """
+    body = {"channel": channel, "text": text, "blocks": blocks}
+    answer = slack(pool, run_id, "chat.postMessage", body)
+
+    return answer["channel"], answer["ts"]
 
 
 def update_message(
@@ -60,13 +73,55 @@ def update_view(pool: Pool, view_id: str, view: dict[str, Any]) -> None:
     slack(pool, None, "views.update", {"view_id": view_id, "view": view})
 
 
+def create_channel(pool: Pool, name: str) -> str:
+    """공개 채널을 만들고 ID를 돌려준다. 만든 봇은 채널에 들어가 있다."""
+    return slack(pool, None, "conversations.create", {"name": name})["channel"]["id"]
+
+
+def find_channel(pool: Pool, prefix: str, suffix: str) -> str | None:
+    """이름의 앞과 끝이 맞는 공개 채널의 ID."""
+    params = {"types": "public_channel", "exclude_archived": "true", "limit": "200"}
+
+    while True:
+        answer = get(pool, None, "conversations.list", params)
+
+        for channel in answer["channels"]:
+            if channel["name"].startswith(prefix) and channel["name"].endswith(suffix):
+                return channel["id"]
+
+        cursor = answer.get("response_metadata", {}).get("next_cursor")
+        if not cursor:
+            return None
+        params = {**params, "cursor": cursor}
+
+
+def invite_users(
+    pool: Pool, run_id: UUID | None, channel: str, user_ids: list[str]
+) -> dict[str, str]:
+    """채널에 초대한다. 초대하지 못한 사람 → 이유. 이미 들어온 사람은 뺀다."""
+    body = {"channel": channel, "users": ",".join(user_ids), "force": True}
+
+    try:
+        answer = slack(pool, run_id, "conversations.invite", body)
+    except SlackError as e:
+        if e.code == "already_in_channel":
+            return {}
+        if not e.answer.get("errors"):
+            raise
+        answer = e.answer
+
+    return {
+        error.get("user", "?"): error["error"]
+        for error in answer.get("errors", [])
+        if error["error"] != "already_in_channel"
+    }
+
+
 def download_file(pool: Pool, run_id: UUID, file_id: str) -> tuple[str, bytes]:
     """입력창에 올린 파일의 이름과 내용."""
     token, _, _ = require_settings()
     headers = {"Authorization": f"Bearer {token}"}
-    url = str(httpx.URL(f"{API}/files.info", params={"file": file_id}))
-    info = checked("files.info", http.call(pool, run_id, "GET", url, headers=headers, write=False))
-    file = info["file"]
+    file = get(pool, run_id, "files.info", {"file": file_id})["file"]
     link = file["url_private_download"]
 
     if httpx.URL(link).host != FILE_HOST:  # 다른 곳에 봇 토큰을 보내지 않는다
@@ -85,6 +140,16 @@ def read_file(response: httpx.Response) -> bytes:
     return response.content
 
 
+def get(
+    pool: Pool, run_id: UUID | None, method: str, params: dict[str, str]
+) -> dict[str, Any]:
+    token, _, _ = require_settings()
+    headers = {"Authorization": f"Bearer {token}"}
+    url = str(httpx.URL(f"{API}/{method}", params=params))
+
+    return checked(method, http.call(pool, run_id, "GET", url, headers=headers, write=False))
+
+
 def slack(pool: Pool, run_id: UUID | None, method: str, body: dict[str, Any]) -> dict[str, Any]:
     token, _, _ = require_settings()
     headers = {"Authorization": f"Bearer {token}"}
@@ -98,8 +163,9 @@ def slack(pool: Pool, run_id: UUID | None, method: str, body: dict[str, Any]) ->
 def checked(method: str, answer: dict[str, Any]) -> dict[str, Any]:
     if not answer.get("ok"):  # Slack은 실패해도 HTTP 200을 보낸다
         hints = answer.get("response_metadata", {}).get("messages", [])
-        reason = " / ".join([answer.get("error", "알 수 없는 오류"), *hints])
-        raise ExternalError(f"Slack {method}: {reason}")
+        code = answer.get("error", "알 수 없는 오류")
+        reason = " / ".join([code, *hints])
+        raise SlackError(f"Slack {method}: {reason}", code, answer)
 
     return answer
 

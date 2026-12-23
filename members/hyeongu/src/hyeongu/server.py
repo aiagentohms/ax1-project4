@@ -17,7 +17,7 @@ from fastapi.responses import JSONResponse
 from hyeongu.integrations import slack
 from hyeongu.integrations.slack_forms import menu_blocks
 from hyeongu.integrations.slack_views import chosen_excluded, chosen_owners
-from hyeongu.workflow.intake import open_form, process_meeting, submit, switch_project
+from hyeongu.workflow.intake import open_form, submit, switch_project
 from hyeongu.workflow.runner import refusal_reason, require_settings, resume
 
 logger = logging.getLogger("uvicorn.error")
@@ -70,9 +70,9 @@ async def interactions(form: SignedForm, tasks: BackgroundTasks) -> Response:
         user_id = payload["user"]["id"]
 
         if payload["type"] == "view_submission":
-            answer, meeting = await run_in_threadpool(submit, payload["view"], user_id)
-            if meeting:
-                tasks.add_task(process_meeting, meeting)
+            answer, job = await run_in_threadpool(submit, payload["view"], user_id)
+            if job:
+                tasks.add_task(job)
             # 본문이 비어 있으면 입력창이 닫힌다
             return JSONResponse(answer) if answer else Response()
 
