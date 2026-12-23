@@ -55,6 +55,7 @@ tailscale funnel 8000
 Slack에서 회의를 올리려면 Slack 앱의 Slash Commands에 명령(예: `/회의`)을 만들고 Request URL에 `/slack/commands`를 등록한 뒤 앱을 다시 설치한다. 봇에 `files:read` 권한도 필요하다.
 
 - 명령 → [회의 등록]: 프로젝트(없어도 됨), 참석자, 결정권자(선택), 승인자, 대본 파일(`.txt`, `.md`)을 받는다.
+- 프로젝트를 만들면 Slack 채널(`dispatch-…`)이 생기고 그 프로젝트의 메시지는 거기로 간다. 봇에 `channels:manage`(생성, 초대)와 `channels:read`(이름으로 찾기) 권한이 필요하다. 권한이 없거나 단발성 회의면 `SLACK_CHANNEL_ID`로 간다.
 - 대본은 한 줄에 `이름: 내용` 하나씩 적는다. 앞에 `[00:12]`나 `[U01]`이 있어도 된다.
 
 버튼 대신 명령으로도 처리할 수 있다. 출력된 실행 ID로 승인하거나(`approve`) 거절한다(`reject`). 프로그램을 껐다 켜도 이어진다.

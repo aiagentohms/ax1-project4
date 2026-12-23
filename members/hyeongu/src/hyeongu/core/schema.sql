@@ -22,6 +22,9 @@ CREATE TABLE IF NOT EXISTS projects (
     created_at timestamptz NOT NULL DEFAULT now()
 );
 
+-- 프로젝트 채널의 Slack ID. 아직 만들지 않았으면 비어 있다
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS slack_channel_id text;
+
 CREATE TABLE IF NOT EXISTS project_members (
     project_id    uuid NOT NULL REFERENCES projects,
     name          text NOT NULL,

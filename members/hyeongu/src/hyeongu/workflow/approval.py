@@ -12,6 +12,7 @@ from hyeongu.core.runs import get_run
 from hyeongu.integrations import slack
 from hyeongu.integrations.slack_views import approval_blocks
 from hyeongu.models import Extraction, Meeting
+from hyeongu.workflow.channels import channel_for
 
 
 def apply_owners(extraction: Extraction, owners: dict[str, str]) -> Extraction:
@@ -56,7 +57,7 @@ def send_approval(pool: Pool, run_id: UUID, state: dict[str, Any]) -> bool:
 
     두 번 가도 승인은 한 번만 되므로(T5), 다시 보내도 안전하다.
     """
-    _, _, channel = slack.require_settings()
+    channel = channel_for(pool, run_id)
     item, _ = plan_item(pool, run_id, slack.SERVICE, f"{run_id}:approval", {"channel": channel})
     text, blocks = draw(pool, run_id, state)
 

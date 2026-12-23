@@ -1,13 +1,15 @@
 """Slack에서 올린 프로젝트와 회의를 받아 워크플로우를 시작한다."""
 
 import logging
+from collections.abc import Callable
 from datetime import date
+from functools import partial
 from typing import Any
 from uuid import UUID
 
 from hyeongu.core.audit import write_log
 from hyeongu.core.db import Pool, open_pool
-from hyeongu.core.external_items import mark_item, plan_item
+from hyeongu.core.external_items import get_item, mark_item, plan_item
 from hyeongu.core.http import ExternalError
 from hyeongu.core.meetings import (
     NewMeeting,
@@ -35,6 +37,7 @@ from hyeongu.integrations.slack_forms import (
 )
 from hyeongu.integrations.slack_views import escape, section
 from hyeongu.transcript import TranscriptError, decode, parse_transcript
+from hyeongu.workflow.channels import channel_for, ensure_channel, invite, open_channel
 from hyeongu.workflow.runner import run_until_approval
 
 logger = logging.getLogger("uvicorn.error")
@@ -70,21 +73,23 @@ def switch_project(view: View, user_id: str) -> None:
         logger.exception("입력창을 바꾸지 못함")
 
 
-def submit(view: View, user_id: str) -> tuple[dict[str, Any] | None, NewMeeting | None]:
-    """입력창 제출. Slack에 돌려줄 응답과, 새로 처리할 회의. 응답이 None이면 입력창이 닫힌다."""
+def submit(view: View, user_id: str) -> tuple[dict[str, Any] | None, Callable[[], None] | None]:
+    """입력창 제출. Slack에 돌려줄 응답과, 응답한 뒤에 할 일. 응답이 None이면 입력창이 닫힌다."""
     try:
         with open_pool() as pool:
             match view["callback_id"]:
                 case "project":
                     return submit_project(pool, view, user_id), None
                 case "members":
-                    return submit_members(pool, view, user_id), None
+                    project_id = UUID(view["private_metadata"])
+                    answer = submit_members(pool, view, project_id, user_id)
+                    return answer, partial(open_channel, project_id)
                 case "meeting":
                     project_id = chosen_project(view)
                     members = get_members(pool, project_id) if project_id else []
                     meeting = read_meeting_form(view, members, user_id)
                     save_meeting(pool, meeting)
-                    return None, meeting
+                    return None, partial(process_meeting, meeting)
                 case other:
                     raise ValueError(f"모르는 입력창: {other}")
     except FormError as e:
@@ -101,12 +106,13 @@ def submit_project(pool: Pool, view: View, user_id: str) -> dict[str, Any]:
     return show(members_view(project_id, escape(name), members))
 
 
-def submit_members(pool: Pool, view: View, user_id: str) -> dict[str, Any]:
-    project_id = UUID(view["private_metadata"])
+def submit_members(pool: Pool, view: View, project_id: UUID, user_id: str) -> dict[str, Any]:
     links = read_links(view, get_members(pool, project_id))
     link_members(pool, project_id, links, user_id)
 
-    return show(done_view(f"{len(links)}명을 연결했습니다. 이제 회의를 등록할 수 있습니다."))
+    text = f"{len(links)}명을 연결했습니다. 프로젝트 채널을 만들어 초대합니다. 이제 회의를 등록할 수 있습니다."
+
+    return show(done_view(text))
 
 
 def show(view: View) -> dict[str, Any]:
@@ -123,7 +129,8 @@ def process_meeting(meeting: NewMeeting) -> None:
         if not created:
             return
 
-        ts = send_receipt(pool, run_id, meeting)
+        prepare_channel(pool, run_id, meeting)
+        send_receipt(pool, run_id, meeting)
 
         try:
             name, data = slack.download_file(pool, run_id, meeting.file_id)
@@ -146,12 +153,25 @@ def process_meeting(meeting: NewMeeting) -> None:
                 change_status(pool, run_id, "FAILED", "error", error=f"{type(e).__name__}: {e}")
             result = "❌ 처리하다가 오류가 났습니다. 다시 올려 주세요."
 
-        update_receipt(pool, run_id, meeting, ts, result)
+        update_receipt(pool, run_id, meeting, result)
 
 
-def send_receipt(pool: Pool, run_id: UUID, meeting: NewMeeting) -> str | None:
+def prepare_channel(pool: Pool, run_id: UUID, meeting: NewMeeting) -> None:
+    """프로젝트 회의면 채널이 있게 하고, 올린 사람과 승인자를 초대한다."""
+    if meeting.project_id is None:
+        return
+
+    try:
+        if channel := ensure_channel(pool, meeting.project_id):
+            invite(pool, run_id, channel, [meeting.uploaded_by, meeting.approver_id])
+    except Exception:
+        # 채널이 없으면 기본 채널로 보낸다
+        logger.exception("프로젝트 채널을 준비하지 못함: %s", meeting.project_id)
+
+
+def send_receipt(pool: Pool, run_id: UUID, meeting: NewMeeting) -> None:
     """"분석하는 중" 메시지. 보내지 못해도 회의는 계속 처리한다."""
-    _, _, channel = slack.require_settings()
+    channel = channel_for(pool, run_id)
     payload = {"channel": channel}
     item, _ = plan_item(pool, run_id, slack.SERVICE, f"{run_id}:receipt", payload)
 
@@ -160,24 +180,23 @@ def send_receipt(pool: Pool, run_id: UUID, meeting: NewMeeting) -> str | None:
         ts = slack.post_message(pool, run_id, channel, text, blocks)
     except ExternalError as e:
         log_receipt_failure(pool, run_id, e)
-        return None
+        return
 
     mark_item(pool, item, "생성됨", ts)
 
-    return ts
 
+def update_receipt(pool: Pool, run_id: UUID, meeting: NewMeeting, result: str) -> None:
+    item = get_item(pool, slack.SERVICE, f"{run_id}:receipt")
 
-def update_receipt(
-    pool: Pool, run_id: UUID, meeting: NewMeeting, ts: str | None, result: str
-) -> None:
-    if ts is None:
+    if item is None or item.external_id is None:
         return
 
-    _, _, channel = slack.require_settings()
     text, blocks = receipt(meeting, result)
 
     try:
-        slack.update_message(pool, run_id, channel, ts, text, blocks)
+        slack.update_message(
+            pool, run_id, item.payload["channel"], item.external_id, text, blocks
+        )
     except ExternalError as e:
         log_receipt_failure(pool, run_id, e)
 
