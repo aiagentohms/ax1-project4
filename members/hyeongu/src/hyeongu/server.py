@@ -1,4 +1,4 @@
-"""Slack 버튼 클릭을 받는 서버.
+"""Slack 명령, 버튼, 입력창을 받는 서버.
 
     uvicorn hyeongu.server:app --port 8000
 """
@@ -6,14 +6,18 @@
 import json
 import logging
 from contextlib import asynccontextmanager
-from typing import Any
-from urllib.parse import parse_qs
+from typing import Annotated, Any
+from urllib.parse import parse_qsl
 from uuid import UUID
 
-from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request, Response
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import JSONResponse
 
 from hyeongu.integrations import slack
+from hyeongu.integrations.slack_forms import menu_blocks
 from hyeongu.integrations.slack_views import chosen_owners
+from hyeongu.workflow.intake import open_form, process_meeting, submit, switch_project
 from hyeongu.workflow.runner import refusal_reason, require_settings, resume
 
 logger = logging.getLogger("uvicorn.error")
@@ -34,9 +38,8 @@ def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
-@app.post("/slack/interactions")
-async def interactions(request: Request, tasks: BackgroundTasks) -> dict[str, str]:
-    """서명을 확인하고 바로 200을 보낸다. 실제 처리는 응답한 뒤에 한다(Slack 제한 3초)."""
+async def signed_form(request: Request) -> dict[str, str]:
+    """서명을 확인하고 폼 값을 읽는다."""
     body = await request.body()
     timestamp = request.headers.get("X-Slack-Request-Timestamp", "")
     signature = request.headers.get("X-Slack-Signature", "")
@@ -45,17 +48,49 @@ async def interactions(request: Request, tasks: BackgroundTasks) -> dict[str, st
         raise HTTPException(401, "서명이 맞지 않습니다.")
 
     try:
-        payload = json.loads(parse_qs(body.decode())["payload"][0])
-        action = payload["actions"][0] if payload["type"] == "block_actions" else {}
-        decision = action.get("action_id")
+        return dict(parse_qsl(body.decode()))
+    except ValueError as e:
+        raise HTTPException(400, "요청 형식이 맞지 않습니다.") from e
 
-        if decision in ("approve", "reject"):  # 담당자 선택은 승인할 때 함께 온다
-            run_id, user_id = UUID(action["value"]), payload["user"]["id"]
-            tasks.add_task(decide, run_id, decision, user_id, payload)
+
+type SignedForm = Annotated[dict[str, str], Depends(signed_form)]
+
+
+@app.post("/slack/commands")
+async def commands(_: SignedForm) -> dict[str, Any]:
+    """`/dispatch`. 친 사람에게만 버튼을 보여 준다."""
+    return {"response_type": "ephemeral", "text": "무엇을 할까요?", "blocks": menu_blocks()}
+
+
+@app.post("/slack/interactions")
+async def interactions(form: SignedForm, tasks: BackgroundTasks) -> Response:
+    """버튼과 입력창. Slack 제한이 3초라, 오래 걸리는 일은 응답한 뒤에 한다."""
+    try:
+        payload = json.loads(form["payload"])
+        user_id = payload["user"]["id"]
+
+        if payload["type"] == "view_submission":
+            answer, meeting = await run_in_threadpool(submit, payload["view"], user_id)
+            if meeting:
+                tasks.add_task(process_meeting, meeting)
+            # 본문이 비어 있으면 입력창이 닫힌다
+            return JSONResponse(answer) if answer else Response()
+
+        action = payload["actions"][0] if payload["type"] == "block_actions" else {}
+
+        match action.get("action_id"):  # 담당자 선택은 승인할 때 함께 온다
+            case "approve" | "reject" as decision:
+                run_id = UUID(action["value"])
+                tasks.add_task(decide, run_id, decision, user_id, payload)
+            case "open_meeting" | "open_project" as name:
+                url = payload.get("response_url", "")
+                tasks.add_task(open_form, name, payload["trigger_id"], user_id, url)
+            case "choose_project":
+                tasks.add_task(switch_project, payload["view"], user_id)
     except (KeyError, IndexError, TypeError, ValueError) as e:
         raise HTTPException(400, "요청 형식이 맞지 않습니다.") from e
 
-    return {}
+    return Response()
 
 
 def decide(run_id: UUID, decision: str, user_id: str, payload: dict[str, Any]) -> None:

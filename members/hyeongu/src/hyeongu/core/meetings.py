@@ -1,0 +1,157 @@
+"""Slack 입력창으로 받은 프로젝트와 회의."""
+
+from dataclasses import dataclass
+from datetime import date
+from uuid import UUID, uuid4
+
+from psycopg.types.json import Jsonb
+
+from hyeongu.core.db import Pool
+from hyeongu.models import Meeting
+from hyeongu.transcript import parse_transcript
+
+DECIDER = "결정권자"  # 추출 프롬프트가 이 말로 결정권자를 찾는다
+ID_PREFIX = "slack-"  # 평가셋 회의(P1, S1 …)와 구분한다
+
+
+@dataclass(frozen=True)
+class Person:
+    name: str
+    position: str = ""  # 직위. 비어 있어도 된다
+
+
+@dataclass(frozen=True)
+class NewMeeting:
+    meeting_id: str
+    project_id: UUID | None  # 단발성 회의면 None
+    title: str
+    date: date
+    attendees: list[Person]
+    decider: str | None
+    approver_id: str
+    file_id: str
+    uploaded_by: str
+
+
+def create_project(pool: Pool, name: str, members: list[Person], user_id: str) -> UUID | None:
+    """프로젝트와 참여자를 함께 저장한다. 같은 이름이 있으면 None."""
+    with pool.connection() as conn, conn.transaction():
+        row = conn.execute(
+            """
+            INSERT INTO projects (project_id, name, created_by) VALUES (%s, %s, %s)
+            ON CONFLICT (name) DO NOTHING RETURNING project_id
+            """,
+            (uuid4(), name, user_id),
+        ).fetchone()
+
+        if row is None:
+            return None
+
+        for order, member in enumerate(members):
+            conn.execute(
+                """
+                INSERT INTO project_members (project_id, name, position, sort_order)
+                VALUES (%s, %s, %s, %s)
+                """,
+                (row["project_id"], member.name, member.position, order),
+            )
+
+        return row["project_id"]
+
+
+def link_members(pool: Pool, project_id: UUID, links: dict[str, str], user_id: str) -> None:
+    """참여자 이름에 Slack 사용자 ID를 연결한다. 프로젝트를 만든 사람만 할 수 있다."""
+    with pool.connection() as conn, conn.transaction():
+        for name, slack_user_id in links.items():
+            conn.execute(
+                """
+                UPDATE project_members m SET slack_user_id = %s
+                FROM projects p
+                WHERE p.project_id = m.project_id AND p.created_by = %s
+                  AND m.project_id = %s AND m.name = %s
+                """,
+                (slack_user_id, user_id, project_id, name),
+            )
+
+
+def list_projects(pool: Pool, limit: int) -> list[tuple[UUID, str]]:
+    """최근에 만든 순서."""
+    with pool.connection() as conn:
+        rows = conn.execute(
+            "SELECT project_id, name FROM projects ORDER BY created_at DESC LIMIT %s", (limit,)
+        ).fetchall()
+
+    return [(row["project_id"], row["name"]) for row in rows]
+
+
+def get_members(pool: Pool, project_id: UUID) -> list[Person]:
+    with pool.connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT name, position FROM project_members
+            WHERE project_id = %s ORDER BY sort_order
+            """,
+            (project_id,),
+        ).fetchall()
+
+    return [Person(row["name"], row["position"]) for row in rows]
+
+
+def save_meeting(pool: Pool, meeting: NewMeeting) -> None:
+    """회의를 저장한다. 같은 입력창을 두 번 제출하면 처음 것만 남는다 (T4)."""
+    with pool.connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO meetings (
+                meeting_id, project_id, title, held_on, attendees, decider, file_id, uploaded_by
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (meeting_id) DO NOTHING
+            """,
+            (
+                meeting.meeting_id,
+                meeting.project_id,
+                meeting.title,
+                meeting.date,
+                # 목록으로 저장해야 참석자 순서가 유지된다
+                Jsonb([{"name": p.name, "position": p.position} for p in meeting.attendees]),
+                meeting.decider,
+                meeting.file_id,
+                meeting.uploaded_by,
+            ),
+        )
+
+
+def save_transcript(pool: Pool, meeting_id: str, transcript: str) -> None:
+    with pool.connection() as conn:
+        conn.execute(
+            "UPDATE meetings SET transcript = %s WHERE meeting_id = %s", (transcript, meeting_id)
+        )
+
+
+def read_meeting(pool: Pool, meeting_id: str) -> Meeting:
+    """추출에 쓰는 회의. 평가셋에서 읽은 것과 같은 모양이다."""
+    with pool.connection() as conn:
+        row = conn.execute(
+            "SELECT * FROM meetings WHERE meeting_id = %s", (meeting_id,)
+        ).fetchone()
+
+    if row is None or row["transcript"] is None:
+        raise ValueError(f"대본이 저장된 회의가 아닙니다: {meeting_id}")
+
+    attendees = {
+        person["name"]: role_text(person["position"], person["name"] == row["decider"])
+        for person in row["attendees"]
+    }
+
+    return Meeting(
+        meeting_id=meeting_id,
+        title=row["title"],
+        date=row["held_on"],
+        attendees=attendees,
+        utterances=parse_transcript(row["transcript"], attendees),
+    )
+
+
+def role_text(position: str, is_decider: bool) -> str:
+    """평가셋의 역할과 같은 모양. 예: `팀장, 결정권자`"""
+    return ", ".join(part for part in (position, DECIDER if is_decider else "") if part)

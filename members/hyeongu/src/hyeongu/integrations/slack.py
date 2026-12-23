@@ -1,4 +1,4 @@
-"""Slack 메시지 보내기·고치기와 요청 서명 검증."""
+"""Slack 메시지, 입력창, 파일 내려받기와 요청 서명 검증."""
 
 import hashlib
 import hmac
@@ -14,6 +14,7 @@ from hyeongu.core.db import Pool
 from hyeongu.core.http import ExternalError
 
 API = "https://slack.com/api"
+FILE_HOST = "files.slack.com"
 SERVICE = "slack"
 MAX_AGE = 300  # 이보다 오래된 요청은 받지 않는다(초). 훔친 요청을 다시 보내는 것을 막는다
 
@@ -49,14 +50,56 @@ def update_message(
     slack(pool, run_id, "chat.update", body)
 
 
-def slack(pool: Pool, run_id: UUID, method: str, body: dict[str, Any]) -> dict[str, Any]:
+def open_view(pool: Pool, trigger_id: str, view: dict[str, Any]) -> None:
+    """입력창을 연다. trigger_id는 누른 뒤 3초 동안만 쓸 수 있다."""
+    slack(pool, None, "views.open", {"trigger_id": trigger_id, "view": view})
+
+
+def update_view(pool: Pool, view_id: str, view: dict[str, Any]) -> None:
+    """열려 있는 입력창을 바꾼다. block_id가 같은 칸은 입력한 값이 남는다."""
+    slack(pool, None, "views.update", {"view_id": view_id, "view": view})
+
+
+def download_file(pool: Pool, run_id: UUID, file_id: str) -> tuple[str, bytes]:
+    """입력창에 올린 파일의 이름과 내용."""
+    token, _, _ = require_settings()
+    headers = {"Authorization": f"Bearer {token}"}
+    url = str(httpx.URL(f"{API}/files.info", params={"file": file_id}))
+    info = checked("files.info", http.call(pool, run_id, "GET", url, headers=headers, write=False))
+    file = info["file"]
+    link = file["url_private_download"]
+
+    if httpx.URL(link).host != FILE_HOST:  # 다른 곳에 봇 토큰을 보내지 않는다
+        raise ExternalError("Slack이 준 파일 주소가 아닙니다.")
+
+    data = http.call(pool, run_id, "GET", link, headers=headers, write=False, read=read_file)
+
+    return file["name"], data
+
+
+def read_file(response: httpx.Response) -> bytes:
+    # 권한이 없으면 오류 코드 대신 로그인 화면(HTML)을 보낸다
+    if response.headers.get("Content-Type", "").startswith("text/html"):
+        raise ValueError("로그인 화면")
+
+    return response.content
+
+
+def slack(pool: Pool, run_id: UUID | None, method: str, body: dict[str, Any]) -> dict[str, Any]:
     token, _, _ = require_settings()
     headers = {"Authorization": f"Bearer {token}"}
     url = f"{API}/{method}"
-    answer = http.call(pool, run_id, "POST", url, headers=headers, json=body, write=True)
 
+    return checked(
+        method, http.call(pool, run_id, "POST", url, headers=headers, json=body, write=True)
+    )
+
+
+def checked(method: str, answer: dict[str, Any]) -> dict[str, Any]:
     if not answer.get("ok"):  # Slack은 실패해도 HTTP 200을 보낸다
-        raise ExternalError(f"Slack {method}: {answer.get('error', '알 수 없는 오류')}")
+        hints = answer.get("response_metadata", {}).get("messages", [])
+        reason = " / ".join([answer.get("error", "알 수 없는 오류"), *hints])
+        raise ExternalError(f"Slack {method}: {reason}")
 
     return answer
 

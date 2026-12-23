@@ -1,6 +1,7 @@
 """외부 API 호출. timeout, 재시도, 오류 구분, 감사로그를 한곳에서 처리한다."""
 
 import time
+from collections.abc import Callable
 from typing import Any
 from uuid import UUID
 
@@ -30,17 +31,24 @@ class UnknownResultError(ExternalError):
     """쓰기 요청이 처리됐는지 알 수 없다. 다시 보내지 말고 조회해야 한다 (T6)."""
 
 
+def read_json(response: httpx.Response) -> Any:
+    return response.json() if response.content else {}  # 삭제는 본문이 없다
+
+
 def call(
     pool: Pool,
-    run_id: UUID,
+    run_id: UUID | None,
     method: str,
     url: str,
     *,
     headers: dict[str, str],
     json: dict[str, Any] | None = None,
     write: bool,
-) -> dict[str, Any]:
+    read: Callable[[httpx.Response], Any] = read_json,
+) -> Any:
     """요청을 보내고 응답 JSON을 돌려준다. 시도할 때마다 감사로그를 남긴다.
+
+    파일처럼 JSON이 아닌 응답은 read로 읽는 방법을 바꾼다.
 
     write=True면 처리되지 않은 것이 확실할 때(429, 연결 실패)만 다시 보낸다.
     """
@@ -60,7 +68,7 @@ def call(
             if status == 429:
                 not_sent = True
                 wait = retry_after(response.headers, wait)
-            body = response.json() if response.content else {}  # 삭제는 본문이 없다
+            body = read(response)
             if is_rate_limited(status, body):
                 not_sent = True
             if not response.is_success:
@@ -69,7 +77,7 @@ def call(
             error = f"{type(e).__name__}: {e}"
             not_sent = isinstance(e, NOT_SENT)
         except ValueError:
-            error = f"HTTP {status}: 응답이 JSON이 아닙니다."
+            error = f"HTTP {status}: 응답을 읽을 수 없습니다."
 
         with pool.connection() as conn:
             write_log(

@@ -117,12 +117,20 @@ def start(meeting_id: str, event_id: str, approver_id: str) -> tuple[UUID, str |
         run_id, created = create_run(pool, event_id, meeting_id, approver_id)
 
         if created:
-            run_graph(pool, run_id, {"meeting_id": meeting_id})
-            # 노드가 아니라 여기서 보내야 평가 실행(cli.py)이 메시지를 보내지 않는다
-            if get_status(pool, run_id) == "WAITING_APPROVAL":
-                send_approval(pool, run_id, load_state(pool, run_id))
+            run_until_approval(pool, run_id, meeting_id)
 
         return run_id, get_status(pool, run_id)
+
+
+def run_until_approval(pool: Pool, run_id: UUID, meeting_id: str) -> bool:
+    """승인 대기까지 실행하고 승인 메시지를 보낸다. 메시지를 보냈으면 True."""
+    run_graph(pool, run_id, {"meeting_id": meeting_id})
+
+    # 노드가 아니라 여기서 보내야 평가 실행(cli.py)이 메시지를 보내지 않는다
+    if get_status(pool, run_id) != "WAITING_APPROVAL":
+        return False
+
+    return send_approval(pool, run_id, load_state(pool, run_id))
 
 
 def notify(run_id: UUID) -> bool:

@@ -14,6 +14,37 @@ CREATE TABLE IF NOT EXISTS runs (
 -- 승인할 수 있는 사람의 Slack 사용자 ID (T5)
 ALTER TABLE runs ADD COLUMN IF NOT EXISTS approver_id text;
 
+-- 여러 회의를 묶는 프로젝트. 단발성 회의에는 없다.
+CREATE TABLE IF NOT EXISTS projects (
+    project_id uuid PRIMARY KEY,
+    name       text NOT NULL UNIQUE,
+    created_by text NOT NULL,               -- Slack 사용자 ID
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS project_members (
+    project_id    uuid NOT NULL REFERENCES projects,
+    name          text NOT NULL,
+    position      text NOT NULL DEFAULT '', -- 직위
+    slack_user_id text,                     -- 연결한 사람만 멘션할 수 있다
+    sort_order    integer NOT NULL,
+    PRIMARY KEY (project_id, name)
+);
+
+-- Slack 입력창으로 올린 회의. 평가셋 회의는 여기 없다.
+CREATE TABLE IF NOT EXISTS meetings (
+    meeting_id  text PRIMARY KEY,           -- slack-<입력창 ID>. runs.event_id로도 쓴다 (T4)
+    project_id  uuid REFERENCES projects,
+    title       text NOT NULL,
+    held_on     date NOT NULL,
+    attendees   jsonb NOT NULL,             -- [{name, position}]. 올릴 때의 값을 복사해 둔다
+    decider     text,                       -- 결정권자 이름. 회의마다 다르고 없을 수 있다
+    file_id     text NOT NULL,              -- Slack 파일 ID
+    transcript  text,                       -- 파일을 읽은 뒤에 채운다
+    uploaded_by text NOT NULL,
+    created_at  timestamptz NOT NULL DEFAULT now()
+);
+
 -- 일어난 일을 순서대로 쌓는다. 추가만 한다.
 CREATE TABLE IF NOT EXISTS audit_logs (
     id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
