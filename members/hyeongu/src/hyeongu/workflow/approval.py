@@ -12,6 +12,7 @@ from hyeongu.core.runs import get_run
 from hyeongu.integrations import slack
 from hyeongu.integrations.slack_views import approval_blocks
 from hyeongu.models import Extraction, Meeting
+from hyeongu.workflow.compensate import leftovers
 
 
 def apply_owners(extraction: Extraction, owners: dict[str, str]) -> Extraction:
@@ -106,6 +107,7 @@ def draw(pool: Pool, run_id: UUID, state: dict[str, Any]) -> tuple[str, list[dic
         detail.get("excluded", []),
         approval["created_at"] if approval else None,
         duplicate_warning(pool, run_id) if run["status"] == "WAITING_APPROVAL" else None,
+        leftovers(pool, run_id) if run["status"] == "MANUAL_REQUIRED" else [],
     )
 
     return f"회의 업무 승인: {meeting.title}", blocks

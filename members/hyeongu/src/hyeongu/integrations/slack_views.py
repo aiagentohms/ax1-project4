@@ -1,12 +1,15 @@
 """Slack 승인 메시지의 모양. DB의 지금 상태로 메시지 전체를 다시 그린다."""
 
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from hyeongu.core.meetings import DECIDER
 from hyeongu.models import Extraction, Meeting
 from shared.schemas.result import ActionItem, Note
+
+if TYPE_CHECKING:  # compensate.py가 slack을 쓰므로 타입으로만 가져온다
+    from hyeongu.workflow.compensate import Leftover
 
 MAX_TEXT = 2900  # section 하나는 3,000자까지
 MAX_CHOICES = 35  # 메시지 하나는 블록 50개까지라, 선택 칸을 붙이는 할 일 수를 제한한다
@@ -18,7 +21,9 @@ STATUS_TEXT = {
     "SUCCEEDED": "✅ 등록했습니다",
     "REJECTED": "🚫 거절했습니다. 아무것도 등록하지 않았습니다",
     "FAILED": "❌ 실패했습니다",
-    "MANUAL_REQUIRED": "⚠️ 등록하다가 멈췄습니다. 사람이 확인해야 합니다",
+    "COMPENSATING": "⏳ 등록하지 못해 되돌리는 중",
+    "COMPENSATED": "↩️ 등록하지 못했습니다. 만든 것은 모두 지웠습니다. 회의를 다시 올려 주세요",
+    "MANUAL_REQUIRED": "⚠️ 등록하지 못했습니다. 사람이 확인해야 합니다",
 }
 
 
@@ -31,6 +36,7 @@ def approval_blocks(
     excluded: list[str],
     decided_at: datetime | None,
     warning: str | None = None,
+    left: "list[Leftover] | None" = None,
 ) -> list[dict[str, Any]]:
     """승인 대기면 버튼이 있고, 처리했으면 버튼 대신 결과가 있다."""
     waiting = status == "WAITING_APPROVAL"
@@ -66,8 +72,8 @@ def approval_blocks(
             rest = len(unclear) - MAX_CHOICES
             blocks.append(section(f"외 {rest}개는 여기서 고를 수 없습니다. 회의 페이지에 남습니다."))
     elif unclear or skipped:
-        left = skipped + [item for _, item in unclear]
-        blocks += list_sections(f"*등록하지 않은 업무 {len(left)}개*", left)
+        unregistered = skipped + [item for _, item in unclear]
+        blocks += list_sections(f"*등록하지 않은 업무 {len(unregistered)}개*", unregistered)
 
     # 승인하면 회의 페이지에 적히므로, 할 일이 아니어도 보고 승인하게 한다
     blocks.append(note_section("결정", extraction.decisions))
@@ -90,7 +96,35 @@ def approval_blocks(
         at = f" · {decided_at.astimezone():%m-%d %H:%M}" if decided_at else ""
         blocks.append(section(f"{STATUS_TEXT.get(status, status)} · <@{approver_id}>{at}"))
 
+        if left:
+            blocks.append(leftover_section(run_id, left))
+
     return blocks
+
+
+def leftover_section(run_id: UUID, left: "list[Leftover]") -> dict[str, Any]:
+    """되돌리지 못한 것과 직접 지우는 방법 (T8)."""
+    guide = (
+        "\n*직접 지우는 방법*\n"
+        "1. Notion은 링크를 열어 페이지를 휴지통으로 옮깁니다. 링크가 없으면 표의 `run_id` 칸에서 "
+        f"`{run_id}`를 찾습니다.\n"
+        "2. Calendar는 적힌 날짜에서 같은 제목의 일정을 지웁니다.\n"
+        "3. 모두 지운 뒤 회의를 다시 올립니다."
+    )
+    text = f"*확인할 것 {len(left)}개*"
+
+    for shown, item in enumerate(left):
+        title = escape(item.title[:100])
+        name = f"<{item.url}|{title}>" if item.url else title
+        place = f"Calendar {item.day}" if item.day else "Notion"
+        line = f"\n• {place} · {name} · {item.reason}"
+        rest = f"\n외 {len(left) - shown}개"
+        if len(text) + len(line) + len(rest) + len(guide) > MAX_TEXT:
+            text += rest
+            break
+        text += line
+
+    return section(text + guide)
 
 
 def list_sections(title: str, items: list[ActionItem]) -> list[dict[str, Any]]:

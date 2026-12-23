@@ -1,9 +1,12 @@
 import time
+from uuid import UUID
 
 from langgraph.runtime import Runtime
 from langgraph.types import interrupt
 
 from hyeongu.core.config import settings
+from hyeongu.core.db import Pool
+from hyeongu.core.http import ExternalError, UnknownResultError
 from hyeongu.core.meetings import ID_PREFIX, read_meeting
 from hyeongu.core.tasks import save_tasks
 from hyeongu.core.usage import as_invalid
@@ -13,6 +16,7 @@ from hyeongu.extraction.llm import ExtractionError, extract_with_llm
 from hyeongu.extraction.verifier import VerificationError, verify
 from hyeongu.integrations import calendar, notion, notion_pages
 from hyeongu.workflow.approval import apply_owners
+from hyeongu.workflow.compensate import compensate
 from hyeongu.workflow.state import Context, State
 from hyeongu.workflow.todo import send_tasks
 from shared.schemas.result import ActionItem
@@ -97,8 +101,18 @@ def items_to_register(state: State) -> list[tuple[int, ActionItem]]:
 
 # 사용자가 확정시 실행
 def execute_node(state: State, runtime: Runtime[Context]) -> dict:
-    """승인된 내용을 외부 서비스에 쓴다. 예외가 나면 runner.py가 MANUAL_REQUIRED로 바꾼다."""
-    pool, run_id = runtime.context.pool, runtime.context.run_id
+    """승인된 내용을 외부 서비스에 쓴다. 외부 서비스에서 실패하면 되돌리러 간다 (T7)."""
+    try:
+        register(state, runtime.context.pool, runtime.context.run_id)
+    except ExternalError as e:
+        unknown = isinstance(e, UnknownResultError)
+        return {"status": "COMPENSATING", "error": str(e), "unknown": unknown}
+
+    return {}
+
+
+def register(state: State, pool: Pool, run_id: UUID) -> None:
+    """Notion 회의 페이지 → Notion 업무 → Calendar 일정 순서로 쓰고 다시 읽어 확인한다."""
     config = notion.require_settings()
     extraction = apply_owners(state["extraction"], state["owners"])
     confirmed = items_to_register(state)
@@ -124,7 +138,17 @@ def execute_node(state: State, runtime: Runtime[Context]) -> dict:
         if item.due:  # 마감일이 없으면 Notion에만 남긴다
             calendar.check_event(pool, calendar.write_event(pool, run_id, number, item))
 
-    return {}
+
+# 등록 결과에 따른 분기 함수
+def route_execute(state: State) -> str:
+    return "compensate" if state.get("status") == "COMPENSATING" else "notify"
+
+
+# 등록하다가 실패하면 만든 것을 되돌리기
+def compensate_node(state: State, runtime: Runtime[Context]) -> dict:
+    done = compensate(runtime.context.pool, runtime.context.run_id, state["unknown"])
+
+    return {"status": "COMPENSATED" if done else "MANUAL_REQUIRED"}
 
 
 # 등록이 끝난 뒤 할 일 알리기. 보낸 메시지는 되돌릴 수 없어 맨 마지막에 둔다

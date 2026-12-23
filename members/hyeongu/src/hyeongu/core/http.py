@@ -31,6 +31,10 @@ class UnknownResultError(ExternalError):
     """쓰기 요청이 처리됐는지 알 수 없다. 다시 보내지 말고 조회해야 한다 (T6)."""
 
 
+class ChangedError(ExternalError):
+    """외부의 지금 값이 우리가 쓴 값과 다르다. 사람이 고쳤을 수 있어 덮어쓰거나 지우지 않는다."""
+
+
 def read_json(response: httpx.Response) -> Any:
     return response.json() if response.content else {}  # 삭제는 본문이 없다
 

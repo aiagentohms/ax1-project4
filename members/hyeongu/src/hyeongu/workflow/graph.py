@@ -4,6 +4,7 @@ from langgraph.graph import END, START, StateGraph
 
 from hyeongu.workflow.nodes import (
     clean_node,
+    compensate_node,
     execute_node,
     extract_node,
     fail_node,
@@ -12,6 +13,7 @@ from hyeongu.workflow.nodes import (
     reject_node,
     route_approval,
     route_check,
+    route_execute,
     route_extract,
     verify_node,
     wait_approval_node,
@@ -28,6 +30,7 @@ def build_graph(checkpointer: BaseCheckpointSaver | None = None):
     g.add_node(node="verify", action=verify_node)
     g.add_node(node="execute", action=execute_node)
     g.add_node("notify", notify_node)
+    g.add_node("compensate", compensate_node)
     g.add_node(node="reject", action=reject_node)
     g.add_node(node="wait_approval", action=wait_approval_node)
     g.add_node("fail", fail_node)
@@ -41,7 +44,8 @@ def build_graph(checkpointer: BaseCheckpointSaver | None = None):
         "verify", route_check, path_map=["extract", "wait_approval", "fail"]
     )
     g.add_conditional_edges("wait_approval", route_approval, ["execute", "reject"])
-    g.add_edge("execute", "notify")
+    g.add_conditional_edges("execute", route_execute, ["notify", "compensate"])
+    g.add_edge("compensate", END)
     g.add_edge("notify", END)
     g.add_edge("reject", END)
     g.add_edge("fail", END)

@@ -17,7 +17,7 @@ from google.oauth2.service_account import Credentials
 from hyeongu.core.config import settings
 from hyeongu.core.db import Pool
 from hyeongu.core.external_items import ExternalItem, mark_item, plan_item
-from hyeongu.core.http import ExternalError, UnknownResultError, call
+from hyeongu.core.http import ChangedError, ExternalError, UnknownResultError, call
 from shared.schemas.result import ActionItem
 
 API = "https://www.googleapis.com/calendar/v3"
@@ -67,7 +67,7 @@ def write_event(pool: Pool, run_id: UUID, number: int, task: ActionItem) -> Exte
     new_id = event_id(run_id, number)
 
     # 전에 쓰다가 멈췄으면 만들어졌는지부터 본다
-    if created or find_event(pool, run_id, new_id) is None:
+    if created or not is_created(pool, run_id, new_id):
         create_event(pool, item, new_id)
 
     return mark_item(pool, item, "생성됨", new_id)
@@ -93,7 +93,7 @@ def create_event(pool: Pool, item: ExternalItem, new_id: str) -> None:
                 return
             raise
 
-        if find_event(pool, item.run_id, new_id):
+        if is_created(pool, item.run_id, new_id):
             return
 
     raise UnknownResultError(f"일정을 만들지 못했습니다: {item.item_key}")
@@ -121,7 +121,7 @@ def compare(item: ExternalItem, event: dict[str, Any]) -> None:
     changed = [name for name, value in item.payload.items() if current[name] != value]
 
     if changed:
-        raise ExternalError(
+        raise ChangedError(
             f"일정이 우리가 쓴 값과 다릅니다: {item.external_id} {', '.join(changed)}"
         )
 
@@ -177,6 +177,14 @@ def restore_event(pool: Pool, item: ExternalItem) -> ExternalItem:
     assert item.external_id is not None  # 만든 적이 있는 일정만 되살린다
 
     return mark_item(pool, item, "생성됨", item.external_id)
+
+
+def is_created(pool: Pool, run_id: UUID, target_id: str) -> bool:
+    """앞서 보낸 쓰기가 처리됐는지 본다. 조회도 실패하면 결과를 모르는 것이다."""
+    try:
+        return find_event(pool, run_id, target_id) is not None
+    except ExternalError as e:
+        raise UnknownResultError(f"일정이 만들어졌는지 알 수 없습니다: {e}") from e
 
 
 def find_event(pool: Pool, run_id: UUID, target_id: str) -> dict[str, Any] | None:
