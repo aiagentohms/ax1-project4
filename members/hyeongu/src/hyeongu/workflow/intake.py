@@ -14,8 +14,11 @@ from hyeongu.core.http import ExternalError
 from hyeongu.core.meetings import (
     NewMeeting,
     create_project,
+    end_project,
     get_members,
+    get_project,
     link_members,
+    list_endable_projects,
     list_projects,
     project_of_channel,
     save_meeting,
@@ -29,16 +32,18 @@ from hyeongu.integrations.slack_forms import (
     View,
     chosen_project,
     done_view,
+    end_view,
     meeting_view,
     members_view,
     project_view,
+    read_end,
     read_links,
     read_meeting_form,
     read_project,
 )
 from hyeongu.integrations.slack_views import escape, section
 from hyeongu.transcript import TranscriptError, decode, parse_transcript
-from hyeongu.workflow.channels import ensure_channel, invite, open_channel
+from hyeongu.workflow.channels import close_channel, ensure_channel, invite, open_channel
 from hyeongu.workflow.runner import run_until_approval
 
 logger = logging.getLogger("uvicorn.error")
@@ -49,12 +54,16 @@ def open_form(
 ) -> None:
     """명령을 치거나 버튼을 누른 사람에게 입력창을 연다.
 
-    회의 등록을 프로젝트 채널에서 열면 그 프로젝트를 골라 둔다.
+    회의 등록과 프로젝트 종료를 프로젝트 채널에서 열면 그 프로젝트를 골라 둔다.
     """
     try:
         with open_pool() as pool:
             if action == "open_project":
                 view = project_view()
+            elif action == "open_end":
+                projects = list_endable_projects(pool, user_id, MAX_PROJECTS)
+                current = project_of_channel(pool, channel_id)
+                view = end_view(projects, current[0] if current else None)
             else:
                 projects = list_projects(pool, MAX_PROJECTS)
                 current = project_of_channel(pool, channel_id)
@@ -99,10 +108,22 @@ def submit(view: View, user_id: str) -> tuple[dict[str, Any] | None, Callable[[]
                     return answer, partial(open_channel, project_id)
                 case "meeting":
                     project_id = chosen_project(view)
+
+                    if project_id and get_project(pool, project_id).ended:  # 입력창을 연 뒤에 종료했다
+                        raise FormError({"title": "종료한 프로젝트입니다. 다른 프로젝트를 골라 주세요."})
+
                     members = get_members(pool, project_id) if project_id else []
                     meeting = read_meeting_form(view, members, user_id)
                     save_meeting(pool, meeting)
                     return None, partial(process_meeting, meeting)
+                case "end":
+                    project_id = read_end(view)
+
+                    if reason := end_project(pool, project_id, user_id):
+                        raise FormError({"project": reason})
+
+                    answer = show(done_view("프로젝트를 종료했습니다. 채널도 보관합니다."))
+                    return answer, partial(close_channel, project_id, user_id)
                 case other:
                     raise ValueError(f"모르는 입력창: {other}")
     except FormError as e:

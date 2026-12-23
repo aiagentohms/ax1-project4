@@ -40,6 +40,8 @@ def ensure_channel(pool: Pool, project_id: UUID) -> str | None:
 
         if project.channel_id:  # 기다리는 동안 다른 요청이 만들었다
             return project.channel_id
+        if project.ended:
+            return None
 
         try:
             channel = create_channel(pool, project_id, project.name)
@@ -53,6 +55,33 @@ def ensure_channel(pool: Pool, project_id: UUID) -> str | None:
     invite(pool, None, channel, project.user_ids)
 
     return channel
+
+
+def close_channel(project_id: UUID, user_id: str) -> None:
+    """종료한 프로젝트의 채널을 보관한다. 못 하면 종료한 사람에게 DM으로 알린다."""
+    with open_pool() as pool:
+        # 채널을 만드는 중이면 끝날 때까지 기다렸다가 보관한다
+        with wait_lock(pool, "project_channels"):
+            project = get_project(pool, project_id)
+
+        if project.channel_id is None:
+            return
+
+        detail = {"project_id": str(project_id), "channel": project.channel_id}
+
+        try:
+            slack.archive_channel(pool, project.channel_id)
+            log(pool, None, "channel_archived", None, detail)
+        except ExternalError as e:
+            log(pool, None, "channel_archive_failed", str(e), detail)
+            text = (
+                f"*{escape(project.name)}* 프로젝트는 종료했지만 채널을 보관하지 못했습니다. "
+                f"<#{project.channel_id}> 채널을 직접 보관해 주세요."
+            )
+            try:
+                slack.post_message(pool, None, user_id, text, [section(text)])
+            except ExternalError as e:
+                log(pool, None, "channel_archive_notice_failed", str(e), detail)
 
 
 def create_channel(pool: Pool, project_id: UUID, project_name: str) -> str:

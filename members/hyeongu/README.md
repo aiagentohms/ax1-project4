@@ -52,10 +52,11 @@ uv run --project members/hyeongu uvicorn hyeongu.server:app --port 8000
 tailscale funnel 8000
 ```
 
-Slack에서 회의를 올리려면 Slack 앱의 Slash Commands에 `/회의등록`과 `/프로젝트등록`을 만들고 둘 다 Request URL에 `/slack/commands`를 등록한 뒤 앱을 다시 설치한다. 프로젝트 채널에서 `/회의등록`을 치면 그 프로젝트가 골라져 있다. 봇에 `files:read` 권한도 필요하다.
+Slack에서 회의를 올리려면 Slack 앱의 Slash Commands에 `/회의등록`, `/프로젝트등록`, `/프로젝트종료`를 만들고 모두 Request URL에 `/slack/commands`를 등록한 뒤 앱을 다시 설치한다. 프로젝트 채널에서 `/회의등록`을 치면 그 프로젝트가 골라져 있다. 봇에 `files:read` 권한도 필요하다.
 
 - 명령 → [회의 등록]: 프로젝트(없어도 됨), 참석자, 결정권자(선택), 승인자, 대본 파일(`.txt`, `.md`)을 받는다.
 - 프로젝트를 만들면 Slack 채널(`dispatch-…`)이 생기고 참여자를 초대한다. 등록한 할 일의 현황이 여기로 간다. 봇에 `channels:manage`(생성, 초대)와 `channels:read`(이름으로 찾기) 권한이 필요하다. 권한이 없거나 단발성 회의면 `SLACK_CHANNEL_ID`를 쓴다.
+- `/프로젝트종료`는 프로젝트를 회의 등록 목록에서 빼고 채널을 보관한다. 만든 사람과 연결된 참여자만 할 수 있다. Slack에서 채널만 보관하면 목록에는 남는다.
 - 등록이 끝나면 Slack에 연결한 담당자는 DM을 받고, 상태를 `할 일`, `완료`, `보류`, `취소`로 바꿀 수 있다. 연결하지 않은 담당자의 할 일은 채널 현황에서 누구나 바꾼다. 바꾸면 Notion의 `상태`도 바뀌고, `취소`면 Calendar 일정을 지운다. 메시지가 가지 않았으면 `notify <run_id>`로 다시 보낸다.
 - 대본은 한 줄에 `이름: 내용` 하나씩 적는다. 앞에 `[00:12]`나 `[U01]`이 있어도 된다.
 

@@ -11,7 +11,7 @@ import httpx
 from hyeongu.core import http
 from hyeongu.core.config import settings
 from hyeongu.core.db import Pool
-from hyeongu.core.http import ExternalError
+from hyeongu.core.http import ExternalError, UnknownResultError
 
 API = "https://slack.com/api"
 FILE_HOST = "files.slack.com"
@@ -97,6 +97,19 @@ def find_channel(pool: Pool, name: str) -> tuple[str, str] | None:
         if not cursor:
             return None
         params = {**params, "cursor": cursor}
+
+
+def archive_channel(pool: Pool, channel: str) -> None:
+    """채널을 보관한다. 이미 보관했거나 지운 채널이면 그대로 둔다."""
+    try:
+        slack(pool, None, "conversations.archive", {"channel": channel})
+    except UnknownResultError:  # 다시 보내지 않고 보관됐는지 본다 (T6)
+        info = get(pool, None, "conversations.info", {"channel": channel})
+        if not info["channel"]["is_archived"]:
+            raise
+    except SlackError as e:
+        if e.code not in ("already_archived", "channel_not_found"):
+            raise
 
 
 def invite_users(
