@@ -14,7 +14,11 @@ MAX_PEOPLE = 50
 MAX_NAME = 30
 MAX_POSITION = 30
 GUESTS = "guests"
-COMMANDS = {"/회의등록": "open_meeting", "/프로젝트등록": "open_project"}  # 명령 → 여는 입력창
+COMMANDS = {  # 명령 → 여는 입력창
+    "/회의등록": "open_meeting",
+    "/프로젝트등록": "open_project",
+    "/프로젝트종료": "open_end",
+}
 PEOPLE_GUIDE = "한 줄에 한 명씩 '이름, 직위'로 적습니다. 직위는 비워도 됩니다."
 DECIDER_GUIDE = "회의에서 결정을 내리는 사람입니다. 비워 두면 반대가 없었던 말도 결정으로 봅니다."
 
@@ -67,10 +71,34 @@ def members_view(project_id: UUID, name: str, members: list[Person]) -> View:
     return {**view, "private_metadata": str(project_id)}
 
 
-def done_view(text: str) -> View:
+def end_view(projects: list[tuple[UUID, str]], project_id: UUID | None) -> View:
+    """projects는 이 사람이 종료할 수 있는 것. project_id를 골라 둔다."""
+    if not projects:
+        text = "종료할 수 있는 프로젝트가 없습니다. 만든 사람이나 연결된 참여자만 종료할 수 있습니다."
+        return done_view(text, "프로젝트 종료")
+
+    options = [option(name, str(id)) for id, name in projects]
+    select = {"type": "static_select", "options": options}
+    selected = [o for o in options if o["value"] == str(project_id)]
+
+    if selected:
+        select["initial_option"] = selected[0]
+
+    guide = (
+        "종료하면 회의 등록 목록에서 빠지고 프로젝트 채널을 보관합니다. "
+        "채널에서는 할 일 상태를 더 바꿀 수 없고, 담당자 DM에서는 계속 바꿀 수 있습니다. "
+        "Notion과 Calendar에 등록한 것은 그대로 둡니다."
+    )
+
+    return modal(
+        "end", "프로젝트 종료", "종료", [field("project", "프로젝트", select), section(guide)]
+    )
+
+
+def done_view(text: str, title: str = "완료") -> View:
     return {
         "type": "modal",
-        "title": plain("완료"),
+        "title": plain(title),
         "close": plain("닫기"),
         "blocks": [section(text)],
     }
@@ -177,6 +205,10 @@ def read_links(view: View, members: list[Person]) -> dict[str, str]:
     }
 
     return {name: user_id for name, user_id in chosen.items() if user_id}
+
+
+def read_end(view: View) -> UUID:
+    return UUID(view["state"]["values"]["project"]["input"]["selected_option"]["value"])
 
 
 def chosen_project(view: View) -> UUID | None:

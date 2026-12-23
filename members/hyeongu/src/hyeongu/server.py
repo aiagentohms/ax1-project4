@@ -60,7 +60,7 @@ type SignedForm = Annotated[dict[str, str], Depends(signed_form)]
 
 @app.post("/slack/commands")
 async def commands(form: SignedForm, tasks: BackgroundTasks) -> Response:
-    """`/회의등록`과 `/프로젝트등록`은 입력창을 바로 연다. 다른 명령이면 버튼을 보여 준다."""
+    """COMMANDS에 있는 명령은 입력창을 바로 연다. 다른 명령이면 버튼을 보여 준다."""
     action = COMMANDS.get(form.get("command", ""))
 
     if action is None:

@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 
 from psycopg.types.json import Jsonb
 
+from hyeongu.core.audit import write_log
 from hyeongu.core.db import Pool
 from hyeongu.models import Meeting
 from hyeongu.transcript import parse_transcript
@@ -39,15 +40,17 @@ class Project:
     name: str
     channel_id: str | None
     user_ids: list[str]  # 만든 사람과 Slack에 연결한 참여자
+    ended: bool
 
 
 def create_project(pool: Pool, name: str, members: list[Person], user_id: str) -> UUID | None:
-    """프로젝트와 참여자를 함께 저장한다. 같은 이름이 있으면 None."""
+    """프로젝트와 참여자를 함께 저장한다. 진행 중인 것 중에 같은 이름이 있으면 None."""
     with pool.connection() as conn, conn.transaction():
         row = conn.execute(
             """
             INSERT INTO projects (project_id, name, created_by) VALUES (%s, %s, %s)
-            ON CONFLICT (name) DO NOTHING RETURNING project_id
+            ON CONFLICT (name) WHERE ended_at IS NULL DO NOTHING
+            RETURNING project_id
             """,
             (uuid4(), name, user_id),
         ).fetchone()
@@ -83,13 +86,64 @@ def link_members(pool: Pool, project_id: UUID, links: dict[str, str], user_id: s
 
 
 def list_projects(pool: Pool, limit: int) -> list[tuple[UUID, str]]:
-    """최근에 만든 순서."""
+    """진행 중인 프로젝트. 최근에 만든 순서."""
     with pool.connection() as conn:
         rows = conn.execute(
-            "SELECT project_id, name FROM projects ORDER BY created_at DESC LIMIT %s", (limit,)
+            """
+            SELECT project_id, name FROM projects
+            WHERE ended_at IS NULL ORDER BY created_at DESC LIMIT %s
+            """,
+            (limit,),
         ).fetchall()
 
     return [(row["project_id"], row["name"]) for row in rows]
+
+
+def list_endable_projects(pool: Pool, user_id: str, limit: int) -> list[tuple[UUID, str]]:
+    """이 사람이 종료할 수 있는 프로젝트. 최근에 만든 순서."""
+    with pool.connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT project_id, name FROM projects p
+            WHERE ended_at IS NULL AND (
+                created_by = %(user)s OR EXISTS (
+                    SELECT 1 FROM project_members m
+                    WHERE m.project_id = p.project_id AND m.slack_user_id = %(user)s
+                )
+            )
+            ORDER BY created_at DESC LIMIT %(limit)s
+            """,
+            {"user": user_id, "limit": limit},
+        ).fetchall()
+
+    return [(row["project_id"], row["name"]) for row in rows]
+
+
+def end_project(pool: Pool, project_id: UUID, user_id: str) -> str | None:
+    """프로젝트를 종료하고 감사로그를 남긴다. 종료하지 않았으면 그 이유 (T5)."""
+    project = get_project(pool, project_id)
+    detail = {"project_id": str(project_id)}
+
+    with pool.connection() as conn, conn.transaction():
+        if user_id not in project.user_ids:
+            reason = "프로젝트를 만든 사람이나 연결된 참여자만 종료할 수 있습니다."
+            write_log(conn, "project_end_refused", actor=user_id, error=reason, detail=detail)
+            return reason
+
+        row = conn.execute(
+            """
+            UPDATE projects SET ended_at = now()
+            WHERE project_id = %s AND ended_at IS NULL RETURNING project_id
+            """,
+            (project_id,),
+        ).fetchone()
+
+        if row is None:
+            return "이미 종료한 프로젝트입니다."
+
+        write_log(conn, "project_ended", actor=user_id, detail=detail)
+
+    return None
 
 
 def get_members(pool: Pool, project_id: UUID) -> list[Person]:
@@ -108,7 +162,10 @@ def get_members(pool: Pool, project_id: UUID) -> list[Person]:
 def get_project(pool: Pool, project_id: UUID) -> Project:
     with pool.connection() as conn:
         project = conn.execute(
-            "SELECT name, created_by, slack_channel_id FROM projects WHERE project_id = %s",
+            """
+            SELECT name, created_by, slack_channel_id, ended_at IS NOT NULL AS ended
+            FROM projects WHERE project_id = %s
+            """,
             (project_id,),
         ).fetchone()
         members = conn.execute(
@@ -124,7 +181,7 @@ def get_project(pool: Pool, project_id: UUID) -> Project:
 
     user_ids = [project["created_by"], *(row["slack_user_id"] for row in members)]
 
-    return Project(project["name"], project["slack_channel_id"], user_ids)
+    return Project(project["name"], project["slack_channel_id"], user_ids, project["ended"])
 
 
 def save_channel(pool: Pool, project_id: UUID, channel_id: str) -> None:
@@ -136,21 +193,31 @@ def save_channel(pool: Pool, project_id: UUID, channel_id: str) -> None:
 
 
 def project_of_channel(pool: Pool, channel_id: str | None) -> tuple[UUID, str] | None:
-    """이 채널을 쓰는 프로젝트의 ID와 이름. 프로젝트 채널이 아니면 None."""
+    """이 채널을 쓰는 진행 중인 프로젝트의 ID와 이름. 없으면 None."""
     with pool.connection() as conn:
         row = conn.execute(
-            "SELECT project_id, name FROM projects WHERE slack_channel_id = %s", (channel_id,)
+            """
+            SELECT project_id, name FROM projects
+            WHERE slack_channel_id = %s AND ended_at IS NULL
+            """,
+            (channel_id,),
         ).fetchone()
 
     return (row["project_id"], row["name"]) if row else None
 
 
 def channel_in_use(pool: Pool, channel_id: str) -> bool:
-    return project_of_channel(pool, channel_id) is not None
+    """종료한 프로젝트의 채널도 다시 쓰지 않는다."""
+    with pool.connection() as conn:
+        row = conn.execute(
+            "SELECT 1 FROM projects WHERE slack_channel_id = %s", (channel_id,)
+        ).fetchone()
+
+    return row is not None
 
 
 def project_channel(pool: Pool, run_id: UUID) -> str | None:
-    """이 실행이 속한 프로젝트의 채널. 단발성 회의와 평가셋 회의는 None."""
+    """이 실행이 속한 프로젝트의 채널. 단발성 회의나 종료한 프로젝트면 None."""
     with pool.connection() as conn:
         row = conn.execute(
             """
@@ -158,7 +225,7 @@ def project_channel(pool: Pool, run_id: UUID) -> str | None:
             FROM runs r
             JOIN meetings m USING (meeting_id)
             JOIN projects p USING (project_id)
-            WHERE r.run_id = %s
+            WHERE r.run_id = %s AND p.ended_at IS NULL
             """,
             (run_id,),
         ).fetchone()

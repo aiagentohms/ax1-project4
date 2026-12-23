@@ -17,13 +17,18 @@ ALTER TABLE runs ADD COLUMN IF NOT EXISTS approver_id text;
 -- 여러 회의를 묶는 프로젝트. 단발성 회의에는 없다.
 CREATE TABLE IF NOT EXISTS projects (
     project_id uuid PRIMARY KEY,
-    name       text NOT NULL UNIQUE,
+    name       text NOT NULL,
     created_by text NOT NULL,               -- Slack 사용자 ID
     created_at timestamptz NOT NULL DEFAULT now()
 );
 
 -- 프로젝트 채널의 Slack ID. 아직 만들지 않았으면 비어 있다
 ALTER TABLE projects ADD COLUMN IF NOT EXISTS slack_channel_id text;
+
+-- 종료한 프로젝트. 회의 등록 목록에서 빠지고, 이름은 다시 쓸 수 있다
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS ended_at timestamptz;
+ALTER TABLE projects DROP CONSTRAINT IF EXISTS projects_name_key;
+CREATE UNIQUE INDEX IF NOT EXISTS projects_active_name ON projects (name) WHERE ended_at IS NULL;
 
 CREATE TABLE IF NOT EXISTS project_members (
     project_id    uuid NOT NULL REFERENCES projects,
