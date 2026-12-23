@@ -15,7 +15,7 @@ from hyeongu.core.audit import write_log
 from hyeongu.core.config import settings
 from hyeongu.core.db import Pool, create_checkpointer, open_pool
 from hyeongu.core.runs import change_status, create_run, get_status, run_lock
-from hyeongu.integrations import notion
+from hyeongu.integrations import calendar, notion
 from hyeongu.workflow.graph import build_graph
 from hyeongu.workflow.state import Context
 
@@ -51,6 +51,12 @@ def log_node(
 
     with pool.connection() as conn:
         write_log(conn, "node", run_id=run_id, **log)
+
+
+def require_settings() -> None:
+    """외부 서비스 설정이 하나라도 없으면 예외."""
+    notion.require_settings()
+    calendar.require_settings()
 
 
 def graph_config(run_id: UUID) -> RunnableConfig:
@@ -105,7 +111,7 @@ def resume(run_id: UUID, decision: str, actor: str) -> tuple[bool, str | None]:
     status = "EXECUTING" if decision == "approve" else "REJECTED"
 
     if decision == "approve":
-        notion.require_settings()  # 설정이 없으면 승인을 받기 전에 멈춘다
+        require_settings()  # 설정이 없으면 승인을 받기 전에 멈춘다
 
     with open_pool() as pool, run_lock(pool, run_id) as locked:
         if not locked:
@@ -128,7 +134,7 @@ def continue_run(run_id: UUID, actor: str) -> tuple[bool, str | None]:
 
     EXECUTING인데 잠금이 비어 있으면 처리하던 프로그램이 꺼진 것이다.
     """
-    notion.require_settings()
+    require_settings()
 
     with open_pool() as pool, run_lock(pool, run_id) as locked:
         status = get_status(pool, run_id)

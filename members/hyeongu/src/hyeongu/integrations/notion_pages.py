@@ -32,7 +32,13 @@ def write_meeting(
 
 
 def write_task(
-    pool: Pool, run_id: UUID, source_id: str, number: int, task: ActionItem, meeting_url: str
+    pool: Pool,
+    run_id: UUID,
+    source_id: str,
+    number: int,
+    task: ActionItem,
+    meeting_url: str,
+    calendar_event_id: str,
 ) -> ExternalItem:
     item_key = f"{run_id}:{number}"
     payload = {
@@ -44,6 +50,7 @@ def write_task(
         "회의록 링크": meeting_url,
         "run_id": str(run_id),
         "run_item_key": item_key,
+        "calendar_event_id": calendar_event_id,
     }
 
     return write_page(pool, run_id, TASK, source_id, item_key, payload)
@@ -87,6 +94,7 @@ def task_to_properties(payload: Payload) -> dict[str, Any]:
         "회의록 링크": {"url": payload["회의록 링크"]},
         "run_id": {"rich_text": to_text(payload["run_id"])},
         "run_item_key": {"rich_text": to_text(payload["run_item_key"])},
+        "calendar_event_id": {"rich_text": to_text(payload["calendar_event_id"])},
     }
 
 
@@ -104,6 +112,7 @@ def task_from_properties(properties: dict[str, Any]) -> Payload:
         "회의록 링크": properties["회의록 링크"]["url"],
         "run_id": from_text(properties["run_id"]["rich_text"]),
         "run_item_key": from_text(properties["run_item_key"]["rich_text"]),
+        "calendar_event_id": from_text(properties["calendar_event_id"]["rich_text"]),
     }
 
 
