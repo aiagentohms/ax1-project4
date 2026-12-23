@@ -44,6 +44,14 @@ def plan_item(
             )
             return ExternalItem(**row), True
 
+    item = get_item(pool, service, item_key)
+    assert item is not None  # 충돌했으니 반드시 있다
+
+    return item, False
+
+
+def get_item(pool: Pool, service: str, item_key: str) -> ExternalItem | None:
+    with pool.connection() as conn:
         row = conn.execute(
             """
             SELECT service, item_key, run_id, status, external_id, payload
@@ -51,9 +59,8 @@ def plan_item(
             """,
             (service, item_key),
         ).fetchone()
-        assert row is not None  # 충돌했으니 반드시 있다
 
-        return ExternalItem(**row), False
+    return ExternalItem(**row) if row else None
 
 
 def mark_item(

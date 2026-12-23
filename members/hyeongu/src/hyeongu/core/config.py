@@ -27,6 +27,10 @@ class Settings(BaseSettings):
     notion_meeting_db_id: str | None = None  # 회의 표
     google_service_account_file: str | None = None
     google_calendar_id: str | None = None
+    slack_bot_token: SecretStr | None = None
+    slack_signing_secret: SecretStr | None = None
+    slack_channel_id: str | None = None
+    slack_user_id: str | None = None  # 명령으로 시작할 때의 승인자. 입력창이 생기면 거기서 고른다
 
 
 settings = Settings()  # pyright: ignore[reportCallIssue]  # 값은 .env에서 채워진다

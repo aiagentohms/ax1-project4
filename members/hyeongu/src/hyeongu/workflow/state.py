@@ -23,6 +23,7 @@ class State(InputState):
     meeting: Meeting
     extraction: Extraction
     decision: str
+    owners: dict[str, str]  # 승인자가 지정한 담당자. 할 일 번호 → 이름
     status: str
 
     attempts: int

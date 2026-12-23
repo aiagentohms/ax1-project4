@@ -10,6 +10,7 @@ from hyeongu.extraction.cleaner import clean
 from hyeongu.extraction.llm import ExtractionError, extract_with_llm
 from hyeongu.extraction.verifier import VerificationError, verify
 from hyeongu.integrations import calendar, notion, notion_pages
+from hyeongu.workflow.approval import apply_owners
 from hyeongu.workflow.state import Context, State
 
 
@@ -66,7 +67,7 @@ def wait_approval_node(state: State) -> dict:
         {"tasks": [item.task for item in state["extraction"].action_items]}
     )
 
-    return {"decision": answer["decision"]}
+    return {"decision": answer["decision"], "owners": answer.get("owners", {})}
 
 
 # 사용자가 확정시 실행
@@ -74,9 +75,10 @@ def execute_node(state: State, runtime: Runtime[Context]) -> dict:
     """승인된 내용을 외부 서비스에 쓴다. 예외가 나면 runner.py가 MANUAL_REQUIRED로 바꾼다."""
     pool, run_id = runtime.context.pool, runtime.context.run_id
     config = notion.require_settings()
+    extraction = apply_owners(state["extraction"], state["owners"])
     confirmed = [
         (number, item)
-        for number, item in enumerate(state["extraction"].action_items, start=1)
+        for number, item in enumerate(extraction.action_items, start=1)
         if item.status == "확정"
     ]
 
@@ -86,7 +88,7 @@ def execute_node(state: State, runtime: Runtime[Context]) -> dict:
     calendar.check_access(pool, run_id)
 
     page = notion_pages.write_meeting(
-        pool, run_id, meeting_source, state["meeting"], state["extraction"]
+        pool, run_id, meeting_source, state["meeting"], extraction
     )
     meeting_url = notion.check_page(pool, notion_pages.MEETING, page)["url"]
 
