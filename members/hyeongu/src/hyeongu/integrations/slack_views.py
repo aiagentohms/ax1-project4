@@ -27,6 +27,7 @@ def approval_blocks(
     meeting: Meeting,
     extraction: Extraction,
     decided_at: datetime | None,
+    warning: str | None = None,
 ) -> list[dict[str, Any]]:
     """승인 대기면 버튼이 있고, 처리했으면 버튼 대신 결과가 있다."""
     waiting = status == "WAITING_APPROVAL"
@@ -37,6 +38,8 @@ def approval_blocks(
     deciders = [name for name, role in meeting.attendees.items() if DECIDER in role]
     people = f"승인자: <@{approver_id}> · 결정권자: {escape(', '.join(deciders) or '없음')}"
     blocks = [section(f"*{escape(meeting.title)}* · {meeting.date}\n{people}")]
+    if warning:
+        blocks.insert(0, section(f"⚠️ {warning}"))
     blocks += list_sections(f"*등록할 할 일 {len(confirmed)}개*", confirmed)
 
     if unclear and waiting:

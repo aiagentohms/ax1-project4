@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import date
+from typing import Any
 from uuid import UUID, uuid4
 
 from psycopg.types.json import Jsonb
@@ -150,6 +151,26 @@ def read_meeting(pool: Pool, meeting_id: str) -> Meeting:
         attendees=attendees,
         utterances=parse_transcript(row["transcript"], attendees),
     )
+
+
+def find_same_transcript(pool: Pool, run_id: UUID) -> dict[str, Any] | None:
+    """대본이 똑같은 앞선 실행. 거절, 실패, 되돌림으로 끝난 것은 빼고 가장 최근 것."""
+    with pool.connection() as conn:
+        return conn.execute(
+            """
+            SELECT other.status, other.created_at
+            FROM runs me
+            JOIN meetings mine ON mine.meeting_id = me.meeting_id
+            JOIN meetings same ON same.transcript = mine.transcript
+            JOIN runs other ON other.meeting_id = same.meeting_id
+            WHERE me.run_id = %s
+              AND other.created_at < me.created_at
+              AND other.status NOT IN ('REJECTED', 'FAILED', 'COMPENSATED')
+            ORDER BY other.created_at DESC
+            LIMIT 1
+            """,
+            (run_id,),
+        ).fetchone()
 
 
 def role_text(position: str, is_decider: bool) -> str:
