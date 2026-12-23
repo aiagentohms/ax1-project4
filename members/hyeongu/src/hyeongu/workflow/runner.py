@@ -27,6 +27,9 @@ from hyeongu.workflow.state import Context
 from hyeongu.workflow.todo import send_tasks
 
 
+WRITING = ("EXECUTING", "COMPENSATING")  # 외부 서비스에 쓰거나 되돌리는 중
+
+
 def next_status(node: str, update: dict[str, Any]) -> str | None:
     """노드가 끝난 뒤의 상태. 상태가 그대로면 None."""
     if node == "load":
@@ -103,9 +106,9 @@ def run_graph(pool: Pool, run_id: UUID, graph_input: Any) -> None:
 
             began = time.perf_counter()
     except Exception as e:
-        # 외부에 쓰는 중이었다면 어디까지 됐는지 모르므로 사람에게 넘긴다
-        executing = get_status(pool, run_id) == "EXECUTING"
-        status = "MANUAL_REQUIRED" if executing else "FAILED"
+        # 외부 서비스 오류는 노드가 처리한다. 쓰는 중에 난 다른 예외는 사람에게 넘긴다
+        writing = get_status(pool, run_id) in WRITING
+        status = "MANUAL_REQUIRED" if writing else "FAILED"
         change_status(pool, run_id, status, "error", error=f"{type(e).__name__}: {e}")
         raise
 
@@ -212,16 +215,16 @@ def resume(
 
 
 def continue_run(run_id: UUID, actor: str) -> tuple[bool, str | None]:
-    """쓰는 도중 꺼진 실행을 이어서 끝낸다. 이어서 할 수 없는 실행이면 False.
+    """쓰거나 되돌리는 도중 꺼진 실행을 이어서 끝낸다. 이어서 할 수 없는 실행이면 False.
 
-    EXECUTING인데 잠금이 비어 있으면 처리하던 프로그램이 꺼진 것이다.
+    WRITING에 있는 상태인데 잠금이 비어 있으면 처리하던 프로그램이 꺼진 것이다.
     """
     require_settings()
 
     with open_pool() as pool, run_lock(pool, run_id) as locked:
         status = get_status(pool, run_id)
 
-        if not locked or status != "EXECUTING":
+        if not locked or status not in WRITING:
             reason = "다른 곳에서 처리 중입니다." if not locked else f"상태가 {status}입니다."
             refuse(pool, run_id, "continue", actor, reason)
             return False, status
@@ -238,6 +241,15 @@ def continue_run(run_id: UUID, actor: str) -> tuple[bool, str | None]:
                 approval = find_approval(pool, run_id)
                 assert approval is not None  # EXECUTING은 승인을 저장해야만 될 수 있다
                 run_graph(pool, run_id, Command(resume=approval["detail"]))
+            elif state.next == ("compensate",) and status == "EXECUTING":
+                # 그래프는 되돌리러 갔는데 상태를 저장하지 못했다
+                change_status(pool, run_id, "COMPENSATING", "continue")
+                run_graph(pool, run_id, None)
+            elif state.next == ("execute",) and status == "COMPENSATING":
+                # 상태는 저장했는데 그래프에는 남지 않았다. 다시 등록하지 않고 되돌린다
+                failed = {"status": "COMPENSATING", "unknown": True}
+                graph.update_state(graph_config(run_id), failed, as_node="execute")
+                run_graph(pool, run_id, None)
             elif state.next:
                 run_graph(pool, run_id, None)
             else:

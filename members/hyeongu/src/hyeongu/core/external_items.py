@@ -63,6 +63,19 @@ def get_item(pool: Pool, service: str, item_key: str) -> ExternalItem | None:
     return ExternalItem(**row) if row else None
 
 
+def list_items(pool: Pool, run_id: UUID) -> list[ExternalItem]:
+    with pool.connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT service, item_key, run_id, status, external_id, payload
+            FROM external_items WHERE run_id = %s
+            """,
+            (run_id,),
+        ).fetchall()
+
+    return [ExternalItem(**row) for row in rows]
+
+
 def mark_item(
     pool: Pool,
     item: ExternalItem,

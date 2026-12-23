@@ -69,7 +69,7 @@ uv run --project members/hyeongu python -m hyeongu.workflow.runner resume <run_i
 uv run --project members/hyeongu python -m hyeongu.workflow.runner log <run_id>
 ```
 
-승인한 뒤 쓰는 도중에 프로그램이 꺼졌으면(`EXECUTING`) 이어서 끝낸다. 이미 만든 것은 건너뛴다. 만들었는지 확인되지 않으면 `MANUAL_REQUIRED`로 끝난다.
+승인한 뒤 쓰거나 되돌리는 도중에 프로그램이 꺼졌으면(`EXECUTING`, `COMPENSATING`) 이어서 끝낸다. 이미 만든 것은 건너뛴다. 만들었는지 확인되지 않으면 나머지를 되돌리고 `MANUAL_REQUIRED`로 끝난다.
 
 ```powershell
 uv run --project members/hyeongu python -m hyeongu.workflow.runner continue <run_id>
@@ -99,10 +99,11 @@ load → extract → clean → verify → wait_approval → execute / reject
 - **verify:** 근거가 대본에 있는지, 담당자가 참석자인지, 기한이 회의 날짜보다 빠르지 않은지 검사한다.
 - **wait_approval:** `interrupt()`로 멈춘다. Slack 메시지에서 할 일, 결정, 미결을 보고 지정된 승인자가 승인하거나 거절한다. `확인 필요` 할 일은 담당자를 고른 것만 등록한다. 평가 실행은 여기서 멈춘 결과를 저장하고 끝난다.
 - **execute:** Notion에 회의 페이지(결정, 미결, 확인이 필요한 업무)와 `확정` 할 일을 쓰고, Calendar에 마감 일정을 만든 뒤 다시 읽어 비교한다. 만든 것은 `external_items` 테이블에 적는다. 결과를 모르는 쓰기는 먼저 조회한다. 없으면 Notion은 `MANUAL_REQUIRED`로 넘기고, Calendar는 같은 ID로 다시 보낸다.
+- **compensate:** 외부 서비스에 쓰다가 실패하면 Calendar 일정 → Notion 업무 → 회의 페이지 순서로 지운다. 모두 지우면 `COMPENSATED`, 사람이 고쳤거나 지우지 못한 것이 있으면 `MANUAL_REQUIRED`이고 승인 메시지에 남은 것과 직접 지우는 방법을 보여 준다.
+- **notify:** 채널에 업무 현황을, 연결된 담당자에게 DM을 보낸다.
 
 설계 이유는 [docs/decisions.md](docs/decisions.md)에 있다.
 
 ## 아직 안 되는 것
 
-- 실패했을 때 자동으로 되돌리기(되돌리는 함수만 있다)
 - 녹음 파일 입력(audio 방식)

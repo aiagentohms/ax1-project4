@@ -31,5 +31,6 @@ class State(InputState):
     error: str | None
 
     retryable: bool
+    unknown: bool  # 마지막 외부 쓰기가 처리됐는지 모른다
 
     calls: list[UsageItem]

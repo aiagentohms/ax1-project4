@@ -12,7 +12,7 @@ from uuid import UUID
 from hyeongu.core.config import settings
 from hyeongu.core.db import Pool
 from hyeongu.core.external_items import ExternalItem, mark_item, plan_item
-from hyeongu.core.http import ExternalError, UnknownResultError, call
+from hyeongu.core.http import ChangedError, ExternalError, UnknownResultError, call
 
 API = "https://api.notion.com/v1"
 VERSION = "2025-09-03"
@@ -110,7 +110,7 @@ def compare(pool: Pool, kind: PageKind, item: ExternalItem, page: dict[str, Any]
     changed = [name for name, value in item.payload.items() if current[name] != value]
 
     if changed:
-        raise ExternalError(
+        raise ChangedError(
             f"Notion 값이 우리가 쓴 값과 다릅니다: {item.external_id} {', '.join(changed)}"
         )
 
@@ -163,13 +163,18 @@ def find_page(pool: Pool, kind: PageKind, item: ExternalItem, source_id: str) ->
 
 def wait_for_page(pool: Pool, kind: PageKind, item: ExternalItem, source_id: str) -> str:
     """만들어졌는지 모를 때 몇 번 조회한다. 끝까지 없으면 사람에게 넘긴다."""
+    reason = ""
+
     for seconds in FIND_WAITS:
         time.sleep(seconds)
 
-        if page_id := find_page(pool, kind, item, source_id):
-            return page_id
+        try:
+            if page_id := find_page(pool, kind, item, source_id):
+                return page_id
+        except ExternalError as e:  # 조회도 실패했으니 여전히 모른다
+            reason = f" ({e})"
 
-    raise UnknownResultError(f"Notion에 만들어졌는지 알 수 없습니다: {item.item_key}")
+    raise UnknownResultError(f"Notion에 만들어졌는지 알 수 없습니다: {item.item_key}{reason}")
 
 
 def data_source_id(pool: Pool, run_id: UUID, db_id: str) -> str:
@@ -180,6 +185,14 @@ def data_source_id(pool: Pool, run_id: UUID, db_id: str) -> str:
         raise ExternalError(f"표의 data source가 {len(sources)}개입니다. 1개여야 합니다.")
 
     return sources[0]["id"]
+
+
+def page_url(item: ExternalItem) -> str | None:
+    """페이지 주소. 아직 ID를 모르면 None."""
+    if item.external_id is None:
+        return None
+
+    return f"https://www.notion.so/{item.external_id.replace('-', '')}"
 
 
 def get_page(pool: Pool, item: ExternalItem) -> dict[str, Any]:
