@@ -8,7 +8,7 @@ from http import HTTPStatus
 from pathlib import Path
 from threading import Thread
 from urllib.error import HTTPError
-from urllib.request import ProxyHandler, build_opener
+from urllib.request import ProxyHandler, Request, build_opener
 
 from jeonggi_workflow.config import LOOPBACK, Settings
 from jeonggi_workflow.server import create_server
@@ -39,6 +39,15 @@ class LocalServerTests(unittest.TestCase):
         with running_server() as base_url:
             with self.assertRaises(HTTPError) as raised:
                 opener.open(f"{base_url}/slack/interactions", timeout=2)
+            with raised.exception as response:
+                self.assertEqual(response.code, HTTPStatus.NOT_FOUND)
+
+    def test_callback_is_disabled_without_slack_intake_mode(self) -> None:
+        opener = build_opener(ProxyHandler({}))
+        with running_server() as base_url:
+            request = Request(f"{base_url}/slack/interactions", data=b"payload=unused")
+            with self.assertRaises(HTTPError) as raised:
+                opener.open(request, timeout=2)
             with raised.exception as response:
                 self.assertEqual(response.code, HTTPStatus.NOT_FOUND)
 

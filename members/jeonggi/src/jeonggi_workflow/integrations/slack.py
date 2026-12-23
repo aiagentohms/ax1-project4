@@ -1,0 +1,102 @@
+"""Slack 접수 모달과 읽기 전용 파일 메타데이터 어댑터."""
+
+from dataclasses import dataclass
+from typing import Final, Protocol
+
+from slack_sdk import WebClient
+from slack_sdk.errors import SlackClientError
+
+SHORTCUT_ID: Final = "meeting_intake"
+MODAL_ID: Final = "meeting_intake_decision"
+DECISION_BLOCK: Final = "intake_decision"
+DATE_BLOCK: Final = "meeting_date"
+FILE_BLOCK: Final = "audio_file"
+ACTION_ID: Final = "value"
+
+
+class SlackRequestError(RuntimeError):
+    """외부 응답·자격증명 원문을 노출하지 않는 Slack 어댑터 오류."""
+
+
+@dataclass(frozen=True, slots=True)
+class SlackFile:
+    file_id: str
+    user_id: str
+    mime_type: str
+    size: int
+    hosted: bool
+
+
+class SlackIntakeAPI(Protocol):
+    def open_modal(self, trigger_id: str, view: dict[str, object]) -> str: ...
+
+    def file_info(self, file_id: str) -> SlackFile: ...
+
+
+class SlackWebAPI:
+    def __init__(self, bot_token: str) -> None:
+        # 단기 trigger_id와 Slack ACK 기한 안에서만 호출하고 자동 재전송하지 않는다.
+        self._client = WebClient(token=bot_token, timeout=1, retry_handlers=[])
+
+    def open_modal(self, trigger_id: str, view: dict[str, object]) -> str:
+        # https://docs.slack.dev/reference/methods/views.open/
+        try:
+            result = self._client.views_open(trigger_id=trigger_id, view=view).get("view")
+        except (SlackClientError, OSError, ValueError):
+            raise SlackRequestError("Slack 모달 열기 결과를 확인하지 못했습니다.") from None
+        view_id = result.get("id") if isinstance(result, dict) else None
+        if not isinstance(view_id, str) or not view_id:
+            raise SlackRequestError("Slack 모달 ID가 없습니다.")
+        return view_id
+
+    def file_info(self, file_id: str) -> SlackFile:
+        # https://docs.slack.dev/reference/methods/files.info/
+        # https://docs.slack.dev/reference/objects/file-object/
+        try:
+            result = self._client.files_info(file=file_id).get("file")
+        except (SlackClientError, OSError, ValueError):
+            raise SlackRequestError("Slack 파일 메타데이터를 확인하지 못했습니다.") from None
+        if not isinstance(result, dict) or result.get("id") != file_id:
+            raise SlackRequestError("Slack 파일 참조가 일치하지 않습니다.")
+        user_id, mime_type, size = result.get("user"), result.get("mimetype"), result.get("size")
+        if not isinstance(user_id, str) or not isinstance(mime_type, str) or type(size) is not int:
+            raise SlackRequestError("Slack 파일의 필수 메타데이터가 없습니다.")
+        return SlackFile(
+            file_id, user_id, mime_type, size,
+            hosted=result.get("mode") == "hosted" and result.get("is_external") is False,
+        )
+
+
+def _text(text: str) -> dict[str, str]:
+    return {"type": "plain_text", "text": text}
+
+
+def intake_modal(run_id: str) -> dict[str, object]:
+    # https://docs.slack.dev/surfaces/modals/
+    # https://docs.slack.dev/reference/block-kit/block-elements/file-input-element/
+    # https://docs.slack.dev/reference/block-kit/block-elements/radio-button-group-element/
+    accept = {"text": _text("녹음 접수"), "value": "accept"}
+    reject = {"text": _text("접수 거절"), "value": "reject"}
+    return {
+        "type": "modal",
+        "callback_id": MODAL_ID,
+        "private_metadata": run_id,
+        "title": _text("회의 접수 테스트"),
+        "submit": _text("제출"),
+        "close": _text("닫기"),
+        "blocks": [
+            {"type": "section", "text": _text(
+                "합성 녹음만 첨부하세요. 파일 참조와 접수 결정만 로컬에 기록합니다. "
+                "다운로드·Drive 저장·전사·알림은 하지 않습니다. 닫기는 접수 거절이 아닙니다."
+            )},
+            {"type": "input", "block_id": DECISION_BLOCK, "label": _text("접수 결정"),
+             "element": {"type": "radio_buttons", "action_id": ACTION_ID,
+                         "options": [accept, reject], "initial_option": accept}},
+            {"type": "input", "block_id": DATE_BLOCK, "label": _text("회의 날짜"),
+             "optional": True, "element": {"type": "datepicker", "action_id": ACTION_ID}},
+            {"type": "input", "block_id": FILE_BLOCK,
+             "label": _text("녹음 한 파일 (최대 100 MB)"), "optional": True,
+             "element": {"type": "file_input", "action_id": ACTION_ID,
+                         "filetypes": ["wav", "mp3", "m4a"], "max_files": 1}},
+        ],
+    }

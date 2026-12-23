@@ -8,7 +8,10 @@ version = "0.1.0"
 description = "회의 녹음 접수와 승인된 업무 배정을 위한 개인 워크플로우"
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = []
+dependencies = [
+    "python-dotenv>=1,<2",
+    "slack-sdk>=3.27,<4",
+]
 
 [tool.setuptools.packages.find]
 where = ["src"]
