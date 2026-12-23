@@ -52,7 +52,7 @@ uv run --project members/hyeongu uvicorn hyeongu.server:app --port 8000
 tailscale funnel 8000
 ```
 
-Slack에서 회의를 올리려면 Slack 앱의 Slash Commands에 명령(예: `/회의`)을 만들고 Request URL에 `/slack/commands`를 등록한 뒤 앱을 다시 설치한다. 봇에 `files:read` 권한도 필요하다.
+Slack에서 회의를 올리려면 Slack 앱의 Slash Commands에 `/회의등록`과 `/프로젝트등록`을 만들고 둘 다 Request URL에 `/slack/commands`를 등록한 뒤 앱을 다시 설치한다. 프로젝트 채널에서 `/회의등록`을 치면 그 프로젝트가 골라져 있다. 봇에 `files:read` 권한도 필요하다.
 
 - 명령 → [회의 등록]: 프로젝트(없어도 됨), 참석자, 결정권자(선택), 승인자, 대본 파일(`.txt`, `.md`)을 받는다.
 - 프로젝트를 만들면 Slack 채널(`dispatch-…`)이 생기고 참여자를 초대한다. 등록한 할 일의 현황이 여기로 간다. 봇에 `channels:manage`(생성, 초대)와 `channels:read`(이름으로 찾기) 권한이 필요하다. 권한이 없거나 단발성 회의면 `SLACK_CHANNEL_ID`를 쓴다.

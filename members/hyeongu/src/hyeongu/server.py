@@ -15,7 +15,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
 from hyeongu.integrations import slack
-from hyeongu.integrations.slack_forms import menu_blocks
+from hyeongu.integrations.slack_forms import COMMANDS, menu_blocks
 from hyeongu.integrations.slack_tasks import read_choice
 from hyeongu.integrations.slack_views import chosen_excluded, chosen_owners
 from hyeongu.workflow.intake import open_form, submit, switch_project
@@ -59,9 +59,23 @@ type SignedForm = Annotated[dict[str, str], Depends(signed_form)]
 
 
 @app.post("/slack/commands")
-async def commands(_: SignedForm) -> dict[str, Any]:
-    """`/dispatch`. 친 사람에게만 버튼을 보여 준다."""
-    return {"response_type": "ephemeral", "text": "무엇을 할까요?", "blocks": menu_blocks()}
+async def commands(form: SignedForm, tasks: BackgroundTasks) -> Response:
+    """`/회의등록`과 `/프로젝트등록`은 입력창을 바로 연다. 다른 명령이면 버튼을 보여 준다."""
+    action = COMMANDS.get(form.get("command", ""))
+
+    if action is None:
+        menu = {"response_type": "ephemeral", "text": "무엇을 할까요?", "blocks": menu_blocks()}
+        return JSONResponse(menu)
+
+    try:
+        trigger_id, user_id = form["trigger_id"], form["user_id"]
+    except KeyError as e:
+        raise HTTPException(400, "요청 형식이 맞지 않습니다.") from e
+
+    url, channel_id = form.get("response_url", ""), form.get("channel_id")
+    tasks.add_task(open_form, action, trigger_id, user_id, url, channel_id)
+
+    return Response()
 
 
 @app.post("/slack/interactions")
@@ -90,7 +104,8 @@ async def interactions(form: SignedForm, tasks: BackgroundTasks) -> Response:
                 tasks.add_task(choose_status, *choice, user_id, url)
             case "open_meeting" | "open_project" as name:
                 url = payload.get("response_url", "")
-                tasks.add_task(open_form, name, payload["trigger_id"], user_id, url)
+                channel_id = payload.get("channel", {}).get("id")
+                tasks.add_task(open_form, name, payload["trigger_id"], user_id, url, channel_id)
             case "choose_project":
                 tasks.add_task(switch_project, payload["view"], user_id)
     except (KeyError, IndexError, TypeError, ValueError) as e:

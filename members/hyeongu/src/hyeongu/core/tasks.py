@@ -1,13 +1,12 @@
 """등록한 할 일의 지금 상태. Notion과 Slack 메시지는 여기에 맞춰 고친다 (D27)."""
 
-from collections.abc import Generator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import date
 from uuid import UUID
 
 from hyeongu.core.audit import write_log
-from hyeongu.core.db import Pool
+from hyeongu.core.db import Pool, wait_lock
 from shared.schemas.result import ActionItem
 
 TODO, CANCELED = "할 일", "취소"
@@ -102,17 +101,9 @@ def set_warning(pool: Pool, task: Task, warning: str | None) -> None:
         )
 
 
-@contextmanager
-def task_lock(pool: Pool, run_id: UUID) -> Generator[None]:
-    """같은 회의의 할 일은 한 번에 하나씩 바꾼다. 먼저 온 것이 끝날 때까지 기다린다.
+def task_lock(pool: Pool, run_id: UUID) -> AbstractContextManager[None]:
+    """같은 회의의 할 일은 한 번에 하나씩 바꾼다.
 
     채널 메시지 하나를 함께 고치므로, 동시에 고치면 옛 내용이 남을 수 있다.
     """
-    key = f"tasks:{run_id}"
-
-    with pool.connection() as conn:
-        conn.execute("SELECT pg_advisory_lock(hashtextextended(%s, 0))", (key,))
-        try:
-            yield
-        finally:
-            conn.execute("SELECT pg_advisory_unlock(hashtextextended(%s, 0))", (key,))
+    return wait_lock(pool, f"tasks:{run_id}")

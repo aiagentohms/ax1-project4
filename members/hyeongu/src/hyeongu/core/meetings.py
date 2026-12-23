@@ -135,6 +135,20 @@ def save_channel(pool: Pool, project_id: UUID, channel_id: str) -> None:
         )
 
 
+def project_of_channel(pool: Pool, channel_id: str | None) -> tuple[UUID, str] | None:
+    """이 채널을 쓰는 프로젝트의 ID와 이름. 프로젝트 채널이 아니면 None."""
+    with pool.connection() as conn:
+        row = conn.execute(
+            "SELECT project_id, name FROM projects WHERE slack_channel_id = %s", (channel_id,)
+        ).fetchone()
+
+    return (row["project_id"], row["name"]) if row else None
+
+
+def channel_in_use(pool: Pool, channel_id: str) -> bool:
+    return project_of_channel(pool, channel_id) is not None
+
+
 def project_channel(pool: Pool, run_id: UUID) -> str | None:
     """이 실행이 속한 프로젝트의 채널. 단발성 회의와 평가셋 회의는 None."""
     with pool.connection() as conn:

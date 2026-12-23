@@ -17,6 +17,7 @@ from hyeongu.core.meetings import (
     get_members,
     link_members,
     list_projects,
+    project_of_channel,
     save_meeting,
     save_transcript,
 )
@@ -43,19 +44,31 @@ from hyeongu.workflow.runner import run_until_approval
 logger = logging.getLogger("uvicorn.error")
 
 
-def open_form(action: str, trigger_id: str, user_id: str, response_url: str) -> None:
-    """버튼을 누른 사람에게 입력창을 연다."""
+def open_form(
+    action: str, trigger_id: str, user_id: str, response_url: str, channel_id: str | None
+) -> None:
+    """명령을 치거나 버튼을 누른 사람에게 입력창을 연다.
+
+    회의 등록을 프로젝트 채널에서 열면 그 프로젝트를 골라 둔다.
+    """
     try:
         with open_pool() as pool:
             if action == "open_project":
                 view = project_view()
             else:
                 projects = list_projects(pool, MAX_PROJECTS)
-                view = meeting_view(projects, None, [], user_id, date.today())
+                current = project_of_channel(pool, channel_id)
+                project_id = current[0] if current else None
+                members = get_members(pool, project_id) if project_id else []
+
+                if current and current not in projects:  # 오래된 프로젝트라 목록에서 빠졌다
+                    projects = [current, *projects[: MAX_PROJECTS - 1]]
+
+                view = meeting_view(projects, project_id, members, user_id, date.today())
             slack.open_view(pool, trigger_id, view)
     except Exception:
         logger.exception("입력창을 열지 못함")
-        slack.reply_privately(response_url, "입력창을 열지 못했습니다. 다시 눌러 주세요.")
+        slack.reply_privately(response_url, "입력창을 열지 못했습니다. 다시 해 주세요.")
 
 
 def switch_project(view: View, user_id: str) -> None:
