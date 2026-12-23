@@ -106,7 +106,7 @@ def submit_members(pool: Pool, view: View, user_id: str) -> dict[str, Any]:
     links = read_links(view, get_members(pool, project_id))
     link_members(pool, project_id, links, user_id)
 
-    return show(done_view(f"{len(links)}명을 연결했습니다. `/dispatch`에서 회의를 등록하세요."))
+    return show(done_view(f"{len(links)}명을 연결했습니다. 이제 회의를 등록할 수 있습니다."))
 
 
 def show(view: View) -> dict[str, Any]:
