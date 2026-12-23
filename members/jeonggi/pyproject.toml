@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "jeonggi-workflow"
+version = "0.1.0"
+description = "회의 녹음 접수와 승인된 업무 배정을 위한 개인 워크플로우"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.setuptools.packages.find]
+where = ["src"]
