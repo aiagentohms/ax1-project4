@@ -41,6 +41,8 @@ uv run --project members/hyeongu python -m hyeongu.workflow.runner start P2
 
 승인 대기가 되면 `SLACK_CHANNEL_ID` 채널에 승인 메시지가 간다. 승인자는 `SLACK_USER_ID`이고, 봇이 채널에 들어가 있어야 한다. 메시지가 가지 않았으면 `notify <run_id>`로 다시 보낸다.
 
+할 일마다 등록할지 고를 수 있다. `확정` 할 일은 기본값이 `등록`이고, `확인 필요` 할 일은 담당자를 골라야 등록된다. `미등록`인 것은 승인해도 Notion과 Calendar에 쓰지 않는다. 명령으로 승인하면(`resume`) `확정` 할 일을 모두 등록한다.
+
 버튼을 받으려면 서버를 켜고, 공개 주소의 `/slack/interactions`를 Slack 앱의 Interactivity Request URL에 등록한다.
 
 ```powershell

@@ -16,7 +16,7 @@ from fastapi.responses import JSONResponse
 
 from hyeongu.integrations import slack
 from hyeongu.integrations.slack_forms import menu_blocks
-from hyeongu.integrations.slack_views import chosen_owners
+from hyeongu.integrations.slack_views import chosen_excluded, chosen_owners
 from hyeongu.workflow.intake import open_form, process_meeting, submit, switch_project
 from hyeongu.workflow.runner import refusal_reason, require_settings, resume
 
@@ -78,7 +78,7 @@ async def interactions(form: SignedForm, tasks: BackgroundTasks) -> Response:
 
         action = payload["actions"][0] if payload["type"] == "block_actions" else {}
 
-        match action.get("action_id"):  # 담당자 선택은 승인할 때 함께 온다
+        match action.get("action_id"):  # 선택 칸의 값은 승인할 때 함께 온다
             case "approve" | "reject" as decision:
                 run_id = UUID(action["value"])
                 tasks.add_task(decide, run_id, decision, user_id, payload)
@@ -94,10 +94,12 @@ async def interactions(form: SignedForm, tasks: BackgroundTasks) -> Response:
 
 
 def decide(run_id: UUID, decision: str, user_id: str, payload: dict[str, Any]) -> None:
-    owners = chosen_owners(payload) if decision == "approve" else {}
+    approved = decision == "approve"
+    owners = chosen_owners(payload) if approved else {}
+    excluded = chosen_excluded(payload) if approved else []
 
     try:
-        accepted, _ = resume(run_id, decision, user_id, owners)
+        accepted, _ = resume(run_id, decision, user_id, owners, excluded)
     except Exception:
         # 상태와 원인은 runner가 이미 남겼고, 승인 메시지도 바뀌었다
         logger.exception("승인 처리 실패: %s", run_id)
