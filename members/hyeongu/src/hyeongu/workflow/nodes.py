@@ -9,7 +9,7 @@ from hyeongu.evaluation.loader import load_meeting
 from hyeongu.extraction.cleaner import clean
 from hyeongu.extraction.llm import ExtractionError, extract_with_llm
 from hyeongu.extraction.verifier import VerificationError, verify
-from hyeongu.integrations import notion, notion_pages
+from hyeongu.integrations import calendar, notion, notion_pages
 from hyeongu.workflow.state import Context, State
 
 
@@ -71,26 +71,35 @@ def wait_approval_node(state: State) -> dict:
 
 # 사용자가 확정시 실행
 def execute_node(state: State, runtime: Runtime[Context]) -> dict:
-    """회의 페이지와 확정 할 일을 외부 서비스에 쓴다. 예외가 나면 runner.py가 MANUAL_REQUIRED로 바꾼다."""
+    """승인된 내용을 외부 서비스에 쓴다. 예외가 나면 runner.py가 MANUAL_REQUIRED로 바꾼다."""
     pool, run_id = runtime.context.pool, runtime.context.run_id
     config = notion.require_settings()
-    # 쓰기 전에 두 표를 모두 확인한다
+    confirmed = [
+        (number, item)
+        for number, item in enumerate(state["extraction"].action_items, start=1)
+        if item.status == "확정"
+    ]
+
+    # 쓰기 전에 Notion 표 두 개와 캘린더를 모두 확인한다
     meeting_source = notion.data_source_id(pool, run_id, config.meeting_db_id)
     task_source = notion.data_source_id(pool, run_id, config.task_db_id)
+    calendar.check_access(pool, run_id)
 
-    written = notion_pages.write_meeting(
+    page = notion_pages.write_meeting(
         pool, run_id, meeting_source, state["meeting"], state["extraction"]
     )
-    meeting_url = notion.check_page(pool, notion_pages.MEETING, written)["url"]
+    meeting_url = notion.check_page(pool, notion_pages.MEETING, page)["url"]
 
-    for number, item in enumerate(state["extraction"].action_items, start=1):
-        if item.status != "확정":
-            continue
-
-        written = notion_pages.write_task(
-            pool, run_id, task_source, number, item, meeting_url
+    for number, item in confirmed:
+        event_id = calendar.event_id(run_id, number) if item.due else ""
+        page = notion_pages.write_task(
+            pool, run_id, task_source, number, item, meeting_url, event_id
         )
-        notion.check_page(pool, notion_pages.TASK, written)
+        notion.check_page(pool, notion_pages.TASK, page)
+
+    for number, item in confirmed:
+        if item.due:  # 마감일이 없으면 Notion에만 남긴다
+            calendar.check_event(pool, calendar.write_event(pool, run_id, number, item))
 
     return {"status": "SUCCEEDED"}
 

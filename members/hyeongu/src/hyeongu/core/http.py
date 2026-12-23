@@ -19,7 +19,11 @@ NOT_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 
 
 class ExternalError(Exception):
-    """외부 서비스 작업을 끝내지 못했다."""
+    """외부 서비스 작업을 끝내지 못했다. HTTP 응답을 받았으면 status에 코드가 있다."""
+
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 class UnknownResultError(ExternalError):
@@ -56,7 +60,9 @@ def call(
             if status == 429:
                 not_sent = True
                 wait = retry_after(response.headers, wait)
-            body = response.json()
+            body = response.json() if response.content else {}  # 삭제는 본문이 없다
+            if is_rate_limited(status, body):
+                not_sent = True
             if not response.is_success:
                 error = describe(status, body)
         except httpx.HTTPError as e:
@@ -81,19 +87,32 @@ def call(
 
         message = f"{request}: {error}"
 
-        if status is not None and 400 <= status < 500 and status != 429:
-            raise ExternalError(message)
+        if status is not None and 400 <= status < 500 and not not_sent:
+            raise ExternalError(message, status)
         if write and not not_sent:
-            raise UnknownResultError(message)
+            raise UnknownResultError(message, status)
         if attempt == settings.external_max_attempts or wait > MAX_WAIT:
-            raise ExternalError(message)
+            raise ExternalError(message, status)
 
         time.sleep(wait)
 
     raise ValueError("external_max_attempts는 1 이상이어야 합니다.")
 
 
+def is_rate_limited(status: int, body: Any) -> bool:
+    """Google은 요청이 너무 많을 때 429 대신 403을 보내기도 한다."""
+    if status != 403 or not isinstance(body, dict) or not isinstance(body.get("error"), dict):
+        return False
+
+    reasons = {e.get("reason") for e in body["error"].get("errors", [])}
+
+    return bool(reasons & {"rateLimitExceeded", "userRateLimitExceeded"})
+
+
 def describe(status: int, body: Any) -> str:
+    """Notion은 message, Google은 error.message에 이유를 적는다."""
+    if isinstance(body, dict) and isinstance(body.get("error"), dict):
+        body = body["error"]
     message = body.get("message") if isinstance(body, dict) else None
 
     return f"HTTP {status}: {message or '설명 없음'}"

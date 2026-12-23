@@ -25,6 +25,8 @@ class Settings(BaseSettings):
     notion_token: SecretStr | None = None
     notion_db_id: str | None = None  # 할 일 표
     notion_meeting_db_id: str | None = None  # 회의 표
+    google_service_account_file: str | None = None
+    google_calendar_id: str | None = None
 
 
 settings = Settings()  # pyright: ignore[reportCallIssue]  # 값은 .env에서 채워진다

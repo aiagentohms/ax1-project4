@@ -2,7 +2,7 @@
 
 회의 전사본에서 할 일·결정·미결을 뽑고, 사람 승인 후 Notion·Calendar·Slack에 반영하는 LangGraph 워크플로우.
 
-> 2026-12-23 기준 추출·검증·승인 대기, DB 저장, Notion 쓰기까지 동작한다. Calendar와 Slack은 아직 없다.
+> 2026-12-23 기준 추출·검증·승인 대기, DB 저장, Notion과 Calendar 쓰기까지 동작한다. Slack은 아직 없다.
 
 ## 실행 방법
 
@@ -25,11 +25,11 @@ $env:PYTHONIOENCODING='utf-8'; uv run --project members/hyeongu python shared/to
 
 ### 승인과 거절까지 돌리기
 
-Docker가 필요하다. `.env`에 `POSTGRES_*`와 `DATABASE_URL`을 채우고 DB를 켠다. 승인하면 Notion에 실제로 쓴다. `.env`에 `NOTION_TOKEN`과 아래 두 표의 ID가 필요하고, 두 표에 같은 integration을 연결해야 한다.
+Docker가 필요하다. `.env`에 `POSTGRES_*`와 `DATABASE_URL`을 채우고 DB를 켠다. 승인하면 Notion과 Google Calendar에 실제로 쓴다. `GOOGLE_SERVICE_ACCOUNT_FILE`(키 파일 경로)과 `GOOGLE_CALENDAR_ID`를 채우고, 캘린더를 서비스 계정 이메일에 "일정 변경" 권한으로 공유한다. Notion은 `.env`에 `NOTION_TOKEN`과 아래 두 표의 ID가 필요하고, 두 표에 같은 integration을 연결해야 한다.
 
 | 변수 | 표의 칸 |
 |---|---|
-| `NOTION_DB_ID` (할 일) | `제목`(제목), `담당자`(선택), `마감일`(날짜), `상태`(선택), `근거`(텍스트), `회의록 링크`(URL), `run_id`(텍스트), `run_item_key`(텍스트) |
+| `NOTION_DB_ID` (할 일) | `제목`(제목), `담당자`(선택), `마감일`(날짜), `상태`(선택), `근거`(텍스트), `회의록 링크`(URL), `run_id`(텍스트), `run_item_key`(텍스트), `calendar_event_id`(텍스트) |
 | `NOTION_MEETING_DB_ID` (회의) | `제목`(제목), `회의 날짜`(날짜), `참석자`(텍스트), `run_id`(텍스트) |
 
 ```powershell
@@ -77,13 +77,13 @@ load → extract → clean → verify → wait_approval → execute / reject
 - **clean:** 할 일과 근거가 같은 결정·미결을 빼고, 명단에 없는 담당자를 비운다.
 - **verify:** 근거가 대본에 있는지, 담당자가 참석자인지, 기한이 회의 날짜보다 빠르지 않은지 검사한다.
 - **wait_approval:** `interrupt()`로 멈춘다. 평가 실행은 여기서 멈춘 결과를 저장하고 끝난다.
-- **execute:** Notion에 회의 페이지(결정, 미결, 확인이 필요한 할 일)와 `확정` 할 일을 쓰고 다시 읽어 비교한다. 만든 페이지는 `external_items` 테이블에 적는다. 결과를 모르는 쓰기는 다시 보내지 않고 조회한다.
+- **execute:** Notion에 회의 페이지(결정, 미결, 확인이 필요한 할 일)와 `확정` 할 일을 쓰고, Calendar에 마감 일정을 만든 뒤 다시 읽어 비교한다. 만든 것은 `external_items` 테이블에 적는다. 결과를 모르는 쓰기는 먼저 조회한다. 없으면 Notion은 `MANUAL_REQUIRED`로 넘기고, Calendar는 같은 ID로 다시 보낸다.
 
 설계 이유는 [docs/decisions.md](docs/decisions.md)에 있다.
 
 ## 아직 안 되는 것
 
-- Calendar·Slack 쓰기
-- 실패했을 때 자동으로 되돌리기(Notion 페이지를 되돌리는 함수만 있다)
+- Slack 알림
+- 실패했을 때 자동으로 되돌리기(되돌리는 함수만 있다)
 - Slack 트리거, 승인 버튼, 승인자 확인
 - 녹음 파일 입력(audio 방식)
