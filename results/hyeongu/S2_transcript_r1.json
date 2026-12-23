@@ -1,0 +1,53 @@
+{
+  "meeting_id": "S2",
+  "input_mode": "transcript",
+  "action_items": [],
+  "decisions": [],
+  "open_items": [],
+  "run": {
+    "member": "hyeongu",
+    "trial": 1,
+    "practice": false,
+    "eval_set_version": "1.1",
+    "workflow_version": "5c54faa",
+    "started_at": "2026-12-23T15:52:13.728290+09:00",
+    "finished_at": "2026-12-23T15:52:15.099062+09:00",
+    "models": [
+      {
+        "step": "extract",
+        "provider": "openai",
+        "model": "gpt-6-luna",
+        "version": null,
+        "params": null,
+        "effort": "medium"
+      }
+    ],
+    "metrics": {
+      "total_seconds": 1.370772,
+      "stt_seconds": null,
+      "llm_calls": 1,
+      "input_tokens": 1343,
+      "output_tokens": 56,
+      "cost_usd": 0.000196,
+      "usage": [
+        {
+          "step": "extract",
+          "kind": "llm",
+          "provider": "openai",
+          "model": "gpt-6-luna",
+          "type": "ok",
+          "calls": 1,
+          "input_tokens": 1343,
+          "output_tokens": 56,
+          "cost_usd": 0.0001958
+        }
+      ]
+    },
+    "audio_split": null,
+    "final_status": null,
+    "approval": null,
+    "effects": [],
+    "errors": [],
+    "notes": ""
+  }
+}

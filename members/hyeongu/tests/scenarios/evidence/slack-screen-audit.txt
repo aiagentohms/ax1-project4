@@ -1,0 +1,37 @@
+== 실제 Slack 화면에서 올리고 누른 실행의 감사로그 (LLM도 실제)
+adc5e61f 승인(T1), 6f7d60a9 거절(T2), 813bb610 거절을 두 번 누름(T5), 13ccae33 잘못된 대본(T3)
+13ccae33 | 13:52:01 | received |  → RECEIVED
+13ccae33 | 13:52:02 | error | RECEIVED → FAILED
+6f7d60a9 | 13:58:09 | received |  → RECEIVED
+6f7d60a9 | 13:58:11 | node | RECEIVED → VALIDATED
+6f7d60a9 | 13:58:29 | node | VALIDATED → PLANNED
+6f7d60a9 | 13:58:29 | wait_approval | PLANNED → WAITING_APPROVAL
+6f7d60a9 | 14:00:44 | approval | WAITING_APPROVAL → REJECTED
+813bb610 | 13:45:29 | received |  → RECEIVED
+813bb610 | 13:45:30 | node | RECEIVED → VALIDATED
+813bb610 | 13:45:46 | node | VALIDATED → PLANNED
+813bb610 | 13:45:46 | wait_approval | PLANNED → WAITING_APPROVAL
+813bb610 | 13:45:50 | approval | WAITING_APPROVAL → REJECTED
+813bb610 | 13:45:51 | approval_refused | REJECTED → REJECTED
+adc5e61f | 15:03:38 | received |  → RECEIVED
+adc5e61f | 15:03:40 | node | RECEIVED → VALIDATED
+adc5e61f | 15:03:54 | node | VALIDATED → PLANNED
+adc5e61f | 15:03:54 | wait_approval | PLANNED → WAITING_APPROVAL
+adc5e61f | 15:04:24 | approval | WAITING_APPROVAL → EXECUTING
+adc5e61f | 15:04:33 | node | EXECUTING → SUCCEEDED
+6f7d60a9 | slack | 생성됨 | 2
+adc5e61f | calendar | 생성됨 | 2
+adc5e61f | notion | 생성됨 | 4
+adc5e61f | slack | 생성됨 | 4
+adc5e61f | GET 재조회 18
+
+== adc5e61f가 만든 것 (external_items)
+notion 회의 43f6d0d2-5caa-8164-8629-c0e697465c92
+notion 3번 43f6d0d2-5caa-81a1-ac77-e688bb463813
+notion 4번 43f6d0d2-5caa-8148-8924-e3d67c960355
+notion 5번 43f6d0d2-5caa-81aa-ba62-c4df720eeca6
+calendar 3번 adc5e61f10db42b0a344e74cdd5ec3693
+calendar 4번 adc5e61f10db42b0a344e74cdd5ec3694
+
+== 13ccae33의 오류 (이름은 가림)
+11번째 줄의 '○○○'이(가) 참석자에 없습니다.

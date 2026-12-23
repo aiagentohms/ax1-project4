@@ -1,0 +1,133 @@
+{
+  "meeting_id": "M5",
+  "input_mode": "transcript",
+  "action_items": [
+    {
+      "task": "고객 초청 세미나 행사장 계약금 보내기",
+      "owner": "하진수",
+      "due": "2027-04-07",
+      "status": "확정",
+      "evidence": "네. 행사장 계약금은 제가 4월 7일 수요일까지 보내겠습니다."
+    },
+    {
+      "task": "고객 초청 세미나 행사장의 책상 배치도 그리기",
+      "owner": "유다인",
+      "due": "2027-04-14",
+      "status": "확정",
+      "evidence": "그건 제가 할게요. 도면 파일만 있으면 4월 14일 수요일까지 그릴 수 있어요."
+    },
+    {
+      "task": "고객 초청 세미나의 사례 발표 자료 만들기",
+      "owner": "유다인",
+      "due": null,
+      "status": "확정",
+      "evidence": "사례 발표 자료는 제가 만들게요. 인터뷰한 내용이 있어서 정리만 하면 됩니다."
+    },
+    {
+      "task": "고객 초청 세미나 행사장에서 인터넷 속도 확인하기",
+      "owner": null,
+      "due": null,
+      "status": "확인 필요",
+      "evidence": "네, 그건 꼭 하기로 하죠. 누가 갈지는 아직 모르겠네요."
+    },
+    {
+      "task": "고객 초청 세미나 신청 페이지 열기",
+      "owner": "조은별",
+      "due": "2027-04-09",
+      "status": "확정",
+      "evidence": "신청 페이지는 제가 4월 9일 금요일까지 열겠습니다. 이름, 회사, 연락처, 궁금한 점, 이렇게 네 가지만 받을게요."
+    },
+    {
+      "task": "작년 고객 초청 세미나 참석자 연락처 찾아보기",
+      "owner": "백승호",
+      "due": null,
+      "status": "확인 필요",
+      "evidence": "제가 한번 찾아는 볼게요. 있을지 장담은 못 하겠습니다."
+    },
+    {
+      "task": "고객 초청 세미나 종이 초대장 인쇄 맡기기",
+      "owner": "하진수",
+      "due": null,
+      "status": "확정",
+      "evidence": "그럼 초대장 인쇄는 제가 다음 주쯤 맡기겠습니다."
+    }
+  ],
+  "decisions": [
+    {
+      "text": "고객 초청 세미나는 2027년 4월 22일 오후 2시에 연다.",
+      "evidence": "그럼 세미나는 4월 22일 목요일 오후 2시로 확정하겠습니다."
+    },
+    {
+      "text": "행사장에는 책상을 놓고 참석 인원은 60명으로 한다.",
+      "evidence": "그럼 책상을 놓고 60명으로 하죠."
+    },
+    {
+      "text": "프로그램은 첫 시간에 고객 사례 발표를 하고 두 번째 시간에 새 기능을 시연한다.",
+      "evidence": "첫 시간은 고객 사례 발표, 두 번째 시간은 새 기능 시연이에요."
+    },
+    {
+      "text": "올해 세미나는 무료로 진행한다.",
+      "evidence": "그럼 올해는 무료로 하겠습니다."
+    }
+  ],
+  "open_items": [
+    {
+      "text": "행사 당일 사회자를 정해야 한다.",
+      "evidence": "저는 그날 안내까지 봐야 해서요. 사회자는 오늘 못 정하겠네요. 다음에 다시 얘기해요."
+    },
+    {
+      "text": "신청자 수를 확인한 뒤 점심 도시락을 제공할지 정해야 한다.",
+      "evidence": "의견이 갈리네요. 도시락은 신청자 수를 보고 나서 정하죠."
+    },
+    {
+      "text": "마케팅팀이 이번 세미나 홍보 글을 올릴지 확인해야 한다.",
+      "evidence": "보통은 그렇게 하는데, 이번에도 그런지는 들은 게 없어요."
+    }
+  ],
+  "run": {
+    "member": "hyeongu",
+    "trial": 2,
+    "practice": false,
+    "eval_set_version": "1.1",
+    "workflow_version": "5c54faa",
+    "started_at": "2026-12-23T15:54:07.243105+09:00",
+    "finished_at": "2026-12-23T15:54:17.591834+09:00",
+    "models": [
+      {
+        "step": "extract",
+        "provider": "openai",
+        "model": "gpt-6-luna",
+        "version": null,
+        "params": null,
+        "effort": "medium"
+      }
+    ],
+    "metrics": {
+      "total_seconds": 10.348729,
+      "stt_seconds": null,
+      "llm_calls": 1,
+      "input_tokens": 2611,
+      "output_tokens": 2178,
+      "cost_usd": 0.001115,
+      "usage": [
+        {
+          "step": "extract",
+          "kind": "llm",
+          "provider": "openai",
+          "model": "gpt-6-luna",
+          "type": "ok",
+          "calls": 1,
+          "input_tokens": 2611,
+          "output_tokens": 2178,
+          "cost_usd": 0.00111538
+        }
+      ]
+    },
+    "audio_split": null,
+    "final_status": null,
+    "approval": null,
+    "effects": [],
+    "errors": [],
+    "notes": ""
+  }
+}

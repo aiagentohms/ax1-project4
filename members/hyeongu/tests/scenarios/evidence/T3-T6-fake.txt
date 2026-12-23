@@ -1,0 +1,35 @@
+T3~T6 가짜 외부 서비스 확인 (2026-12-23, 실제 PostgreSQL, 가짜 LLM·Notion·Calendar·Slack)
+
+OK  LLM timeout이 계속됨 → 3번 부르고 FAILED, 쓰기 없음 (T3, T6)
+      FAILED LLM 3 번
+OK  대본에 없는 근거를 계속 냄 → 3번 부르고 FAILED, 쓰기 없음 (T3)
+      [] [{'run_id': UUID('a9d10f5e-0939-4e09-9b19-504f71002476'), 'status': 'WAITING_APPROVAL'}] 메시지 2
+OK  같은 제출 5개가 동시에 → 실행 1개 (T4)
+      [] SUCCEEDED (4, 3, 4) 4
+OK  같은 승인 5개가 동시에 → 한 번만 등록, 거절 4건 기록 (T5)
+      20개 중 승인 대기까지 못 간 회의 0 | 밖으로 나온 오류 []
+OK  다른 회의 4개를 동시에 올리기를 5번 → 모두 승인 대기까지
+     꺼진 뒤 RECEIVED | continue (True, 'WAITING_APPROVAL') | 메시지 2
+OK  대본을 내려받다가 꺼짐 → 이어서 승인까지 (T4)
+     꺼진 뒤 VALIDATED | continue (True, 'WAITING_APPROVAL') | 메시지 2
+OK  LLM이 분석하다가 꺼짐 → 이어서 승인까지 (T4)
+     꺼진 뒤 RECEIVED | continue (True, 'WAITING_APPROVAL') | 메시지 2
+OK  회의를 읽고 상태를 바꾸기 전에 꺼짐 → 이어서 승인까지
+     꺼진 뒤 VALIDATED | continue (True, 'WAITING_APPROVAL') | 메시지 2
+OK  검증하고 상태를 바꾸기 전에 꺼짐 → 이어서 승인까지
+     꺼진 뒤 PLANNED | continue (True, 'WAITING_APPROVAL') | 메시지 2
+OK  승인 대기로 바꾸기 전에 꺼짐 → 이어서 승인까지
+      [(False, 'VALIDATED')]
+OK  분석하는 중에 continue → 거절하고 원래 처리는 끝까지
+      (True, 'FAILED') LLM 3 번
+OK  이어서 했는데 LLM이 계속 실패 → FAILED로 끝나고 메시지에 표시 (T3)
+OK  명령으로 시작한 평가셋 회의도 이어서 함
+OK  거절한 뒤 승인 → 등록하지 않음 (T5)
+      COMPENSATED ['db', 'db', 'list', 'list', 'list']
+OK  쓰기 전 확인이 계속 timeout → 3번만 읽고 쓰지 않음 (T6)
+      EXECUTING → COMPENSATED | 남아 있는 것 0 | 메시지에 표시 False
+OK  업무를 보내기 전에 꺼지고, 이어서 할 때 캘린더 접근 실패 → 없는 것을 확인하고 COMPENSATED
+      EXECUTING → COMPENSATED | 남아 있는 것 0 | 메시지에 표시 False
+OK  업무를 만든 직후 꺼지고, 이어서 할 때 캘린더 접근 실패 → 남은 것을 숨기지 않음 (T6, T8)
+      EXECUTING → COMPENSATED | 남아 있는 것 0 | 메시지에 표시 False
+OK  일정을 만든 직후 꺼지고, 이어서 할 때 캘린더 접근 실패 → 남은 것을 숨기지 않음 (T6, T8)
