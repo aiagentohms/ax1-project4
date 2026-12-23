@@ -6,10 +6,10 @@ from uuid import UUID
 
 from hyeongu.core.meetings import DECIDER
 from hyeongu.models import Extraction, Meeting
-from shared.schemas.result import ActionItem
+from shared.schemas.result import ActionItem, Note
 
 MAX_TEXT = 2900  # section 하나는 3,000자까지
-MAX_CHOICES = 40  # 메시지 하나는 블록 50개까지라, 담당자를 고를 수 있는 할 일 수를 제한한다
+MAX_CHOICES = 35  # 메시지 하나는 블록 50개까지라, 담당자를 고를 수 있는 할 일 수를 제한한다
 
 STATUS_TEXT = {
     "EXECUTING": "⏳ 등록하는 중",
@@ -52,6 +52,10 @@ def approval_blocks(
         title = f"*등록하지 않은 할 일 {len(unclear)}개*"
         blocks += list_sections(title, [item for _, item in unclear])
 
+    # 승인하면 회의 페이지에 적히므로, 할 일이 아니어도 보고 승인하게 한다
+    blocks.append(note_section("결정", extraction.decisions))
+    blocks.append(note_section("미결", extraction.open_items))
+
     if waiting:
         blocks.append(
             {
@@ -81,6 +85,20 @@ def list_sections(title: str, items: list[ActionItem]) -> list[dict[str, Any]]:
             texts[-1] += f"\n{line}"
 
     return [section(text) for text in texts]
+
+
+def note_section(title: str, notes: list[Note]) -> dict[str, Any]:
+    """결정이나 미결 목록. section 하나에 들어가지 않으면 나머지는 개수만 적는다."""
+    text = f"*{title} {len(notes)}개*"
+
+    for shown, note in enumerate(notes):
+        line = f"\n• {escape(note.text)}"
+        rest = f"\n외 {len(notes) - shown}개"
+        if len(text) + len(line) + len(rest) > MAX_TEXT:
+            return section(text + rest)
+        text += line
+
+    return section(text)
 
 
 def choice(number: int, item: ActionItem, names: list[str]) -> dict[str, Any]:
