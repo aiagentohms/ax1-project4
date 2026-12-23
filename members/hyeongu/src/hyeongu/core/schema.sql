@@ -83,6 +83,22 @@ CREATE TABLE IF NOT EXISTS external_items (
 
 CREATE INDEX IF NOT EXISTS external_items_run_id_idx ON external_items (run_id);
 
+-- 등록한 할 일의 지금 상태. Notion과 Slack 메시지는 여기에 맞춰 고친다.
+CREATE TABLE IF NOT EXISTS tasks (
+    run_id     uuid NOT NULL REFERENCES runs,
+    number     integer NOT NULL,            -- external_items의 item_key와 같은 번호
+    title      text NOT NULL,
+    owner      text,
+    user_id    text,                        -- 담당자의 Slack 사용자 ID. 연결하지 않았으면 비어 있다
+    due        date,
+    status     text NOT NULL DEFAULT '할 일' CHECK (status IN ('할 일', '완료', '보류', '취소')),
+    version    integer NOT NULL DEFAULT 1,
+    changed_by text,                        -- 마지막으로 바꾼 Slack 사용자
+    warning    text,                        -- 외부 서비스에 반영하지 못한 이유
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (run_id, number)
+);
+
 CREATE OR REPLACE FUNCTION forbid_audit_change() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     RAISE EXCEPTION 'audit_logs는 추가만 할 수 있습니다';

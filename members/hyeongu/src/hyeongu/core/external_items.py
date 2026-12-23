@@ -101,3 +101,28 @@ def mark_item(
         )
 
         return ExternalItem(**row)
+
+
+def change_payload(
+    pool: Pool, item: ExternalItem, payload: dict[str, Any], before: dict[str, Any]
+) -> None:
+    """외부에 있는 값을 고친 뒤 우리가 쓴 값도 맞춘다. before는 고치기 전에 읽은 값."""
+    with pool.connection() as conn, conn.transaction():
+        conn.execute(
+            """
+            UPDATE external_items SET payload = %s, updated_at = now()
+            WHERE service = %s AND item_key = %s
+            """,
+            (Jsonb(payload), item.service, item.item_key),
+        )
+        write_log(
+            conn,
+            "item_changed",
+            run_id=item.run_id,
+            detail={
+                "service": item.service,
+                "item_key": item.item_key,
+                "before": before,
+                "after": {name: payload[name] for name in before},
+            },
+        )

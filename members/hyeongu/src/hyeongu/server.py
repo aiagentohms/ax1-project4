@@ -16,9 +16,11 @@ from fastapi.responses import JSONResponse
 
 from hyeongu.integrations import slack
 from hyeongu.integrations.slack_forms import menu_blocks
+from hyeongu.integrations.slack_tasks import read_choice
 from hyeongu.integrations.slack_views import chosen_excluded, chosen_owners
 from hyeongu.workflow.intake import open_form, submit, switch_project
 from hyeongu.workflow.runner import refusal_reason, require_settings, resume
+from hyeongu.workflow.todo import choose_status
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -82,6 +84,10 @@ async def interactions(form: SignedForm, tasks: BackgroundTasks) -> Response:
             case "approve" | "reject" as decision:
                 run_id = UUID(action["value"])
                 tasks.add_task(decide, run_id, decision, user_id, payload)
+            case "task_status":
+                choice = read_choice(action)
+                url = payload.get("response_url", "")
+                tasks.add_task(choose_status, *choice, user_id, url)
             case "open_meeting" | "open_project" as name:
                 url = payload.get("response_url", "")
                 tasks.add_task(open_form, name, payload["trigger_id"], user_id, url)
