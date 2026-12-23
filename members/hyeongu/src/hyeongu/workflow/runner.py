@@ -27,6 +27,7 @@ from hyeongu.workflow.state import Context
 from hyeongu.workflow.todo import send_tasks
 
 
+ANALYZING = ("RECEIVED", "VALIDATED", "PLANNED")  # 승인 메시지를 보내기 전
 WRITING = ("EXECUTING", "COMPENSATING")  # 외부 서비스에 쓰거나 되돌리는 중
 
 
@@ -121,16 +122,43 @@ def start(meeting_id: str, event_id: str, approver_id: str) -> tuple[UUID, str |
         run_id, created = create_run(pool, event_id, meeting_id, approver_id)
 
         if created:
-            run_until_approval(pool, run_id, meeting_id)
+            with run_lock(pool, run_id):
+                run_analysis(pool, run_id)
+
+            send_if_waiting(pool, run_id)
 
         return run_id, get_status(pool, run_id)
 
 
-def run_until_approval(pool: Pool, run_id: UUID, meeting_id: str) -> bool:
-    """승인 대기까지 실행하고 승인 메시지를 보낸다. 메시지를 보냈으면 True."""
-    run_graph(pool, run_id, {"meeting_id": meeting_id})
+def run_analysis(pool: Pool, run_id: UUID) -> None:
+    """승인 대기까지 실행한다. 전에 하다가 꺼졌으면 끝난 노드 다음부터 한다."""
+    graph = build_graph(create_checkpointer(pool))
+    state = graph.get_state(graph_config(run_id))
 
-    # 노드가 아니라 여기서 보내야 평가 실행(cli.py)이 메시지를 보내지 않는다
+    if not state.values and not state.next:
+        run = get_run(pool, run_id)
+        assert run is not None
+        run_graph(pool, run_id, {"meeting_id": run["meeting_id"]})
+        return
+
+    # 노드는 끝났는데 runs의 상태를 바꾸기 전에 꺼졌으면 상태부터 맞춘다
+    if "meeting" in state.values and get_status(pool, run_id) == "RECEIVED":
+        change_status(pool, run_id, "VALIDATED", "continue")
+    if state.next == ("wait_approval",) and get_status(pool, run_id) == "VALIDATED":
+        change_status(pool, run_id, "PLANNED", "continue")
+
+    if state.next:
+        run_graph(pool, run_id, None)
+    else:
+        change_status(pool, run_id, state.values["status"], "continue")
+
+
+def send_if_waiting(pool: Pool, run_id: UUID) -> bool:
+    """승인 대기면 승인 메시지를 보낸다. 보냈으면 True.
+
+    메시지를 받자마자 누를 수 있으므로 run_lock을 푼 뒤에 부른다.
+    노드에서 보내지 않아야 평가 실행(cli.py)이 메시지를 보내지 않는다.
+    """
     if get_status(pool, run_id) != "WAITING_APPROVAL":
         return False
 
@@ -215,50 +243,65 @@ def resume(
 
 
 def continue_run(run_id: UUID, actor: str) -> tuple[bool, str | None]:
-    """쓰거나 되돌리는 도중 꺼진 실행을 이어서 끝낸다. 이어서 할 수 없는 실행이면 False.
+    """도중에 꺼진 실행을 이어서 한다. 이어서 할 수 없는 실행이면 False.
 
-    WRITING에 있는 상태인데 잠금이 비어 있으면 처리하던 프로그램이 꺼진 것이다.
+    ANALYZING이나 WRITING인데 잠금이 비어 있으면 처리하던 프로그램이 꺼진 것이다.
     """
+    # intake.py도 이 파일을 쓰므로 여기서 가져온다
+    from hyeongu.workflow.intake import continue_analysis
+
     require_settings()
 
-    with open_pool() as pool, run_lock(pool, run_id) as locked:
-        status = get_status(pool, run_id)
+    with open_pool() as pool:
+        with run_lock(pool, run_id) as locked:
+            status = get_status(pool, run_id)
 
-        if not locked or status not in WRITING:
-            reason = "다른 곳에서 처리 중입니다." if not locked else f"상태가 {status}입니다."
-            refuse(pool, run_id, "continue", actor, reason)
-            return False, status
+            if not locked or status not in (*ANALYZING, *WRITING):
+                reason = "다른 곳에서 처리 중입니다." if not locked else f"상태가 {status}입니다."
+                refuse(pool, run_id, "continue", actor, reason)
+                return False, status
 
-        with pool.connection() as conn:
-            write_log(conn, "continue", run_id=run_id, actor=actor)
+            with pool.connection() as conn:
+                write_log(conn, "continue", run_id=run_id, actor=actor)
 
-        graph = build_graph(create_checkpointer(pool))
-        state = graph.get_state(graph_config(run_id))
+            if status in WRITING:
+                continue_writing(pool, run_id, status)
+                return True, get_status(pool, run_id)
 
-        try:
-            if state.next == ("wait_approval",):
-                # 승인 상태만 저장되고 그래프에는 전달되지 않은 채 꺼졌다
-                approval = find_approval(pool, run_id)
-                assert approval is not None  # EXECUTING은 승인을 저장해야만 될 수 있다
-                run_graph(pool, run_id, Command(resume=approval["detail"]))
-            elif state.next == ("compensate",) and status == "EXECUTING":
-                # 그래프는 되돌리러 갔는데 상태를 저장하지 못했다
-                change_status(pool, run_id, "COMPENSATING", "continue")
-                run_graph(pool, run_id, None)
-            elif state.next == ("execute",) and status == "COMPENSATING":
-                # 상태는 저장했는데 그래프에는 남지 않았다. 다시 등록하지 않고 되돌린다
-                failed = {"status": "COMPENSATING", "unknown": True}
-                graph.update_state(graph_config(run_id), failed, as_node="execute")
-                run_graph(pool, run_id, None)
-            elif state.next:
-                run_graph(pool, run_id, None)
-            else:
-                # 그래프는 끝났고 마지막 상태만 저장하지 못했다
-                change_status(pool, run_id, state.values["status"], "continue")
-        finally:
-            refresh_approval(pool, run_id, state.values)
+            report = continue_analysis(pool, run_id)
+
+        report()  # 승인 메시지는 잠금을 푼 뒤에 보낸다
 
         return True, get_status(pool, run_id)
+
+
+def continue_writing(pool: Pool, run_id: UUID, status: str) -> None:
+    """쓰거나 되돌리던 실행을 끝까지 한다."""
+    graph = build_graph(create_checkpointer(pool))
+    state = graph.get_state(graph_config(run_id))
+
+    try:
+        if state.next == ("wait_approval",):
+            # 승인 상태만 저장되고 그래프에는 전달되지 않은 채 꺼졌다
+            approval = find_approval(pool, run_id)
+            assert approval is not None  # EXECUTING은 승인을 저장해야만 될 수 있다
+            run_graph(pool, run_id, Command(resume=approval["detail"]))
+        elif state.next == ("compensate",) and status == "EXECUTING":
+            # 그래프는 되돌리러 갔는데 상태를 저장하지 못했다
+            change_status(pool, run_id, "COMPENSATING", "continue")
+            run_graph(pool, run_id, None)
+        elif state.next == ("execute",) and status == "COMPENSATING":
+            # 상태는 저장했는데 그래프에는 남지 않았다. 다시 등록하지 않고 되돌린다
+            failed = {"status": "COMPENSATING", "unknown": True}
+            graph.update_state(graph_config(run_id), failed, as_node="execute")
+            run_graph(pool, run_id, None)
+        elif state.next:
+            run_graph(pool, run_id, None)
+        else:
+            # 그래프는 끝났고 마지막 상태만 저장하지 못했다
+            change_status(pool, run_id, state.values["status"], "continue")
+    finally:
+        refresh_approval(pool, run_id, state.values)
 
 
 def refusal_reason(run_id: UUID, user_id: str) -> str:

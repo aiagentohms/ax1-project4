@@ -17,6 +17,7 @@ from hyeongu.core.meetings import (
     end_project,
     get_members,
     get_project,
+    get_upload,
     link_members,
     list_endable_projects,
     list_projects,
@@ -24,7 +25,7 @@ from hyeongu.core.meetings import (
     save_meeting,
     save_transcript,
 )
-from hyeongu.core.runs import change_status, create_run, get_status
+from hyeongu.core.runs import change_status, create_run, get_status, run_lock
 from hyeongu.integrations import slack
 from hyeongu.integrations.slack_forms import (
     MAX_PROJECTS,
@@ -44,7 +45,7 @@ from hyeongu.integrations.slack_forms import (
 from hyeongu.integrations.slack_views import escape, section
 from hyeongu.transcript import TranscriptError, decode, parse_transcript
 from hyeongu.workflow.channels import close_channel, ensure_channel, invite, open_channel
-from hyeongu.workflow.runner import run_until_approval
+from hyeongu.workflow.runner import run_analysis, send_if_waiting
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -163,31 +164,63 @@ def process_meeting(meeting: NewMeeting) -> None:
         if not created:
             return
 
-        prepare_channel(pool, run_id, meeting)
-        send_receipt(pool, run_id, meeting)
+        with run_lock(pool, run_id):  # 처리하는 동안 continue_run이 끼어들지 못한다
+            prepare_channel(pool, run_id, meeting)
+            send_receipt(pool, run_id, meeting)
+            failure = analyze(pool, run_id, meeting)
 
-        try:
+        report(pool, run_id, meeting, failure)
+
+
+def continue_analysis(pool: Pool, run_id: UUID) -> Callable[[], object]:
+    """분석하다가 꺼진 실행을 이어서 한다. 돌려준 함수는 run_lock을 푼 뒤에 부른다."""
+    meeting = get_upload(pool, run_id)
+
+    if meeting is None:
+        run_analysis(pool, run_id)
+        return partial(send_if_waiting, pool, run_id)
+
+    prepare_channel(pool, run_id, meeting)
+    failure = analyze(pool, run_id, meeting)
+
+    return partial(report, pool, run_id, meeting, failure)
+
+
+def analyze(pool: Pool, run_id: UUID, meeting: NewMeeting) -> str | None:
+    """대본을 내려받아 승인 대기까지 실행한다. 실패하면 올린 사람에게 보여 줄 이유."""
+    try:
+        if get_status(pool, run_id) == "RECEIVED":  # 이어서 할 때는 이미 읽었을 수 있다
             name, data = slack.download_file(pool, run_id, meeting.file_id)
             text = decode(name, data)
             parse_transcript(text, {person.name for person in meeting.attendees})
             save_transcript(pool, meeting.meeting_id, text)
-            sent = run_until_approval(pool, run_id, meeting.meeting_id)
-            result = "✅ 분석했습니다. 승인자에게 DM을 보냈습니다."
 
-            if get_status(pool, run_id) == "FAILED":
-                result = "❌ 업무를 뽑지 못했습니다. 다시 올려 주세요."
-            elif not sent:
-                result = "⚠️ 분석했지만 승인 메시지를 보내지 못했습니다."
-        except TranscriptError as e:
-            change_status(pool, run_id, "FAILED", "error", error=str(e))
-            result = f"❌ {escape(str(e))}"
-        except Exception as e:
-            logger.exception("회의 처리 실패: %s", run_id)
-            if get_status(pool, run_id) != "FAILED":
-                change_status(pool, run_id, "FAILED", "error", error=f"{type(e).__name__}: {e}")
-            result = "❌ 처리하다가 오류가 났습니다. 다시 올려 주세요."
+        run_analysis(pool, run_id)
+    except TranscriptError as e:
+        change_status(pool, run_id, "FAILED", "error", error=str(e))
+        return f"❌ {escape(str(e))}"
+    except Exception as e:
+        logger.exception("회의 처리 실패: %s", run_id)
+        if get_status(pool, run_id) != "FAILED":
+            change_status(pool, run_id, "FAILED", "error", error=f"{type(e).__name__}: {e}")
+        return "❌ 처리하다가 오류가 났습니다. 다시 올려 주세요."
 
-        update_receipt(pool, run_id, meeting, result)
+    if get_status(pool, run_id) == "FAILED":
+        return "❌ 업무를 뽑지 못했습니다. 다시 올려 주세요."
+
+    return None
+
+
+def report(pool: Pool, run_id: UUID, meeting: NewMeeting, failure: str | None) -> None:
+    """분석했으면 승인 메시지를 보내고, 올린 사람의 DM을 결과로 바꾼다."""
+    if failure:
+        result = failure
+    elif send_if_waiting(pool, run_id):
+        result = "✅ 분석했습니다. 승인자에게 DM을 보냈습니다."
+    else:
+        result = "⚠️ 분석했지만 승인 메시지를 보내지 못했습니다."
+
+    update_receipt(pool, run_id, meeting, result)
 
 
 def prepare_channel(pool: Pool, run_id: UUID, meeting: NewMeeting) -> None:

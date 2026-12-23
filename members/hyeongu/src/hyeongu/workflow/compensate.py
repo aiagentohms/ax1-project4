@@ -30,17 +30,17 @@ def compensate(pool: Pool, run_id: UUID, unknown: bool) -> bool:
     """만든 것을 Calendar 일정 → Notion 업무 → 회의 페이지 순서로 지운다. 모두 지웠으면 True.
 
     하나를 지우지 못해도 나머지는 끝까지 시도한다. Slack 메시지는 되돌리지 않는다.
-    unknown은 마지막 쓰기가 처리됐는지 모르는지. False면 `예정`인 것은 만들어지지 않았다.
+    `예정`인 것도 찾아본다. 만든 직후 꺼졌으면 만들고도 `예정`으로 남아 있다.
+    unknown은 마지막 쓰기가 처리됐는지 모르는지. False면 찾아서 없는 것은 만들어지지 않았다.
     """
     done = True
 
     for item in sorted(external_only(pool, run_id), key=undo_order):
-        if item.status == "예정" and not unknown:
-            continue
-
         try:
             if item.status == "예정":
                 found = find(pool, item)
+                if found is None and not unknown:
+                    continue
                 if found is None:
                     raise ExternalError(UNKNOWN)
                 item = mark_item(pool, item, "생성됨", found)
@@ -127,7 +127,7 @@ def leftovers(pool: Pool, run_id: UUID) -> list[Leftover]:
         failure = reasons.get((item.service, item.item_key))
 
         if item.status == "예정" and tried and failure is None:
-            continue  # 요청이 거절돼 만들어지지 않은 것이 확실하다
+            continue  # 되돌릴 때 찾아봤고, 만들어지지 않은 것이 확실하다
 
         default = UNKNOWN if item.status == "예정" else UNTOUCHED
         left.append(
