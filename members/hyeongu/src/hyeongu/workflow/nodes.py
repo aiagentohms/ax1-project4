@@ -1,5 +1,6 @@
 import time
 
+from langgraph.runtime import Runtime
 from langgraph.types import interrupt
 
 from hyeongu.core.config import settings
@@ -8,7 +9,8 @@ from hyeongu.evaluation.loader import load_meeting
 from hyeongu.extraction.cleaner import clean
 from hyeongu.extraction.llm import ExtractionError, extract_with_llm
 from hyeongu.extraction.verifier import VerificationError, verify
-from hyeongu.workflow.state import State
+from hyeongu.integrations import notion, notion_pages
+from hyeongu.workflow.state import Context, State
 
 
 # 텍스트 -> 미팅 객체
@@ -68,8 +70,27 @@ def wait_approval_node(state: State) -> dict:
 
 
 # 사용자가 확정시 실행
-def execute_node(state: State) -> dict:
-    print("[Notion] 여기서 노션 연결")
+def execute_node(state: State, runtime: Runtime[Context]) -> dict:
+    """회의 페이지와 확정 할 일을 외부 서비스에 쓴다. 예외가 나면 runner.py가 MANUAL_REQUIRED로 바꾼다."""
+    pool, run_id = runtime.context.pool, runtime.context.run_id
+    config = notion.require_settings()
+    # 쓰기 전에 두 표를 모두 확인한다
+    meeting_source = notion.data_source_id(pool, run_id, config.meeting_db_id)
+    task_source = notion.data_source_id(pool, run_id, config.task_db_id)
+
+    written = notion_pages.write_meeting(
+        pool, run_id, meeting_source, state["meeting"], state["extraction"]
+    )
+    meeting_url = notion.check_page(pool, notion_pages.MEETING, written)["url"]
+
+    for number, item in enumerate(state["extraction"].action_items, start=1):
+        if item.status != "확정":
+            continue
+
+        written = notion_pages.write_task(
+            pool, run_id, task_source, number, item, meeting_url
+        )
+        notion.check_page(pool, notion_pages.TASK, written)
 
     return {"status": "SUCCEEDED"}
 
