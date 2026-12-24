@@ -130,6 +130,8 @@ def services(monkeypatch: pytest.MonkeyPatch, llm: FakeLLM) -> FakeServices:
         "slack_bot_token": SecretStr("fake-slack-token"),
         "slack_signing_secret": SecretStr("fake-signing-secret"),
         "slack_channel_id": "C0TEST",
+        "speech_url": "http://speech.test",
+        "speech_token": SecretStr("fake-speech-token"),
     }
     for name, value in values.items():
         monkeypatch.setattr(settings, name, value)

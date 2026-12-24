@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 from uuid import UUID
 
 from hyeongu.core.db import Pool
@@ -17,6 +17,7 @@ class Context:
 
 class InputState(TypedDict):
     meeting_id: str
+    transcript: NotRequired[str]  # 평가에서 녹음으로 만든 대본. 없으면 평가셋 대본을 읽는다
 
 
 class State(InputState):

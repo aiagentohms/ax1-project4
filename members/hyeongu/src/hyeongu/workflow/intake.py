@@ -205,7 +205,7 @@ def analyze(pool: Pool, run_id: UUID, meeting: NewMeeting) -> str | None:
     """대본을 내려받아 승인 대기까지 실행한다. 실패하면 올린 사람에게 보여 줄 이유."""
     try:
         if get_status(pool, run_id) == "RECEIVED":  # 이어서 할 때는 이미 읽었을 수 있다
-            name, data = slack.download_file(pool, run_id, meeting.file_id, check_file)
+            name, data = slack.download_file(pool, run_id, meeting.file_id, check_upload)
             if is_audio(name):
                 read_recording(pool, run_id, meeting, data)
             else:
@@ -227,6 +227,14 @@ def analyze(pool: Pool, run_id: UUID, meeting: NewMeeting) -> str | None:
         return "업무를 뽑지 못했습니다."
 
     return None
+
+
+def check_upload(name: str, size: int) -> None:
+    """내려받기 전에 형식과 크기, 전사 서버 설정을 본다."""
+    check_file(name, size)
+
+    if is_audio(name):
+        speech.require_settings()
 
 
 def read_recording(pool: Pool, run_id: UUID, meeting: NewMeeting, data: bytes) -> None:

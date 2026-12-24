@@ -4,10 +4,12 @@ LLM은 짐작만 하고, 참석자가 아닌 이름은 코드가 거른다. 승�
 """
 
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections import Counter
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from hyeongu.core.config import settings
+from hyeongu.core.usage import as_invalid
 from hyeongu.extraction.llm import ExtractionError, request
 from hyeongu.models import ProposedSpeaker, ProposedSpeakers, Segment, Speaker
 from shared.schemas.result import UsageItem
@@ -26,8 +28,6 @@ INSTRUCTIONS = """회의 녹음을 옮긴 대본을 읽고, 화자A, 화자B 같
 - 나머지를 모두 찾아 한 화자와 한 참석자만 남았으면 그 사람으로 적는다.
 - 근거가 없으면 추측하지 않고 name을 null로 둔다.
 """
-
-type Ask = Callable[[str, int], tuple[ProposedSpeakers, UsageItem]]
 
 
 @dataclass(frozen=True)
@@ -64,6 +64,14 @@ def find_speakers(
             break
 
         names, dropped = check_names(proposed.speakers, attendees, segments)
+        twice = repeated(names, attendees, segments)
+
+        if twice:  # 한 명은 틀렸을 가능성이 크므로 다시 묻고, 끝내 같으면 비워 둔다
+            names = {label: name for label, name in names.items() if name not in twice}
+            error = f"같은 이름을 두 화자에 붙임: {', '.join(twice)}"
+            attempts.append(Attempt(as_invalid(call), error, tuple(dropped)))
+            continue
+
         attempts.append(Attempt(call, dropped=tuple(dropped)))
         break
 
@@ -102,6 +110,16 @@ def check_names(
     return names, dropped
 
 
+def repeated(
+    names: Mapping[str, str], attendees: Mapping[str, str], segments: Sequence[Segment]
+) -> list[str]:
+    """두 화자에 붙은 이름. 화자가 참석자보다 많으면 한 사람이 둘로 나뉜 것일 수 있어 그대로 둔다."""
+    if len({segment.label for segment in segments}) > len(attendees):
+        return []
+
+    return [name for name, times in Counter(names.values()).items() if times > 1]
+
+
 def quote(label: str, segments: Sequence[Segment]) -> str:
     """가장 긴 발언의 앞부분. 짧은 맞장구로는 누구인지 알 수 없다."""
     text = max((s.text for s in segments if s.label == label), key=len)
@@ -118,5 +136,6 @@ def write_transcript(segments: Sequence[Segment], speakers: Sequence[Speaker]) -
 
 def clock(seconds: float) -> str:
     minutes, rest = divmod(int(seconds), 60)
+    hours, minutes = divmod(minutes, 60)
 
-    return f"{minutes:02}:{rest:02}"
+    return f"{hours}:{minutes:02}:{rest:02}" if hours else f"{minutes:02}:{rest:02}"

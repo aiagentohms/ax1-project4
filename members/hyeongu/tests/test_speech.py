@@ -1,0 +1,282 @@
+"""녹음에서 대본 만들기. 전사 서버는 진짜 코드에 가짜 전사 결과를 넣어 쓴다. GPU는 쓰지 않는다."""
+
+import json
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+from uuid import uuid4
+
+import httpx
+import pytest
+from fakes import FakeServices, Killed
+from fastapi.testclient import TestClient
+from support import LLM_CALL, REGISTERED, SlackUser, find_run, logs, message_ts, new_view_id
+from support import query, status_of, submit_directly
+
+from hyeongu.evaluation import audio, loader
+from hyeongu.evaluation.result import build_result
+from hyeongu.extraction import speakers
+from hyeongu.integrations import speech
+from hyeongu.models import ProposedSpeaker, ProposedSpeakers, Segment
+from hyeongu.transcript import TranscriptError, check_file, parse_transcript
+from hyeongu.workflow import runner
+
+PEOPLE = {"서정우": "팀장", "홍나래": "대리", "구본혁": "", "안소희": "강사"}
+
+
+class FakeEngine:
+    """GPU 대신 평가셋 P2 대본을 전사 결과로 돌려준다."""
+
+    info = {
+        "models": [
+            {"step": "stt", "provider": "local", "model": "fake", "version": "1", "params": "1B"}
+        ],
+        "device": "가짜 GPU",
+        "load_seconds": 1.0,
+    }
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self.error: Exception | None = None
+
+    def transcribe(self, path: Path) -> list[dict[str, Any]]:
+        assert path.read_bytes()
+        self.calls += 1
+        if self.error:
+            raise self.error
+
+        numbers: dict[str, int] = {}
+        spoken = []
+        for i, u in enumerate(loader.load_meeting("P2").utterances):
+            number = numbers.setdefault(u.speaker, 3 - len(numbers))  # 번호는 말한 순서와 다르다
+            spoken.append({"start": i * 5.0, "end": i * 5.0 + 4, "speaker": number, "text": u.text})
+
+        return spoken
+
+
+@pytest.fixture
+def engine() -> FakeEngine:
+    return FakeEngine()
+
+
+@pytest.fixture
+def server(engine: FakeEngine):
+    from server import create_app  # speech/server.py
+
+    with TestClient(create_app(lambda: engine, "fake-speech-token")) as web:
+        yield web
+
+
+@pytest.fixture
+def names(monkeypatch: pytest.MonkeyPatch) -> list[ProposedSpeakers]:
+    """LLM이 낼 답. 여러 개면 부를 때마다 다음 것을, 마지막은 계속 낸다."""
+    order = dict.fromkeys(u.speaker for u in loader.load_meeting("P2").utterances)
+    answers = [propose(*order)]
+
+    def ask(text: str, attempt: int):
+        answer = answers.pop(0) if len(answers) > 1 else answers[0]
+        return answer, LLM_CALL.model_copy(update={"step": speakers.STEP})
+
+    monkeypatch.setattr(speakers, "ask_llm", ask)
+    monkeypatch.setattr(speakers, "time", SimpleNamespace(sleep=lambda _: None))
+
+    return answers
+
+
+@pytest.fixture
+def recording(
+    services: FakeServices, server: TestClient, names: list, monkeypatch: pytest.MonkeyPatch
+) -> FakeServices:
+    """입력창에 녹음을 올린 상태."""
+    services.speech, services.file, services.file_name = server, b"audio", "회의.M4A"
+    monkeypatch.setattr(speech, "POLL_SECONDS", 0.01)
+
+    return services
+
+
+def propose(*people: str | None) -> ProposedSpeakers:
+    labels = [ProposedSpeaker(label=speech.label_of(i), name=p) for i, p in enumerate(people)]
+
+    return ProposedSpeakers(speakers=labels)
+
+
+def transcript_of(run_id) -> str:
+    sql = "SELECT transcript FROM meetings JOIN runs USING (meeting_id) WHERE run_id = %s"
+
+    return query(sql, run_id)[0]["transcript"]
+
+
+# --- 접수부터 승인까지 ---
+
+
+def test_t1_recording_to_approval(
+    boss: SlackUser, recording: FakeServices, engine: FakeEngine
+) -> None:
+    run_id = boss.submit_meeting()
+
+    assert status_of(run_id) == "WAITING_APPROVAL"
+    spoken = parse_transcript(transcript_of(run_id), PEOPLE)
+    assert spoken == loader.load_meeting("P2").utterances  # 이름과 말이 원래 대본과 같다
+    message = json.dumps(recording.messages[message_ts(run_id, "approval")], ensure_ascii=False)
+    assert "녹음에서 나눈 화자 4명" in message and "*홍나래* (화자" in message
+
+    boss.press(run_id, "approve")
+
+    assert status_of(run_id) == "SUCCEEDED"
+    assert recording.live() == REGISTERED
+    assert engine.calls == 1
+    assert recording.count("speech.DELETE") == 1  # 전사 서버에 내용을 남기지 않는다
+
+
+def test_t3_wrong_file_is_not_downloaded(boss: SlackUser, services: FakeServices) -> None:
+    services.file_name = "회의.pdf"
+    run_id = boss.submit_meeting()
+
+    assert status_of(run_id) == "FAILED"
+    assert services.count("slack.download") == 0
+    receipt = json.dumps(services.messages[message_ts(run_id, "receipt")], ensure_ascii=False)
+    assert "읽을 수 없는 파일" in receipt
+
+
+def test_t3_recording_without_server(
+    boss: SlackUser, services: FakeServices, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    services.file_name = "회의.m4a"
+    monkeypatch.setattr(speech.settings, "speech_url", None)
+    run_id = boss.submit_meeting()
+
+    receipt = json.dumps(services.messages[message_ts(run_id, "receipt")], ensure_ascii=False)
+    assert status_of(run_id) == "FAILED" and "전사 서버가 설정되지" in receipt
+    assert services.count("slack.download") == 0
+
+
+@pytest.mark.parametrize("processed", [True, False])
+def test_t4_killed_while_uploading(
+    boss: SlackUser, recording: FakeServices, engine: FakeEngine, processed: bool
+) -> None:
+    """맡기다가 꺼져도 이어서 하고, 전사는 한 번만 한다."""
+    recording.fail("speech.PUT", Killed(), processed=processed)
+    view_id = new_view_id()
+
+    with pytest.raises(Killed):
+        submit_directly(view_id, boss.user_id)
+
+    run_id = find_run(view_id)
+    assert status_of(run_id) == "RECEIVED"
+    runner.continue_run(run_id, "U0BOSS")
+
+    assert status_of(run_id) == "WAITING_APPROVAL"
+    assert engine.calls == 1
+
+
+def test_t6_upload_answer_lost(
+    boss: SlackUser, recording: FakeServices, engine: FakeEngine
+) -> None:
+    recording.fail("speech.PUT", httpx.ReadTimeout("[주입]"), processed=True)
+    run_id = boss.submit_meeting()
+
+    assert status_of(run_id) == "WAITING_APPROVAL"
+    assert engine.calls == 1
+
+
+def test_server_down_and_failed_job(
+    boss: SlackUser, recording: FakeServices, engine: FakeEngine
+) -> None:
+    recording.fail("speech.GET", httpx.ConnectError("[주입]"), nth=None)
+    assert status_of(down := boss.submit_meeting()) == "FAILED"
+    assert "연결하지 못했습니다" in logs(down, "error")[0]["error"]
+
+    recording.faults.clear()
+    engine.error = RuntimeError("비밀 내용")
+    failed = boss.submit_meeting()
+    error = logs(failed, "error")[0]["error"]
+    assert status_of(failed) == "FAILED" and "오류가 났습니다" in error and "비밀" not in error
+
+
+# --- 이름 붙이기 ---
+
+
+def segments(*labels: str) -> list[Segment]:
+    return [Segment(i, label, f"{label}의 말") for i, label in enumerate(labels)]
+
+
+def test_unknown_names_are_kept_as_labels(names: list) -> None:
+    names[:] = [propose("서정우", "외부인", None)]
+    spoken = segments("화자A", "화자B", "화자C", "화자A")
+    found, attempts = speakers.find_speakers(PEOPLE, spoken)
+
+    assert [s.name for s in found] == ["서정우", None, None]
+    assert "외부인" in attempts[0].dropped[0]
+    text = speakers.write_transcript(spoken, found)
+    assert text.splitlines()[1] == "[00:01] 화자B: 화자B의 말"
+    assert len(parse_transcript(text, PEOPLE)) == 4  # 모르는 화자가 있어도 대본으로 읽는다
+
+
+def test_same_name_twice_is_asked_again(names: list) -> None:
+    spoken = segments("화자A", "화자B")
+    names[:] = [propose("서정우", "서정우"), propose("서정우", "홍나래")]
+    found, attempts = speakers.find_speakers(PEOPLE, spoken)
+    assert [s.name for s in found] == ["서정우", "홍나래"]
+    assert [a.call.type for a in attempts] == ["invalid", LLM_CALL.type]
+
+    names[:] = [propose("서정우", "서정우")]
+    found, attempts = speakers.find_speakers(PEOPLE, spoken)
+    assert [s.name for s in found] == [None, None] and len(attempts) == 3
+
+    found, attempts = speakers.find_speakers({"서정우": ""}, spoken)  # 화자가 참석자보다 많다
+    assert [s.name for s in found] == ["서정우", "서정우"] and len(attempts) == 1
+
+
+def test_clock_and_file_checks() -> None:
+    assert [speakers.clock(s) for s in (0.4, 75, 3725)] == ["00:00", "01:15", "1:02:05"]
+    check_file("a.wav", 400_000_000)
+    for name, size in (("a.m4a", 600_000_000), ("a.txt", 2_000_000), ("a", 1)):
+        with pytest.raises(TranscriptError):
+            check_file(name, size)
+
+
+# --- 전사 서버 ---
+
+
+def test_server_token_and_unknown_job(server: TestClient, engine: FakeEngine) -> None:
+    url, good = f"/jobs/{uuid4()}", {"Authorization": "Bearer fake-speech-token"}
+
+    assert server.put(url, content=b"x").status_code == 401
+    assert server.get("/health", headers={"Authorization": "Bearer wrong"}).status_code == 401
+    assert server.get(url, headers=good).status_code == 404
+    assert server.put(url, headers=good, content=b"").status_code == 400
+    assert engine.calls == 0
+
+
+def test_server_deletes_audio(server: TestClient) -> None:
+    url, good = f"/jobs/{uuid4()}", {"Authorization": "Bearer fake-speech-token"}
+    server.put(url, headers=good, content=b"x")
+
+    while server.get(url, headers=good).json()["status"] != "done":
+        time.sleep(0.01)
+    time.sleep(0.05)
+
+    assert not list(server.app.state.folder.iterdir())  # pyright: ignore
+    assert server.delete(url, headers=good).status_code == 200
+    assert server.get(url, headers=good).status_code == 404
+
+
+# --- 평가 ---
+
+
+def test_evaluation_result(recording: FakeServices, tmp_path: Path) -> None:
+    from datetime import datetime
+
+    from support import EXTRACTION
+
+    (tmp_path / "P2.m4a").write_bytes(b"audio")
+    heard = audio.hear("P2", audio.find_recording(tmp_path, "P2"))
+    now = datetime.now().astimezone()
+    state = {"meeting_id": "P2", "extraction": EXTRACTION, "calls": [LLM_CALL], "error": None}
+    result = build_result(state, 1, now, now, heard)
+
+    assert result.input_mode == "audio" and result.run.audio_split
+    assert [m.step for m in result.run.models] == ["stt", "speaker_mapping", "extract"]
+    assert result.run.metrics.llm_calls == 2 and result.run.metrics.stt_seconds is not None
+    assert loader.load_meeting("P2", heard.transcript) == loader.load_meeting("P2")

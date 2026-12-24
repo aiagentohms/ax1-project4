@@ -3,9 +3,11 @@
 import json
 import re
 from datetime import date
+from typing import Any
 
 from hyeongu import ROOT
 from hyeongu.models import Meeting, Utterance
+from hyeongu.transcript import parse_transcript
 
 EVAL_SET = ROOT / "shared" / "eval-set"
 SCRIPT_HEADING = "## 대본"
@@ -33,13 +35,30 @@ def parse_script(markdown: str) -> list[Utterance]:
     return utterances
 
 
-def load_meeting(meeting_id: str) -> Meeting:
-    folder = EVAL_SET / meeting_id
-    info = json.loads((folder / "input.json").read_text(encoding="utf-8"))
+def load_attendees(meeting_id: str) -> dict[str, str]:
+    """참석자 이름 → 역할."""
+    return {a["name"]: a["role"] for a in read_info(meeting_id)["attendees"]}
+
+
+def read_info(meeting_id: str) -> dict[str, Any]:
+    return json.loads((EVAL_SET / meeting_id / "input.json").read_text(encoding="utf-8"))
+
+
+def load_meeting(meeting_id: str, transcript: str | None = None) -> Meeting:
+    """transcript는 녹음에서 만든 대본. 있으면 평가셋의 대본(script.md)을 열지 않는다."""
+    info = read_info(meeting_id)
+    attendees = load_attendees(meeting_id)
+
+    if transcript is None:
+        script = (EVAL_SET / meeting_id / "script.md").read_text(encoding="utf-8")
+        utterances = parse_script(script)
+    else:
+        utterances = parse_transcript(transcript, attendees)
+
     return Meeting(
         meeting_id=info["meeting_id"],
         title=info["title"],
         date=date.fromisoformat(info["date"]),
-        attendees={a["name"]: a["role"] for a in info["attendees"]},
-        utterances=parse_script((folder / "script.md").read_text(encoding="utf-8")),
+        attendees=attendees,
+        utterances=utterances,
     )

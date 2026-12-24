@@ -30,7 +30,7 @@ def load_node(state: State, runtime: Runtime[Context]) -> dict:
     if meeting_id.startswith(ID_PREFIX):
         meeting = read_meeting(runtime.context.pool, meeting_id)
     else:
-        meeting = load_meeting(meeting_id)
+        meeting = load_meeting(meeting_id, state.get("transcript"))
 
     return {"meeting": meeting}
 

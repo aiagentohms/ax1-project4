@@ -23,6 +23,15 @@ uv run --project members/hyeongu hyeongu P1 --trial 1
 $env:PYTHONIOENCODING='utf-8'; uv run --project members/hyeongu python -m hyeongu.evaluation.final
 ```
 
+녹음부터 실행하려면 [전사 서버](speech/README.md)를 켜고 녹음 파일을 넘긴다. 최종용은 이름이 회의 ID인 녹음 11개(`M1.m4a` 등)를 한 폴더에 두고 33회를 돌린다. 만든 대본은 결과 파일 옆에 `.transcript.txt`로 저장된다.
+
+```powershell
+uv run --project members/hyeongu hyeongu P1 --trial 1 --audio C:/recordings/P1.m4a
+```
+```powershell
+$env:PYTHONIOENCODING='utf-8'; uv run --project members/hyeongu python -m hyeongu.evaluation.final --audio C:/recordings
+```
+
 3. 결과 파일을 검사한다.
 
 ```powershell
@@ -60,7 +69,7 @@ tailscale funnel 8000
 
 Slack에서 회의를 올리려면 Slack 앱의 Slash Commands에 `/회의등록`, `/프로젝트등록`, `/프로젝트종료`를 만들고 모두 Request URL에 `/slack/commands`를 등록한 뒤 앱을 다시 설치한다. 프로젝트 채널에서 `/회의등록`을 치면 그 프로젝트가 골라져 있다. 봇에 `files:read` 권한도 필요하다.
 
-- 명령 → [회의 등록]: 프로젝트(없어도 됨), 참석자, 결정권자(선택), 승인자, 대본 파일(`.txt`, `.md`)을 받는다.
+- 명령 → [회의 등록]: 프로젝트(없어도 됨), 참석자, 결정권자(선택), 승인자, 대본 파일(`.txt`, `.md`)이나 녹음 파일(`.m4a`, `.mp3`, `.wav` 등)을 받는다. 녹음은 [전사 서버](speech/README.md)를 켜고 `.env`에 `SPEECH_URL`과 `SPEECH_TOKEN`을 넣어야 처리한다.
 - 프로젝트를 만들면 Slack 채널(`dispatch-…`)이 생기고 참여자를 초대한다. 등록한 할 일의 현황이 여기로 간다. 봇에 `channels:manage`(생성, 초대)와 `channels:read`(이름으로 찾기) 권한이 필요하다. 권한이 없거나 단발성 회의면 `SLACK_CHANNEL_ID`를 쓴다.
 - `/프로젝트종료`는 프로젝트를 회의 등록 목록에서 빼고 채널을 보관한다. 만든 사람과 연결된 참여자만 할 수 있다. Slack에서 채널만 보관하면 목록에는 남는다.
 - 등록이 끝나면 Slack에 연결한 담당자는 DM을 받고, 상태를 `시작 전`, `진행 중`, `완료`, `보류`, `취소`로 바꿀 수 있다. 연결하지 않은 담당자의 할 일은 채널 현황에서 누구나 바꾼다. 바꾸면 Notion의 `상태`도 바뀌고, `취소`면 Calendar 일정을 지운다. 메시지가 가지 않았으면 `notify <run_id>`로 다시 보낸다.
@@ -106,6 +115,8 @@ uv run --project members/hyeongu pytest members/hyeongu/tests
 
 ## 흐름
 
+녹음을 올리면 그래프를 시작하기 전에 전사 서버가 글로 옮기고 화자를 나눈다. LLM이 대화와 역할을 보고 화자에 참석자 이름을 붙이며, 참석자가 아닌 이름은 코드가 뺀다. 그다음부터는 대본을 올렸을 때와 같다.
+
 ```
 load → extract → clean → verify → find_changes → wait_approval → execute → apply_changes → notify
           └ 재시도할 수 있는 오류면                      │             └ 실패하면 compensate
@@ -126,4 +137,4 @@ load → extract → clean → verify → find_changes → wait_approval → exe
 
 ## 아직 안 되는 것
 
-- 녹음 파일 입력(audio 방식)
+- 녹음 파일 입력(audio 방식)은 코드와 가짜 전사 시험까지만 했다. 실제 녹음을 전사 서버로 처리하는 것은 아직 확인하지 않았다.
