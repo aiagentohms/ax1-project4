@@ -46,8 +46,16 @@ class ProposedChange(BaseModel):
     evidence: str
 
 
+class ProposedRepeat(BaseModel):
+    """LLM이 바뀌지 않은 이전 업무와 같은 일로 본 이번 회의의 할 일. 아직 검사하지 않았다."""
+
+    item_number: int  # 이번 회의에서 뽑은 할 일의 번호
+    task_number: int  # 이전 회의 업무 목록의 번호
+
+
 class ProposedChanges(BaseModel):
     changes: list[ProposedChange]
+    repeats: list[ProposedRepeat]
 
 
 class TaskChange(BaseModel):

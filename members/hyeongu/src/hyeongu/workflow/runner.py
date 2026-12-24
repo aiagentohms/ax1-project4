@@ -55,8 +55,11 @@ def log_node(
         log["detail"] = {"llm": calls[-1].model_dump(mode="json")}
     if cleared := update.get("cleared_owners"):
         log["detail"] = {"cleared_owners": cleared}
-    if changes := update.get("changes"):
-        log["detail"] = {"changes": [change.model_dump(mode="json") for change in changes]}
+    if update.get("changes") or update.get("repeats"):
+        log["detail"] = {
+            "changes": [change.model_dump(mode="json") for change in update["changes"]],
+            "repeats": update["repeats"],
+        }
     if results := update.get("change_results"):
         log["detail"] = {"change_results": results}
 

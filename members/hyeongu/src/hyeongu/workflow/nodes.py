@@ -78,13 +78,13 @@ def verify_node(state: State) -> dict:
 # 이전 회의 업무 중에서 이번 회의에서 바뀐 것 찾기
 def find_changes_node(state: State, runtime: Runtime[Context]) -> dict:
     if not state["meeting_id"].startswith(ID_PREFIX):  # 평가셋 회의에는 프로젝트가 없다
-        return {"changes": [], "change_note": None}
+        return {"changes": [], "repeats": {}, "change_note": None}
 
-    changes, note = find_changes(
+    changes, repeats, note = find_changes(
         runtime.context.pool, runtime.context.run_id, state["meeting"], state["extraction"]
     )
 
-    return {"changes": changes, "change_note": note}
+    return {"changes": changes, "repeats": repeats, "change_note": note}
 
 
 # 사용자의 승인을 기다리는 노드

@@ -9,7 +9,7 @@ from hyeongu.core.config import settings
 from hyeongu.core.db import Pool
 from hyeongu.core.runs import get_run
 from hyeongu.core.tasks import Task, edit_task, get_task, list_open_tasks, task_lock
-from hyeongu.extraction.changes import check_changes, find_changes_with_llm
+from hyeongu.extraction.changes import check_changes, check_repeats, find_changes_with_llm
 from hyeongu.extraction.llm import ExtractionError
 from hyeongu.models import Extraction, Meeting, TaskChange
 from hyeongu.workflow.todo import announce, reflect
@@ -23,12 +23,12 @@ APPLIED = "반영했습니다."
 
 def find_changes(
     pool: Pool, run_id: UUID, meeting: Meeting, extraction: Extraction
-) -> tuple[list[TaskChange], str | None]:
-    """맞는 변경 제안과 승인자에게 보여 줄 안내. LLM이 실패해도 새 업무는 승인받을 수 있다."""
+) -> tuple[list[TaskChange], dict[str, str], str | None]:
+    """맞는 변경 제안, 다시 말한 업무, 승인자에게 보여 줄 안내. LLM이 실패해도 새 업무는 승인받을 수 있다."""
     tasks = list_open_tasks(pool, run_id)
 
     if not tasks:
-        return [], None
+        return [], {}, None
 
     for attempt in range(1, settings.max_attempts + 1):
         if attempt > 1:
@@ -44,12 +44,14 @@ def find_changes(
                 continue
             break
 
-        changes, dropped = check_changes(proposed, tasks, extraction.action_items, meeting)
-        log_call(pool, run_id, attempt, call, dropped=dropped)
+        items = extraction.action_items
+        changes, dropped = check_changes(proposed.changes, tasks, items, meeting)
+        repeats, not_same = check_repeats(proposed.repeats, changes, tasks, items)
+        log_call(pool, run_id, attempt, call, dropped=dropped + not_same)
 
-        return changes, None
+        return changes, repeats, None
 
-    return [], NOT_CHECKED
+    return [], {}, NOT_CHECKED
 
 
 def apply_changes(
@@ -93,9 +95,10 @@ def apply_change(pool: Pool, run_id: UUID, change: TaskChange, actor: str) -> st
 
 
 def default_excluded(state: dict[str, Any]) -> list[str]:
-    """이전 업무 변경과 같은 일이라, 고르지 않으면 새로 등록하지 않는 확정 할 일의 번호."""
+    """이전 업무와 같은 일이라, 고르지 않으면 새로 등록하지 않는 확정 할 일의 번호."""
     items = state["extraction"].action_items
     same = {change.same_as for change in state.get("changes", [])}
+    same |= {int(number) for number in state.get("repeats", {})}
 
     return [str(n) for n, item in enumerate(items, 1) if n in same and item.status == "확정"]
 

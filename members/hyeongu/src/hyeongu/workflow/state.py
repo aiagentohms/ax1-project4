@@ -24,6 +24,7 @@ class State(InputState):
     extraction: Extraction
     cleared_owners: dict[str, str]  # 참석자가 아니라 코드가 비운 담당자. 할 일 번호 → 원래 이름
     changes: list[TaskChange]  # 이전 회의 업무의 변경 제안
+    repeats: dict[str, str]  # 이미 등록된 업무를 다시 말한 할 일. 할 일 번호 → 이전 업무
     change_note: str | None  # 변경을 확인하지 못했을 때 승인자에게 보여 줄 안내
     decision: str
     owners: dict[str, str]  # 승인자가 지정한 담당자. 할 일 번호 → 이름
