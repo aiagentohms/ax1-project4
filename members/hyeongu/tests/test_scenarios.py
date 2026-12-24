@@ -66,7 +66,7 @@ def test_t1_approve_registers_everything(boss: SlackUser, services: FakeServices
 
     assert status_of(run_id) == "SUCCEEDED"
     assert services.live() == REGISTERED
-    assert "등록했습니다" in message(services, run_id)
+    assert "등록 완료" in message(services, run_id)
 
     # 순서와 값까지 추출한 업무와 같다
     titles = [page["properties"]["제목"]["title"] for page in services.task_pages()]
@@ -84,7 +84,7 @@ def test_t2_reject_writes_nothing(boss: SlackUser, services: FakeServices) -> No
 
     assert status_of(run_id) == "REJECTED"
     assert services.writes() == []
-    assert "거절했습니다" in message(services, run_id)
+    assert "거절함" in message(services, run_id)
 
 
 # --- T3. 잘못된 입력, 잘못된 LLM 출력 ---

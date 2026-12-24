@@ -7,11 +7,11 @@ from hyeongu.core.audit import write_log
 from hyeongu.core.db import Pool
 from hyeongu.core.external_items import get_item, mark_item, plan_item
 from hyeongu.core.http import ExternalError
-from hyeongu.core.meetings import find_same_transcript
+from hyeongu.core.meetings import find_same_transcript, get_upload
 from hyeongu.core.runs import get_run
-from hyeongu.integrations import slack
+from hyeongu.integrations import notion, slack
 from hyeongu.integrations.slack_views import ChangeView, approval_blocks
-from hyeongu.models import Extraction, Meeting
+from hyeongu.models import Extraction, Meeting, TaskChange
 from hyeongu.workflow.compensate import leftovers
 
 
@@ -106,6 +106,7 @@ def draw(pool: Pool, run_id: UUID, state: dict[str, Any]) -> tuple[str, list[dic
     approval = find_approval(pool, run_id)
     detail = approval["detail"] if approval else {}
     meeting: Meeting = state["meeting"]
+    page = get_item(pool, notion.SERVICE, f"{run_id}:meeting")
     blocks = approval_blocks(
         run_id,
         run["status"],
@@ -122,10 +123,23 @@ def draw(pool: Pool, run_id: UUID, state: dict[str, Any]) -> tuple[str, list[dic
             detail.get("skipped_changes", []),
             state.get("change_results", {}),
             state.get("repeats", {}),
+            sources(pool, state.get("changes", [])),
         ),
+        notion.page_url(page) if page else None,
     )
 
     return f"회의 업무 승인: {meeting.title}", blocks
+
+
+def sources(pool: Pool, changes: list[TaskChange]) -> dict[UUID, str]:
+    """바뀌는 업무를 등록한 회의. 실행 ID → `1차 회의 (2/16)`."""
+    found = {}
+
+    for run_id in {change.run_id for change in changes}:
+        if meeting := get_upload(pool, run_id):
+            found[run_id] = f"{meeting.title} ({meeting.date.month}/{meeting.date.day})"
+
+    return found
 
 
 def duplicate_warning(pool: Pool, run_id: UUID) -> str | None:

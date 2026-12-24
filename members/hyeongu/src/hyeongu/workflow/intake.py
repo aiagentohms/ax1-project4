@@ -42,7 +42,7 @@ from hyeongu.integrations.slack_forms import (
     read_meeting_form,
     read_project,
 )
-from hyeongu.integrations.slack_views import escape, section
+from hyeongu.integrations.slack_blocks import Block, context, escape, header, section
 from hyeongu.transcript import TranscriptError, decode, parse_transcript
 from hyeongu.workflow.channels import close_channel, ensure_channel, invite, open_channel
 from hyeongu.workflow.runner import run_analysis, send_if_waiting
@@ -205,15 +205,15 @@ def analyze(pool: Pool, run_id: UUID, meeting: NewMeeting) -> str | None:
         run_analysis(pool, run_id)
     except TranscriptError as e:
         change_status(pool, run_id, "FAILED", "error", error=str(e))
-        return f"❌ {escape(str(e))}"
+        return escape(str(e))
     except Exception as e:
         logger.exception("회의 처리 실패: %s", run_id)
         if get_status(pool, run_id) != "FAILED":
             change_status(pool, run_id, "FAILED", "error", error=f"{type(e).__name__}: {e}")
-        return "❌ 처리하다가 오류가 났습니다. 다시 올려 주세요."
+        return "처리하다가 오류가 났습니다."
 
     if get_status(pool, run_id) == "FAILED":
-        return "❌ 업무를 뽑지 못했습니다. 다시 올려 주세요."
+        return "업무를 뽑지 못했습니다."
 
     return None
 
@@ -221,11 +221,14 @@ def analyze(pool: Pool, run_id: UUID, meeting: NewMeeting) -> str | None:
 def report(pool: Pool, run_id: UUID, meeting: NewMeeting, failure: str | None) -> None:
     """분석했으면 승인 메시지를 보내고, 올린 사람의 DM을 결과로 바꾼다."""
     if failure:
-        result = failure
+        guide = context("고친 뒤 회의를 다시 올려 주세요.")
+        result = [header("❌ 회의 분석 실패"), section(failure), guide]
     elif send_if_waiting(pool, run_id):
-        result = "✅ 분석했습니다. 승인자에게 DM을 보냈습니다."
+        sent = f"승인자 <@{meeting.approver_id}>에게 승인 메시지를 보냈습니다."
+        result = [header("📨 회의 분석 완료"), section(sent)]
     else:
-        result = "⚠️ 분석했지만 승인 메시지를 보내지 못했습니다."
+        reason = "분석은 끝났지만 승인자에게 메시지를 보내지 못했습니다."
+        result = [header("⚠️ 승인 메시지 전송 실패"), section(reason)]
 
     update_receipt(pool, run_id, meeting, result)
 
@@ -243,13 +246,16 @@ def prepare_channel(pool: Pool, run_id: UUID, meeting: NewMeeting) -> None:
         logger.exception("프로젝트 채널을 준비하지 못함: %s", meeting.project_id)
 
 
+ANALYZING = [header("⏳ 회의 분석 중"), section("끝나면 이 메시지가 바뀝니다.")]
+
+
 def send_receipt(pool: Pool, run_id: UUID, meeting: NewMeeting) -> None:
     """"분석하는 중" 메시지. 보내지 못해도 회의는 계속 처리한다."""
     payload = {"channel": meeting.uploaded_by}
     item, _ = plan_item(pool, run_id, slack.SERVICE, f"{run_id}:receipt", payload)
 
     try:
-        text, blocks = receipt(meeting, "⏳ 분석하는 중입니다.")
+        text, blocks = receipt(meeting, ANALYZING)
         channel, ts = slack.post_message(pool, run_id, meeting.uploaded_by, text, blocks)
     except ExternalError as e:
         log_receipt_failure(pool, run_id, e)
@@ -258,7 +264,7 @@ def send_receipt(pool: Pool, run_id: UUID, meeting: NewMeeting) -> None:
     mark_item(pool, item, "생성됨", ts, {"channel": channel})
 
 
-def update_receipt(pool: Pool, run_id: UUID, meeting: NewMeeting, result: str) -> None:
+def update_receipt(pool: Pool, run_id: UUID, meeting: NewMeeting, result: list[Block]) -> None:
     item = get_item(pool, slack.SERVICE, f"{run_id}:receipt")
 
     if item is None or item.external_id is None:
@@ -274,10 +280,12 @@ def update_receipt(pool: Pool, run_id: UUID, meeting: NewMeeting, result: str) -
         log_receipt_failure(pool, run_id, e)
 
 
-def receipt(meeting: NewMeeting, result: str) -> tuple[str, list[dict[str, Any]]]:
-    text = f"*{escape(meeting.title)}* · {meeting.date} · 올린 사람 <@{meeting.uploaded_by}>\n{result}"
+def receipt(meeting: NewMeeting, result: list[Block]) -> tuple[str, list[Block]]:
+    """접수 메시지. result의 제목 바로 아래에 회의 정보를 넣는다."""
+    title, *body = result
+    about = f"*{escape(meeting.title)}* · {meeting.date} · 올린 사람 <@{meeting.uploaded_by}>"
 
-    return f"회의 등록: {meeting.title}", [section(text)]
+    return f"회의 등록: {meeting.title}", [title, context(about), *body]
 
 
 def log_receipt_failure(pool: Pool, run_id: UUID, error: ExternalError) -> None:

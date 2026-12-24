@@ -14,7 +14,7 @@ from hyeongu.core.meetings import (
     save_channel,
 )
 from hyeongu.integrations import slack
-from hyeongu.integrations.slack_views import escape, section
+from hyeongu.integrations.slack_blocks import escape, section
 
 logger = logging.getLogger("uvicorn.error")
 PREFIX = "dispatch-"
