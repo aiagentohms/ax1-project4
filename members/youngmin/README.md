@@ -1,7 +1,7 @@
 # youngmin — 회의록 오케스트레이션
 
 회의 전사본에서 할 일 · 결정 · 미결을 뽑아 초안을 만들고, 사람이 승인한 뒤에만 Notion · Google Calendar · Slack 에 등록하는 워크플로우입니다.
-지금은 **1단계(전사본 → 추출 → 규칙 검사 → 초안)** 까지 있습니다. 승인과 외부 등록은 아직 없습니다.
+지금은 **2단계(초안 → 승인에서 멈춤 → 이어 가기)** 까지 있습니다. 등록은 화면에 찍기만 하는 가짜이고, 외부 서비스에는 아직 아무것도 쓰지 않습니다.
 
 ## 문서
 
@@ -29,11 +29,17 @@ uv run --project members/youngmin python -m meeting_note_agent.eval_run P1 --pre
 uv run --project members/youngmin python -m meeting_note_agent.eval_run P1              # 실제 실행 → 결과 파일 + 팀 검사
 uv run --project members/youngmin python -m meeting_note_agent.eval_run P1 --trial 2    # 다시 돌릴 때는 회차를 바꾼다
 
+uv run --project members/youngmin python -m meeting_note_agent.approval_run start P2 --by 영민                    # 승인 대기까지 (실제 LLM 호출)
+uv run --project members/youngmin python -m meeting_note_agent.approval_run approve <실행ID> <판> --by 영민      # 이어 가기. 등록은 가짜
+uv run --project members/youngmin python -m meeting_note_agent.approval_run show <실행ID>                       # 상태 · 초안 · 누름 기록
+uv run --project members/youngmin python -m meeting_note_agent.approval_run recover                             # 꺼져서 멈춘 실행 잇기
+
 bash members/youngmin/scripts/verify.sh                                                # 올리기 전 확인 (API 호출 없음)
 ```
 
 - 결과는 `results/youngmin/<회의ID>_transcript_r<회차>.json` 에 씁니다. 연습용(P1 ~ P3)은 `results/youngmin/practice/` 아래입니다.
 - 같은 이름의 결과가 이미 있으면 API 를 부르기 전에 멈춥니다. 실패한 실행의 결과도 지우지 않습니다.
+- `approval_run` 은 결과 파일을 쓰지 않습니다. 실행 기록은 `members/youngmin/data/runs.db` (커밋되지 않음) 에 남습니다. `start` · `approve` · `reject` 는 각각 다른 프로세스입니다.
 - 실행이 끝나면 방금 쓴 파일을 팀 검사기(`shared/tools/validate.py`)로 검사해 ✅ / ❌ 를 찍습니다.
 
 ## 2. 도구 · 모델 · 기술 스택
@@ -41,7 +47,8 @@ bash members/youngmin/scripts/verify.sh                                         
 | 항목 | 값 |
 |---|---|
 | 언어 · 환경 | Python 3.12, uv |
-| 그래프 | LangGraph 1.3 (`StateGraph`) |
+| 그래프 | LangGraph 1.3 (`StateGraph`, `interrupt()`) |
+| 저장소 | SQLite 한 파일. 실행 상태는 표준 라이브러리 `sqlite3`, 체크포인트는 `langgraph-checkpoint-sqlite` 3.2 |
 | LLM | OpenAI `gpt-6-luna`, reasoning effort `medium`, Responses API + Structured Outputs (strict) |
 | 검증 | pydantic 2 (LLM 출력 스키마, 팀 결과 스키마) |
 | 재시도 | 첫 호출 + 재시도 2회 = 최대 3번. SDK 자동 재시도는 끕니다 (`max_retries=0`) |
@@ -64,25 +71,30 @@ flowchart LR
   B --> C["extract: LLM 추출 (스키마 검증, 재시도 2회)"]
   C --> D["check_rules: 근거 · 담당자 · 기한 요일 · 결정권자 대조"]
   D --> E["초안 (PLANNED)"]
+  E -->|"평가 실행"| Z["끝"]
+  E -->|"서비스 실행"| W["승인 대기 (WAITING_APPROVAL): 멈춤"]
+  W -->|"승인"| X["register: 가짜 등록 (SUCCEEDED)"]
+  W -->|"거절"| Y["REJECTED"]
   B -->|"입력이 틀림"| F["FAILED"]
   C -->|"세 번 모두 실패"| F
 ```
 
 - LLM 은 근거를 줄 번호로 내고, 코드가 전사본 원문을 그대로 복사합니다.
 - 규칙 검사는 할 일을 지우지 않습니다. 명단에 없는 담당자와 요일이 맞지 않는 기한은 값만 비웁니다.
+- 승인은 초안의 판(내용 해시)에 묶입니다. 승인자가 아닌 사람 · 이미 처리된 실행 · 옛 판의 누름은 기록만 남기고 아무것도 바꾸지 않습니다.
 - 평가 실행은 초안에서 멈춥니다. 채점은 사람이 고치기 전 초안으로 하기 때문입니다.
 
 구조와 이유는 [ARCHITECTURE.md](ARCHITECTURE.md) 와 [DECISIONS.md](DECISIONS.md) 에 있습니다.
 
 ## 4. 아직 안 되는 것
 
-- 승인 요청과 멈췄다 이어 가기 (체크포인터)
-- Slack 접수, Notion · Google Calendar · Slack 등록, 되돌리기
+- Slack 접수와 Slack 승인 버튼, [고쳐서 승인] (지금은 터미널에서 승인 · 거절만)
+- Notion · Google Calendar · Slack 등록, 되돌리기
 - 녹음부터 돌리는 `audio` 방식
 - 감사 기록 파일
 - 프롬프트는 P1 · P2 를 한 번씩 돌려 본 첫 판입니다. 연습용으로 더 다듬지 않았습니다.
 
 ## 코드 읽는 순서
 
-`src/meeting_note_agent/` 는 이 순서로 읽습니다: `config` → `transcript` → `schemas` → `prompt` → `usage` → `llm` → `rules` → `graph` → `eval_run`.
+`src/meeting_note_agent/` 는 이 순서로 읽습니다: `config` → `transcript` → `schemas` → `prompt` → `usage` → `llm` → `rules` → `graph` → `eval_run`, 이어서 `store` → `approval` → `approval_run`.
 `#:` 로 시작하는 줄은 읽고 지우는 학습 주석입니다.

@@ -19,6 +19,9 @@ MEMBER_DIR = Path(__file__).resolve().parents[2]
 REPO_ROOT = MEMBER_DIR.parents[1]
 EVAL_SET_DIR = REPO_ROOT / "shared" / "eval-set"
 RESULTS_DIR = REPO_ROOT / "results" / MEMBER
+#: 2단계: 실행 상태 · 초안 · 누름 기록과 체크포인트가 함께 들어가는 SQLite 파일.
+#: data/ 는 .gitignore 에 있어 커밋되지 않는다. 지우면 지금까지의 실행 기록이 모두 사라진다.
+DB_PATH = MEMBER_DIR / "data" / "runs.db"
 
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
