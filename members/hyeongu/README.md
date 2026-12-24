@@ -133,7 +133,7 @@ load → extract → clean → verify → find_changes → wait_approval → exe
 - **compensate:** 외부 서비스에 쓰다가 실패하면 Calendar 일정 → Notion 업무 → 회의 페이지 순서로 지운다. 모두 지우면 `COMPENSATED`, 사람이 고쳤거나 지우지 못한 것이 있으면 `MANUAL_REQUIRED`이고 승인 메시지에 남은 것과 직접 지우는 방법을 보여 준다.
 - **notify:** 채널에 업무 현황을, 연결된 담당자에게 DM을 보낸다.
 
-설계 이유는 [docs/decisions.md](docs/decisions.md)에 있다.
+설계 이유는 [docs/decisions.md](docs/decisions.md), 상태 전이와 도구 명세는 [docs/architecture.md](docs/architecture.md), 장애 대응은 [docs/runbook.md](docs/runbook.md)에 있다.
 
 ## 아직 안 되는 것
 
