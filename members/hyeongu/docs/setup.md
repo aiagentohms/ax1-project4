@@ -98,8 +98,15 @@ Slack은 우리 서버로 요청을 보내므로 서버의 공개 주소가 필�
 
 녹음을 올릴 때만 필요하다. 없으면 대본 파일만 받는다.
 
-1. GPU가 있는 PC에서 [전사 서버](../speech/README.md)를 켠다. 그 PC에서는 `.env`가 아니라 **환경 변수** `SPEECH_TOKEN`, `SPEECH_HOST`를 쓴다.
-2. 회의 서버의 `.env`에 `SPEECH_URL`(`http://주소:8100`)과 **같은** `SPEECH_TOKEN`을 넣는다.
+1. NVIDIA GPU가 있는 PC에서 [전사 서버](../speech/README.md)를 켠다. 전사 서버는 `.env`가 아니라 **환경 변수**를 읽는다.
+2. 회의 서버의 `.env`에 `SPEECH_URL`과 `SPEECH_TOKEN`을 넣는다. 값은 전사 서버를 어디에서 켜는지에 따라 다르다.
+
+   | 값 | 넣는 곳 | 회의 서버와 같은 PC | 다른 PC |
+   |---|---|---|---|
+   | `SPEECH_HOST` | 전사 서버의 환경 변수 | 넣지 않는다 | 전사 서버 PC의 Tailscale IP |
+   | `SPEECH_URL` | 회의 서버의 `.env` | `http://127.0.0.1:8100` | `http://전사 서버 PC의 Tailscale IP:8100` |
+   | `SPEECH_TOKEN` | 양쪽 모두 | 직접 정한 같은 값 | 직접 정한 같은 값 |
+
 3. 목소리를 기억해 다음 회의에서 이름을 붙이려면 `VOICE_MEMORY=true`를 넣는다. 목소리 특징은 민감한 정보이므로 **참여자가 모두 동의했을 때만 켠다.**
 
 ## 7. Google Drive (선택)
