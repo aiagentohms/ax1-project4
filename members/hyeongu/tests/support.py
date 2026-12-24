@@ -82,12 +82,16 @@ class SlackUser:
         action: str,
         user_id: str | None = None,
         names: dict[int, str] | None = None,
+        chosen: dict[str, str] | None = None,
     ) -> None:
-        """승인 메시지의 버튼을 누른다. names는 고른 화자 이름. 처리가 끝나면 돌아온다."""
+        """승인 메시지의 버튼을 누른다. names는 고른 화자 이름, chosen은 `칸:번호` → 고른 값."""
         payload = button(run_id, action, user_id or self.user_id)
         payload["state"]["values"] = {
             f"speaker:{number}": {"speaker": {"selected_option": {"value": name}}}
             for number, name in (names or {}).items()
+        } | {
+            block: {block.partition(":")[0]: {"selected_option": {"value": value}}}
+            for block, value in (chosen or {}).items()
         }
         assert self.send(payload).status_code == 200
 

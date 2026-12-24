@@ -58,6 +58,8 @@ uv run --project members/hyeongu python -m hyeongu.workflow.runner start P2
 
 할 일마다 등록할지 고를 수 있다. `확정` 할 일은 기본값이 `등록`이고, `확인 필요` 할 일은 담당자를 골라야 등록된다. `미등록`인 것은 승인해도 Notion과 Calendar에 쓰지 않는다. 명령으로 승인하면(`resume`) `확정` 할 일을 모두 등록한다.
 
+참석자 모두가 같은 업무를 하나씩 맡았으면(업무명과 기한이 같을 때) `전체 (4명)` 한 줄로 보여 준다. 담당자가 비어 있는 업무에도 `전체`를 고를 수 있다. 등록은 참석자마다 하나씩 하므로 완료도 각자 표시한다(D39).
+
 버튼을 받으려면 서버를 켜고, 공개 주소의 `/slack/interactions`를 Slack 앱의 Interactivity Request URL에 등록한다.
 
 ```powershell

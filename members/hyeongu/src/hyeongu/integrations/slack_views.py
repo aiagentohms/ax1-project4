@@ -1,6 +1,6 @@
 """Slack 승인 메시지의 모양. DB의 지금 상태로 메시지 전체를 다시 그린다."""
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import TYPE_CHECKING, Any
@@ -32,6 +32,7 @@ MAX_SPEAKERS = 10  # 이름을 고칠 수 있는 화자 수
 MAX_LEFT = 30  # 되돌리지 못한 것을 하나씩 보여 주는 수
 REGISTER, APPLY, SKIP = "register", "apply", "skip"
 NO_OWNER = "-"  # 담당자 칸의 `미등록`. 이름과 헷갈리지 않는 값이다
+EVERYONE = "*"  # 담당자 칸의 `전체`
 NO_NAME = "-"  # 화자 칸의 `누구인지 모름`
 APPLIED = "반영했습니다."
 RENAMED = "RENAMED"  # 실행은 REJECTED이지만, 화자 이름을 고쳐 다시 분석하려고 끝낸 것이다
@@ -103,7 +104,16 @@ def approval_blocks(
 
     return fit(
         lambda compact: result_blocks(
-            run_id, status, about, extraction, excluded, left or [], view, archived, compact
+            run_id,
+            status,
+            about,
+            extraction,
+            len(meeting.attendees),
+            excluded,
+            left or [],
+            view,
+            archived,
+            compact,
         )
     )
 
@@ -155,20 +165,22 @@ def waiting_blocks(
     items = list(enumerate(extraction.action_items, start=1))
     same = same_tasks(view)
     # 이전 업무와 같은 일은 기본값이 `미등록`이라 칸이 꼭 있어야 한다
-    confirmed = [(number, item) for number, item in items if item.status == "확정"]
-    confirmed.sort(key=lambda pair: pair[0] not in same)
+    confirmed = group([(n, i) for n, i in items if i.status == "확정"], len(meeting.attendees), same)
+    confirmed.sort(key=lambda pair: pair[0][0] not in same)
     unclear = [(number, item) for number, item in items if item.status != "확정"]
-    needed = sum(number in same for number, _ in confirmed)
+    needed = sum(numbers[0] in same for numbers, _ in confirmed)
     # 그다음 담당자 칸을 채우고, 남는 만큼 나머지 등록 칸을 붙인다
     left_room = max(MAX_CHOICES - min(len(speakers), MAX_SPEAKERS) - len(view.changes) - needed, 0)
     owner_room = min(len(unclear), left_room)
     room = needed + left_room - owner_room
-    selectable, fixed = sorted(confirmed[:room]), [item for _, item in confirmed[room:]]
+    selectable = sorted(confirmed[:room], key=lambda pair: pair[0])
+    fixed = [item for _, item in confirmed[room:]]
 
     guide = "등록하지 않을 것은 `미등록`으로 바꿔 주세요." if selectable else None
     blocks += part(f"🆕 새로 등록할 업무 {len(confirmed)}개", guide, compact)
-    for number, item in selectable:
-        blocks += register_choice(number, item, same.get(number), compact)
+    for numbers, item in selectable:
+        notes = dict.fromkeys(same[number] for number in numbers if number in same)
+        blocks += register_choice(numbers, item, "\n".join(notes), compact)
 
     if fixed:
         title = f"*아래 {len(fixed)}개는 여기서 뺄 수 없습니다. 승인하면 등록합니다.*"
@@ -264,10 +276,34 @@ def change_choice(
     return with_note(block, note, compact)
 
 
+def group(
+    items: list[tuple[int, ActionItem]], people: int, same: Collection[int] = ()
+) -> list[tuple[list[int], ActionItem]]:
+    """참석자 모두가 하나씩 맡은 같은 업무를 `전체` 한 줄로 묶는다 (D39). 등록은 사람마다 한다.
+
+    일부만 이미 등록된 업무면 기본값이 서로 달라 묶지 않는다.
+    """
+    groups: dict[tuple[str, date | None, bool], list[tuple[int, ActionItem]]] = {}
+    for number, item in items:
+        groups.setdefault((item.task, item.due, number in same), []).append((number, item))
+
+    rows = []
+    for found in groups.values():
+        owners = {item.owner for _, item in found} - {None}
+        if people > 1 and len(owners) == len(found) == people:
+            whole = found[0][1].model_copy(update={"owner": f"전체 ({people}명)"})
+            rows.append(([number for number, _ in found], whole))
+        else:
+            rows += [([number], item) for number, item in found]
+
+    return sorted(rows, key=lambda row: row[0])
+
+
 def register_choice(
-    number: int, item: ActionItem, same: str | None, compact: bool
+    numbers: list[int], item: ActionItem, same: str, compact: bool
 ) -> list[Block]:
     """등록할지 고르는 칸이 붙은 확정 할 일. 이전 업무와 같은 일이면 `미등록`이 기본값이다."""
+    number = ",".join(str(number) for number in numbers)
     options = [("등록", REGISTER), ("미등록", SKIP)]
     block = choice("register", number, describe_task(item), options[::-1] if same else options)
 
@@ -278,7 +314,8 @@ def owner_choice(
     number: int, item: ActionItem, names: list[str], same: str | None, compact: bool
 ) -> list[Block]:
     """담당자를 고르는 칸이 붙은 할 일. 담당자를 고르면 등록한다."""
-    options = [("미등록", NO_OWNER), *((name, name) for name in names[:99])]
+    everyone = [(f"전체 ({len(names)}명, 한 명씩 등록)", EVERYONE)] if len(names) > 1 else []
+    options = [("미등록", NO_OWNER), *everyone, *((name, name) for name in names[:98])]
     note = (f"{escape(same)}\n" if same else "") + quote(item.evidence)
 
     return with_note(choice("owner", number, describe_task(item), options), note, compact)
@@ -292,6 +329,7 @@ def result_blocks(
     status: str,
     about: str,
     extraction: Extraction,
+    people: int,
     excluded: list[str],
     left: "list[Leftover]",
     view: ChangeView,
@@ -317,7 +355,7 @@ def result_blocks(
     items = list(enumerate(extraction.action_items, start=1))
 
     if status != "SUCCEEDED":  # 등록한 것이 없다
-        blocks += folded_tasks("분석한 업무", [item for _, item in items])
+        blocks += folded_tasks("분석한 업무", [item for _, item in group(items, people)])
         blocks += folded_changes("이미 등록된 업무의 변경", view.changes)
         return blocks + note_blocks(extraction, compact)
 
@@ -327,14 +365,14 @@ def result_blocks(
     for change, reason in problems:
         blocks += with_note(section(describe_change(change)), f"⚠️ {escape(reason)}", compact)
 
-    done = [i for n, i in items if i.status == "확정" and str(n) not in excluded]
-    rest = [i for n, i in items if i.status != "확정" or str(n) in excluded]
+    done = [(n, i) for n, i in items if i.status == "확정" and str(n) not in excluded]
+    rest = [pair for pair in items if pair not in done]
     applied = [c for n, c in numbered(view) if view.results.get(n) == APPLIED]
     skipped = [c for n, c in numbered(view) if n in view.skipped]
-    blocks += folded_tasks("등록한 업무", done, opened=True)
+    blocks += folded_tasks("등록한 업무", [item for _, item in group(done, people)], opened=True)
     blocks += folded_changes("반영한 변경", applied)
     blocks += folded_changes("반영하지 않은 변경", skipped)
-    blocks += folded_tasks("등록하지 않은 업무", rest)
+    blocks += folded_tasks("등록하지 않은 업무", [item for _, item in group(rest, people)])
     blocks += note_blocks(extraction, compact)
 
     return [*blocks, context(archived)] if archived else blocks
@@ -478,7 +516,7 @@ def day(value: date | None) -> str:
     return f"{value.month}/{value.day}" if value else "기한 없음"
 
 
-def choice(kind: str, number: int, text: str, options: list[tuple[str, str]]) -> Block:
+def choice(kind: str, number: int | str, text: str, options: list[tuple[str, str]]) -> Block:
     """선택 칸이 붙은 할 일. 첫 선택지가 기본값이고, 고른 값은 승인 버튼을 누를 때 함께 온다."""
     menu = [{"text": plain(label[:75]), "value": value} for label, value in options]
 
@@ -510,7 +548,7 @@ def chosen_excluded(payload: dict[str, Any]) -> list[str]:
     """`미등록`으로 바꾼 확정 할 일의 번호."""
     chosen = chosen_values(payload, "register")
 
-    return [number for number, value in chosen.items() if value == SKIP]
+    return [n for numbers, value in chosen.items() if value == SKIP for n in numbers.split(",")]
 
 
 def chosen_skipped_changes(payload: dict[str, Any]) -> list[str]:
