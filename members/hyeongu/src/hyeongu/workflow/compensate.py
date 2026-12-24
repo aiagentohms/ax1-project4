@@ -7,7 +7,7 @@ from hyeongu.core.audit import write_log
 from hyeongu.core.db import Pool
 from hyeongu.core.external_items import ExternalItem, list_items, mark_item
 from hyeongu.core.http import ChangedError, ExternalError
-from hyeongu.integrations import calendar, notion, notion_pages, slack
+from hyeongu.integrations import calendar, notion, notion_pages
 
 UNKNOWN = "만들어졌는지 확인하지 못했습니다."
 CHANGED = "사람이 고친 것이라 지우지 않았습니다."
@@ -57,7 +57,7 @@ def external_only(pool: Pool, run_id: UUID) -> list[ExternalItem]:
     return [
         item
         for item in list_items(pool, run_id)
-        if item.service != slack.SERVICE and item.status != "되돌림"
+        if item.service in (notion.SERVICE, calendar.SERVICE) and item.status != "되돌림"
     ]
 
 

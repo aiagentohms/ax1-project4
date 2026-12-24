@@ -74,6 +74,7 @@ Slack에서 회의를 올리려면 Slack 앱의 Slash Commands에 `/회의등록
 - `/프로젝트종료`는 프로젝트를 회의 등록 목록에서 빼고 채널을 보관한다. 만든 사람과 연결된 참여자만 할 수 있다. Slack에서 채널만 보관하면 목록에는 남는다.
 - 등록이 끝나면 Slack에 연결한 담당자는 DM을 받고, 상태를 `시작 전`, `진행 중`, `완료`, `보류`, `취소`로 바꿀 수 있다. 연결하지 않은 담당자의 할 일은 채널 현황에서 누구나 바꾼다. 바꾸면 Notion의 `상태`도 바뀌고, `취소`면 Calendar 일정을 지운다. 메시지가 가지 않았으면 `notify <run_id>`로 다시 보낸다.
 - 같은 프로젝트의 다음 회의를 올리면 승인 메시지에 이전 업무의 변경이 나온다. 변경마다 `반영`, `미반영`을 고른다. 바뀌었거나 그대로 다시 말한 이전 업무("예정대로 10일에 할게요")와 같은 일로 보이는 새 업무는 기본값이 `미등록`이다.
+- Google 계정을 연결하면 승인한 회의의 대본과 녹음을 그 계정의 Drive에 저장한다. 아래 "Drive 연결"을 본다.
 - 대본은 한 줄에 `이름: 내용` 하나씩 적는다. 앞에 `[00:12]`나 `[U01]`이 있어도 된다.
 
 버튼 대신 명령으로도 처리할 수 있다. 출력된 실행 ID로 승인하거나(`approve`) 거절한다(`reject`). 프로그램을 껐다 켜도 이어진다.
@@ -89,6 +90,26 @@ uv run --project members/hyeongu python -m hyeongu.workflow.runner log <run_id>
 
 ```powershell
 uv run --project members/hyeongu python -m hyeongu.workflow.runner continue <run_id>
+```
+
+### Drive 연결 (선택)
+
+연결하지 않으면 저장만 건너뛰고 나머지는 그대로 동작한다. 연결하면 등록이 끝난 회의마다 `Dispatch/프로젝트/날짜 회의 이름/`에 `대본.txt`와 녹음을 저장한다. 프로젝트가 없는 회의는 `Dispatch` 바로 아래에 저장한다. 실제 대화와 목소리가 저장되므로 폴더를 공유할 때 주의한다.
+
+1. Google Cloud에서 Google Drive API를 켠다.
+2. Google Auth Platform에서 앱을 만들고, 게시 상태는 테스트로 둔 채 저장할 계정을 테스트 사용자로 추가한다. 테스트 상태면 7일 뒤 연결이 끊기므로 5번을 다시 한다.
+3. 데스크톱 앱 OAuth 클라이언트를 만들어 JSON 파일을 저장소 밖에 내려받는다.
+4. `.env`의 `GOOGLE_DRIVE_TOKEN_FILE`에 토큰을 저장할 경로를 넣는다. 저장소 밖이어야 한다.
+5. 아래 명령을 실행하고 브라우저에서 저장할 계정으로 허락한다.
+
+```powershell
+uv run --project members/hyeongu python -m hyeongu.integrations.drive_login <클라이언트 JSON 경로>
+```
+
+저장하지 못해도 등록은 `SUCCEEDED`로 남고, 승인 메시지에 경고가 나온다. 아래 명령으로 다시 저장한다. 이미 올린 파일은 건너뛴다.
+
+```powershell
+uv run --project members/hyeongu python -m hyeongu.workflow.runner archive <run_id>
 ```
 
 ## 시험
@@ -132,6 +153,8 @@ load → extract → clean → verify → find_changes → wait_approval → exe
 - **apply_changes:** 승인한 변경을 `tasks` 테이블, Notion, Calendar에 반영한다. 제안한 뒤에 바뀐 업무와 사람이 고친 값은 덮어쓰지 않는다. 반영하지 못하면 되돌리지 않고 승인 메시지와 업무 메시지에 경고를 보여 준다.
 - **compensate:** 외부 서비스에 쓰다가 실패하면 Calendar 일정 → Notion 업무 → 회의 페이지 순서로 지운다. 모두 지우면 `COMPENSATED`, 사람이 고쳤거나 지우지 못한 것이 있으면 `MANUAL_REQUIRED`이고 승인 메시지에 남은 것과 직접 지우는 방법을 보여 준다.
 - **notify:** 채널에 업무 현황을, 연결된 담당자에게 DM을 보낸다.
+
+그래프가 `SUCCEEDED`로 끝난 뒤, Google 계정을 연결했으면 회의 파일을 Drive에 저장한다. 만들 파일의 ID를 먼저 받아 `external_items`에 적으므로, 다시 해도 같은 파일이 두 개 생기지 않는다.
 
 설계 이유는 [docs/decisions.md](docs/decisions.md)에 있다.
 

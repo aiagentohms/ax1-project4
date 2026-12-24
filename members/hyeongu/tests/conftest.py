@@ -127,6 +127,7 @@ def services(monkeypatch: pytest.MonkeyPatch, llm: FakeLLM) -> FakeServices:
         "notion_meeting_db_id": MEETING_DB,
         "google_service_account_file": "none.json",
         "google_calendar_id": CALENDAR_ID,
+        "google_drive_token_file": None,  # test_drive.py에서만 연결한다
         "slack_bot_token": SecretStr("fake-slack-token"),
         "slack_signing_secret": SecretStr("fake-signing-secret"),
         "slack_channel_id": "C0TEST",

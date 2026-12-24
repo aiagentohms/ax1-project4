@@ -7,9 +7,15 @@ from uuid import UUID
 from hyeongu.core.audit import write_log
 from hyeongu.core.config import settings
 from hyeongu.core.db import Pool
+from hyeongu.core.meetings import find_same_meetings
 from hyeongu.core.runs import get_run
 from hyeongu.core.tasks import Task, edit_task, get_task, list_open_tasks, task_lock
-from hyeongu.extraction.changes import check_changes, check_repeats, find_changes_with_llm
+from hyeongu.extraction.changes import (
+    check_changes,
+    check_repeats,
+    find_changes_with_llm,
+    split_same_meeting,
+)
 from hyeongu.extraction.llm import ExtractionError
 from hyeongu.integrations.slack_views import APPLIED
 from hyeongu.models import Extraction, Meeting, TaskChange
@@ -30,6 +36,8 @@ def find_changes(
     if not tasks:
         return [], {}, None
 
+    same_runs = {same["run_id"] for same in find_same_meetings(pool, run_id)}
+
     for attempt in range(1, settings.max_attempts + 1):
         if attempt > 1:
             time.sleep(2 ** (attempt - 1))  # 2초, 4초
@@ -46,8 +54,10 @@ def find_changes(
 
         items = extraction.action_items
         changes, dropped = check_changes(proposed.changes, tasks, items, meeting)
-        repeats, not_same = check_repeats(proposed.repeats, changes, tasks, items)
-        log_call(pool, run_id, attempt, call, dropped=dropped + not_same)
+        changes, unchanged, moved = split_same_meeting(changes, tasks, same_runs)
+        again = [*unchanged, *proposed.repeats]
+        repeats, not_same = check_repeats(again, changes, tasks, items, same_runs)
+        log_call(pool, run_id, attempt, call, dropped=dropped + moved + not_same)
 
         return changes, repeats, None
 

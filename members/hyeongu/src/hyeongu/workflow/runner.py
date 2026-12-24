@@ -15,13 +15,14 @@ from hyeongu.core.audit import write_log
 from hyeongu.core.config import settings
 from hyeongu.core.db import Pool, create_checkpointer, open_pool
 from hyeongu.core.runs import change_status, create_run, get_run, get_status, run_lock
-from hyeongu.integrations import calendar, notion, slack
+from hyeongu.integrations import calendar, drive, notion, slack
 from hyeongu.workflow.approval import (
     choice_error,
     find_approval,
     refresh_approval,
     send_approval,
 )
+from hyeongu.workflow.archive import archive
 from hyeongu.workflow.changes import default_excluded
 from hyeongu.workflow.graph import build_graph
 from hyeongu.workflow.state import Context
@@ -263,6 +264,8 @@ def resume(
                 if decision == "approve":  # 거절은 위에서 이미 끝난 상태로 그렸다
                     refresh_approval(pool, run_id, load_state(pool, run_id))
 
+            save_to_drive(pool, run_id)
+
         return accepted, get_status(pool, run_id)
 
 
@@ -290,6 +293,7 @@ def continue_run(run_id: UUID, actor: str) -> tuple[bool, str | None]:
 
             if status in WRITING:
                 continue_writing(pool, run_id, status)
+                save_to_drive(pool, run_id)
                 return True, get_status(pool, run_id)
 
             report = continue_analysis(pool, run_id)
@@ -297,6 +301,26 @@ def continue_run(run_id: UUID, actor: str) -> tuple[bool, str | None]:
         report()  # 승인 메시지는 잠금을 푼 뒤에 보낸다
 
         return True, get_status(pool, run_id)
+
+
+def save_to_drive(pool: Pool, run_id: UUID) -> bool:
+    """등록을 끝냈으면 회의 파일을 Drive에 저장하고 승인 메시지에 결과를 적는다.
+
+    녹음은 올리는 데 오래 걸리므로 `등록 완료`를 먼저 보여 준 뒤에 부른다.
+    """
+    if get_status(pool, run_id) != "SUCCEEDED" or not drive.is_connected():
+        return False
+
+    saved = archive(pool, run_id)
+    refresh_approval(pool, run_id, load_state(pool, run_id))
+
+    return saved
+
+
+def archive_again(run_id: UUID) -> bool:
+    """Drive에 저장하지 못한 회의를 다시 저장한다. 이미 올린 파일은 다시 올리지 않는다."""
+    with open_pool() as pool, run_lock(pool, run_id) as locked:
+        return locked and save_to_drive(pool, run_id)
 
 
 def continue_writing(pool: Pool, run_id: UUID, status: str) -> None:
@@ -393,6 +417,8 @@ if __name__ == "__main__":
         case ["continue", run_id]:
             accepted, status = continue_run(UUID(run_id), actor="cli")
             print("처리함" if accepted else "처리하지 않음", status)
+        case ["archive", run_id]:
+            print("저장함" if archive_again(UUID(run_id)) else "저장하지 않음")
         case ["log", run_id]:
             show_log(UUID(run_id))
         case _:
@@ -400,4 +426,5 @@ if __name__ == "__main__":
             print("        resume <run_id> <approve|reject>")
             print("        notify <run_id>")
             print("        continue <run_id>")
+            print("        archive <run_id>")
             print("        log <run_id>")
