@@ -1,0 +1,73 @@
+{
+  "meeting_id": "P1",
+  "input_mode": "transcript",
+  "action_items": [
+    {
+      "task": "회사 앞 한식집에 열네 명 점심 예약하기",
+      "owner": "임준혁",
+      "due": "2027-02-05",
+      "status": "확정",
+      "evidence": "식당 예약은 제가 2월 5일 금요일까지 해 두겠습니다. 회사 앞 한식집에 큰 방이 있어요."
+    },
+    {
+      "task": "다른 신입 사원에게 못 먹는 음식이 있는지 확인하기",
+      "owner": "배수현",
+      "due": "2027-02-10",
+      "status": "확정",
+      "evidence": "한 분은 제가 면접 때 뵀는데, 해산물 알레르기가 있다고 하셨어요. 다른 한 분은 모르겠네요. / 그럼 그분께는 제가 여쭤볼게요. 입사 서류 때문에 어차피 연락드려야 해서, 2월 10일 수요일까지 확인하겠습니다."
+    }
+  ],
+  "decisions": [
+    {
+      "text": "환영 점심 장소를 회사 앞 한식집으로 정함.",
+      "evidence": "거기 좋아요. 지난번에 갔을 때 조용하고 음식도 빨리 나왔어요. / 그럼 장소는 회사 앞 한식집으로 정할게요. 혹시 못 드시는 음식이 있는지도 알아야 하는데요. / 네, 그 정도면 식당에서도 충분히 맞춰 줄 거예요."
+    }
+  ],
+  "open_items": [],
+  "run": {
+    "member": "youngmin",
+    "trial": 1,
+    "practice": true,
+    "eval_set_version": "1.1",
+    "workflow_version": "d8ac6d7",
+    "started_at": "2026-12-24T10:42:53.294387+09:00",
+    "finished_at": "2026-12-24T10:42:57.690372+09:00",
+    "models": [
+      {
+        "step": "extract",
+        "provider": "openai",
+        "model": "gpt-6-luna",
+        "version": "gpt-6-luna",
+        "params": null,
+        "effort": "medium"
+      }
+    ],
+    "metrics": {
+      "total_seconds": 4.396,
+      "stt_seconds": null,
+      "llm_calls": 1,
+      "input_tokens": 2186,
+      "output_tokens": 614,
+      "cost_usd": 0.00058,
+      "usage": [
+        {
+          "step": "extract",
+          "kind": "llm",
+          "provider": "openai",
+          "model": "gpt-6-luna",
+          "type": "ok",
+          "calls": 1,
+          "input_tokens": 2186,
+          "output_tokens": 614,
+          "cost_usd": 0.00058017
+        }
+      ]
+    },
+    "audio_split": null,
+    "final_status": "PLANNED",
+    "approval": null,
+    "effects": [],
+    "errors": [],
+    "notes": ""
+  }
+}
