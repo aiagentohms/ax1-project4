@@ -61,9 +61,10 @@ LangGraph `StateGraph`에 다음 조건부 전이를 둔다. 같은 상태명이
 
 ### 로컬 전사 구현 범위
 
-- `speech_cli.py`가 직접 지정한 파일의 독립 실행만 시작한다. `workflow/speech.py`의 `SpeechBackend`는 API 방식에서도 공유할 경계이며, `workflow/speech_alignment.py`는 발화 정렬 정책을 맡는다. `integrations/local_speech/`의 이 저장소가 작성한 워커가 설치된 엔진과 가중치만 사용한다. 다른 앱의 코드·실행 파일·저장 데이터베이스는 필요하지 않다.
+- `speech_cli.py`는 직접 지정한 파일의 독립 실행을 시작한다. `--drive-transcribe`는 전사까지 명시적으로 안내한 별도 Slack 접수 정책을 켠다. `workflow/speech.py`의 `SpeechBackend`는 두 진입점과 향후 API 방식이 공유할 경계이며, `workflow/speech_alignment.py`는 발화 정렬을 맡는다. `integrations/local_speech/`의 워커는 설치된 엔진과 가중치만 사용한다.
 - 원본 바이트의 임시 사본과 해시를 만들고, 같은 16 kHz 모노 PCM을 Cohere와 DiariZen에 전달한다. 단어 구간과 화자 구간의 겹침이 충분하고 다른 화자와 경쟁하지 않을 때만 익명 라벨을 붙인다. 단어 시각으로 원문 전체를 설명할 수 없는 청크는 발화 시각·화자를 `null`로 두고 오디오 청크 범위만 별도로 남긴다. 화자 계정 매핑이나 LLM 후처리는 하지 않는다.
-- `storage/speech_audit.py`는 단일 SQLite의 별도 테이블에 단계별 시작·종료, 모델 이름, 오디오 길이·소요 시간과 오류 코드를 기록한다. 이 단계에는 제공사 청구나 토큰 수를 기록하지 않으며 `0`으로 간주하지 않는다. standalone `run_id`는 CLI 실행마다 새로 만든다. Drive 작업 선점 및 같은 `run_id`로 전사를 이어가는 멱등 실행은 위 착수 계약을 구현할 때 검증한다.
+- `drive_transcription_jobs`는 전사 승인에만 업로드 전 Drive ID와 Slack 원본 SHA-256을 예약한다. 변경 목록에서 원본을 확인하는 커밋 안에서 Drive 버전과 전사 큐를 기록하고 커서를 전진시킨다. `workflow/drive_transcription.py`의 별도 워커가 한 건을 선점한 뒤 비공개 폴더와 승인 원본의 ID·버전·다운로드 권한을 대조한다. 받은 바이트의 길이·SHA-256과 다운로드 뒤 버전까지 맞아야 모델을 호출한다. 이전 저장 전용 승인, 거절, 미매핑 파일, 재알림으로는 전사를 추가하지 않는다.
+- `storage/speech_audit.py`는 단일 SQLite에 단계별 시작·종료, 모델 이름, 오디오 길이·소요 시간과 오류 코드를 기록한다. 독립 CLI는 새 `run_id`를 만들고, Drive 연결은 접수의 같은 `run_id`를 다운로드·모델·결과 파일에 유지한다. 토큰과 청구가 제공되지 않으면 `0`으로 간주하지 않는다. 결과는 이 시험 범위에서 로컬에만 남기고, 원본 다운로드 파일과 추론용 임시 사본은 정리한다.
 
 ## 4. 외부 도구 계약과 복구
 
@@ -90,7 +91,7 @@ LangGraph `StateGraph`에 다음 조건부 전이를 둔다. 같은 상태명이
 | --- | --- |
 | Slack 접수 → Drive 원본 (**구현**) | 바로가기 재전송은 `trigger_id` 기반 키로 막는다. 별도 모달의 같은 `(workspace_id, Slack file_id)`는 최초 복사 예약에 연결하고 둘째 모달의 동일 파일 제출은 승인하지 않는다. `drive_duplicate_submissions`와 `DRIVE_DUPLICATE_SOURCE`로 중복 시도와 최초 실행을 연결한다. 같은 내용이라도 Slack에서 **새 파일 ID**가 생기는 재업로드는 이 중복 시험과 구분한다. |
 | 승인·재개 (**G1 구현, G2 설계**) | G1은 원래 `run_id`·모달·승인 정책을 검증하고 승인과 복사 예약을 같은 트랜잭션에 기록한다. G2는 `run_id`·승인 단계·현재 초안 버전으로 결정을 한 번 기록하고 동일 `thread_id`만 재개한다. 완료된 결정의 재전송, 권한 없는 요청, 이전 버전은 다른 외부 효과를 시작하지 않는다. |
-| Drive 변경 → 전사 (**확인 구현, 전사 설계**) | 채널 ID와 메시지 번호는 전달 식별자일 뿐 파일 키가 아니다. 사전에 확보한 Drive ID를 기준으로 승인 파일과 폴더를 대조하고 확인 상태와 커서를 같이 커밋한다. 전사는 확인된 `run_id`·원본 ID/버전에 대해 하나의 작업 키만 쓰며, 알림 재수신을 신규 모델 호출로 바꾸지 않는다. |
+| Drive 변경 → 전사 (**로컬 전사 연결 구현**) | 채널 ID와 메시지 번호는 전달 식별자일 뿐 파일 키가 아니다. 확인된 `run_id`와 원본 Drive ID에 하나의 전사 작업을 고정한다. 버전이 바뀌면 자동 재전사하지 않는다. `QUEUED`만 선점할 수 있어 알림 재수신이나 워커 경합으로 모델을 추가 호출하지 않는다. 중단되어 남은 `RUNNING`이나 `FAILED`는 자동 재시도하지 않는다. |
 | Notion 생성·수정 (**설계**) | 이미 알면 `page_id`를 재조회한다. 신규 업무는 제한된 업무 DB의 `Automation Key`를 [속성 필터](https://developers.notion.com/reference/query-a-data-source)로 정확히 대조하고, 회의록에도 지정 대상 범위에서 조회할 수 있는 별도 키를 둔다. 이 키는 Notion의 유일성 보장이 아니다. 응답 유실 뒤 대상이 한 건이라는 근거가 없으면 다시 생성하지 않는다. |
 | Calendar 등록·수정 (**설계**) | 같은 달력과 논리 일정에 대해 [형식이 유효한 이벤트 `id`](https://developers.google.com/workspace/calendar/api/v3/reference/events/insert)를 첫 호출 전에 고정한다. 응답 유실·충돌 시 같은 `(calendar_id, event_id)`를 재조회하고 비공개 대조 키와 승인된 날짜·내용이 일치해야 완료한다. 충돌 응답만으로 성공으로 처리하지 않는다. |
 | Slack 검토·담당자 발송 (**설계**) | 검토 요청과 배정 통지는 다른 효과다. 발송 전에 승인된 수신 대화를 고정하고 발송 뒤 `channel`·`ts`를 저장한다. [허용된 이력 조회](https://docs.slack.dev/reference/methods/conversations.history/)에서 그 메시지나 비밀·개인정보 없는 대조 표식을 확인한다. [발송 API](https://docs.slack.dev/reference/methods/chat.postMessage/)의 문서화되지 않은 멱등성 보장에 기대지 않는다. 발송 여부나 수신자가 불명확하면 자동 재발송하지 않는다. |
@@ -113,7 +114,10 @@ LangGraph `StateGraph`에 다음 조건부 전이를 둔다. 같은 상태명이
 
 ## 6. 검증 계획과 미정 항목
 
-Drive 테스트 모드의 SQLite에는 승인에 연결된 `drive_copy_jobs`, 중복 시도를 연결하는 `drive_duplicate_submissions`, 채널·토큰 검증값·만료·커서의 `drive_watches`를 둔다. Slack과 Drive는 ngrok HTTPS 호스트를 공유하고 콜백 경로를 분리한다. Drive 초기 `sync`는 복사 증빙이 아니며, 승인된 원본 조회와 커서 커밋이 끝나야 `DRIVE_CHANGE_CONFIRMED`를 기록한다. 수동 구독 등록·중지는 [실행 방법](../README.md#google-drive-테스트-접수-모드)을 따른다. 기존 Slack 전용 모드의 제출·명시적 거절은 테스트 워크스페이스에서 확인했고, **Drive 업로드와 Google 콜백 왕복은 대체 API·로컬 시험까지만 확인했다.** 자동 갱신과 주기적 누락 회수, 전사 작업 등록은 아직 하지 않는다.
+Drive 테스트 모드의 SQLite에는 승인에 연결된 `drive_copy_jobs`, 중복 시도를 연결하는 `drive_duplicate_submissions`, 채널·토큰 검증값·만료·커서의 `drive_watches`를 둔다. Slack과 Drive는 ngrok HTTPS 호스트를 공유하고 콜백 경로를 분리한다. Drive 초기 `sync`는 복사 증빙이 아니다. 수동 구독 등록·중지는 [실행 방법](../README.md#google-drive-테스트-접수-모드)을 따른다. 기존 저장 전용 테스트에서는 실제 승인 원본의 저장·변경 확인과 명시적 거절을 확인했다. 새 전사 정책은 아래 두 범위에서 확인했다. 자동 구독 갱신과 주기적 누락 회수는 아직 하지 않는다.
+
+- **대체 Slack·Drive + 실제 로컬 엔진:** 승인·알림을 재전송해도 원본 복사·다운로드·전사 작업이 각 한 번이고, 거절된 실행은 원본을 쓰지 않았다.
+- **실제 테스트 Slack·Drive + 실제 로컬 엔진:** 합성 녹음 한 건을 새로 승인해 비공개 원본 저장·변경 확인·다운로드·전사를 동일한 `run_id`로 확인했다. 로컬 JSON과 TXT에 발화 시각이 있는 구간 7개, 익명 화자 2개가 나왔다. 완료 후 Drive 재조회에서 파일 ID·폴더·권한과 SHA-256이 일치했다. 완료 뒤의 메타데이터 버전 증가와 전사에 사용한 원본 바이트는 구분하며, 다운로드 전후의 확인 버전 대조는 유지한다. 실제 재전송은 이 시험의 검증 범위가 아니다.
 
 [공통 완료 기준](completion-criteria.md)을 변경하지 않는다. T1~T8을 각각 1회 이상 시험할 계획이며 입력·예상 상태/외부 효과/보상 여부를 먼저 고정한다. 한 E2E에서 Slack·Drive·Notion·Calendar를 업무에 사용하며, 서로 다른 **최소 3종의 실제 테스트 서비스 요청·응답과 업무 결과, 최소 2종의 사람 승인 뒤 실제 변경** 증빙 기준을 유지한다. 같은 서비스의 여러 API, 모델 API, 내부 저장소와 Mock으로 이 기준을 대신하지 않는다.
 

@@ -2,6 +2,7 @@
 
 import argparse
 import json
+from contextlib import nullcontext
 from functools import partial
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -11,11 +12,15 @@ from socketserver import BaseServer
 
 from .config import DRIVE_NOTIFICATION_PATH, LOOPBACK, DriveSettings, Settings, SlackSettings
 from .integrations.drive import DriveOAuth, GoogleDriveAPI
+from .integrations.local_speech.arguments import add_engine_arguments, engine_config
+from .integrations.local_speech.backend import LocalSpeechBackend
 from .integrations.slack import SlackWebAPI
 from .storage.drive_intake import DriveStore
 from .storage.slack_intake import IntakeStore
 from .workflow.drive_intake import DRIVE_HEADERS, DriveFeed, DriveIntake
+from .workflow.drive_transcription import DriveTranscriber
 from .workflow.slack_intake import SlackIntake
+from .workflow.speech import SpeechError
 
 _MAX_CALLBACK_BYTES = 128 * 1024
 
@@ -114,21 +119,32 @@ def create_server(
     return ThreadingHTTPServer((LOOPBACK, settings.port), partial(_Handler, intake=intake, drive_feed=drive_feed))
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     defaults = Settings(project_dir=Path.cwd())
     parser = argparse.ArgumentParser(description="팀원용 로컬 상태 확인 서버")
     parser.add_argument("--port", type=int, default=defaults.port, help="로컬 포트 (0은 자동 할당)")
     parser.add_argument("--slack-intake", action="store_true", help=".env를 읽어 Slack 접수 콜백 활성화")
     parser.add_argument("--drive-intake", action="store_true", help="승인된 Drive 테스트 복사와 변경 알림 활성화")
-    args = parser.parse_args()
+    parser.add_argument("--drive-transcribe", action="store_true", help="별도로 승인된 Drive 원본의 로컬 전사 활성화")
+    add_engine_arguments(parser)
+    args = parser.parse_args(argv)
     if not 0 <= args.port <= 65535:
         parser.error("--port는 0~65535 사이여야 합니다.")
     if args.drive_intake and not args.slack_intake:
         parser.error("--drive-intake에는 --slack-intake가 필요합니다.")
+    if args.drive_transcribe and not args.drive_intake:
+        parser.error("--drive-transcribe에는 --drive-intake가 필요합니다.")
+    backend = None
+    if args.drive_transcribe:
+        try:
+            backend = LocalSpeechBackend(engine_config(args))
+        except SpeechError as error:
+            parser.error(f"로컬 전사 설정을 확인해 주세요: {error.code}")
 
     settings = Settings(project_dir=defaults.project_dir, port=args.port)
     intake = None
     drive_feed = None
+    transcriber = None
     if args.slack_intake:
         env = settings.project_dir / ".env"
         try:
@@ -141,11 +157,16 @@ def main() -> None:
         if drive_settings is not None and drive_api is not None:
             store = DriveStore(settings.sqlite_path)
             drive_feed = DriveFeed(store, drive_api, drive_settings.folder_id)
-            intake = SlackIntake(slack, store, slack_api,
-                                 drive=DriveIntake(store, slack_api, drive_api, drive_settings.folder_id))
+            drive_intake = DriveIntake(store, slack_api, drive_api, drive_settings.folder_id,
+                                       transcribe=backend is not None)
+            intake = SlackIntake(slack, store, slack_api, drive=drive_intake)
+            if backend is not None:
+                transcriber = DriveTranscriber(store, drive_api, drive_settings.folder_id, backend,
+                                               runtime_dir=settings.runtime_dir)
         else:
             intake = SlackIntake(slack, IntakeStore(settings.sqlite_path), slack_api)
-    with create_server(settings, intake, drive_feed=drive_feed) as server:
+    lifecycle = transcriber.running() if transcriber is not None else nullcontext()
+    with create_server(settings, intake, drive_feed=drive_feed) as server, lifecycle:
         print(f"로컬 상태 확인: http://{LOOPBACK}:{server.server_port}/health", flush=True)
         try:
             server.serve_forever()

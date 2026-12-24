@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from io import BytesIO
 from pathlib import Path
 from threading import Lock
-from typing import Any, Protocol
+from typing import Any, BinaryIO, Protocol
 
 import google_auth_httplib2
 import httplib2
@@ -14,7 +14,7 @@ from dotenv import dotenv_values
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
-from googleapiclient.http import MediaIoBaseUpload
+from googleapiclient.http import MediaIoBaseDownload, MediaIoBaseUpload
 
 from ..config import DRIVE_FILE_SCOPE, external_drive_env
 
@@ -22,7 +22,11 @@ GOOGLE_TOKEN_URI = "https://oauth2.googleapis.com/token"
 RUN_PROPERTY = "meetingIntakeRun"
 _SANDBOX_PROPERTY = "meetingIntakeSandbox"
 _FOLDER_MIME = "application/vnd.google-apps.folder"
-_FILE_FIELDS = "id,parents,mimeType,size,trashed,shared,ownedByMe,appProperties,capabilities(canAddChildren)"
+_FILE_FIELDS = (
+    "id,parents,mimeType,size,trashed,shared,ownedByMe,appProperties,version,sha256Checksum,"
+    "capabilities(canAddChildren,canDownload)"
+)
+_DOWNLOAD_CHUNK_BYTES = 8 * 1024 * 1024
 # https://developers.google.com/workspace/drive/api/reference/rest/v3/changes/watch
 _MY_DRIVE_CHANGES = {"restrictToMyDrive": True, "includeItemsFromAllDrives": False, "supportsAllDrives": False}
 
@@ -33,6 +37,28 @@ class DriveRequestError(RuntimeError):
     def __init__(self, message: str, *, status: int | None = None) -> None:
         super().__init__(message)
         self.status = status
+
+
+def recording_suffix(mime: str) -> str:
+    if mime == "audio/mpeg":
+        return ".mp3"
+    return ".m4a" if "m4a" in mime or mime == "audio/mp4" else ".wav"
+
+
+class _BoundedDownload:
+    def __init__(self, output: BinaryIO, size: int) -> None:
+        self.output = output
+        self.size = size
+        self.written = 0
+
+    def write(self, chunk: bytes) -> int:
+        if self.written + len(chunk) > self.size:
+            raise DriveRequestError("Drive 원본이 승인된 크기를 초과했습니다.")
+        written = self.output.write(chunk)
+        if written != len(chunk):
+            raise DriveRequestError("Drive 원본을 임시 파일에 기록하지 못했습니다.")
+        self.written += written
+        return written
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,6 +73,7 @@ class DriveAPI(Protocol):
     def generate_file_id(self) -> str: ...
     def get_file(self, file_id: str) -> dict[str, object] | None: ...
     def upload_original(self, file_id: str, folder_id: str, run_id: str, mime: str, audio: bytes) -> None: ...
+    def download_original(self, file_id: str, output: BinaryIO, *, size: int) -> None: ...
     def start_cursor(self) -> str: ...
     def watch(self, cursor: str, channel_id: str, token: str, address: str, expiration_ms: int) -> tuple[str, int]: ...
     def stop_watch(self, channel_id: str, resource_id: str) -> None: ...
@@ -156,12 +183,27 @@ class GoogleDriveAPI:
 
     def upload_original(self, file_id: str, folder_id: str, run_id: str, mime: str, audio: bytes) -> None:
         # https://developers.google.com/workspace/drive/api/guides/manage-uploads#pre-generated-ids
-        extension = "mp3" if mime == "audio/mpeg" else "m4a" if "m4a" in mime or mime == "audio/mp4" else "wav"
-        metadata = {"id": file_id, "name": f"recording-{run_id}.{extension}", "parents": [folder_id],
+        metadata = {"id": file_id, "name": f"recording-{run_id}{recording_suffix(mime)}", "parents": [folder_id],
                     "mimeType": mime, "appProperties": {RUN_PROPERTY: run_id}}
         with BytesIO(audio) as content, self._service() as api:
             media = MediaIoBaseUpload(content, mimetype=mime, chunksize=8 * 1024 * 1024, resumable=True)
             api.files().create(body=metadata, media_body=media, fields="id").execute(num_retries=0)
+
+    def download_original(self, file_id: str, output: BinaryIO, *, size: int) -> None:
+        # https://developers.google.com/workspace/drive/api/guides/manage-downloads#download-content
+        if type(size) is not int or size <= 0:
+            raise DriveRequestError("승인된 원본 크기가 유효하지 않습니다.")
+        bounded = _BoundedDownload(output, size)
+        with self._service() as api:
+            request = api.files().get_media(fileId=file_id, supportsAllDrives=False)
+            media = MediaIoBaseDownload(bounded, request, chunksize=_DOWNLOAD_CHUNK_BYTES)
+            for _ in range((size + _DOWNLOAD_CHUNK_BYTES - 1) // _DOWNLOAD_CHUNK_BYTES + 1):
+                _, done = media.next_chunk(num_retries=0)
+                if done:
+                    if bounded.written != size:
+                        raise DriveRequestError("Drive 다운로드 길이가 승인된 크기와 다릅니다.")
+                    return
+        raise DriveRequestError("제한한 청크 수 안에 Drive 원본을 받지 못했습니다.")
 
     def start_cursor(self) -> str:
         # https://developers.google.com/workspace/drive/api/reference/rest/v3/changes/getStartPageToken

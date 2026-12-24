@@ -3,6 +3,7 @@
 import json
 import unittest
 from dataclasses import replace
+from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -14,7 +15,7 @@ from httplib2 import Response
 
 from jeonggi_workflow.config import DRIVE_FILE_SCOPE
 from jeonggi_workflow.drive_setup import _authorize
-from jeonggi_workflow.integrations.drive import ChangePage, DriveOAuth, GoogleDriveAPI, GOOGLE_TOKEN_URI
+from jeonggi_workflow.integrations.drive import ChangePage, DriveOAuth, DriveRequestError, GoogleDriveAPI, GOOGLE_TOKEN_URI
 from jeonggi_workflow.integrations.slack import SlackFile, SlackRequestError, SlackWebAPI
 
 
@@ -36,7 +37,8 @@ class _Transport:
             payload = body.read()
         self.calls.append((method, uri, payload, {key.lower(): value for key, value in (headers or {}).items()}))
         status, result, response_headers = self._replies.pop(0)
-        return Response({"status": str(status), "content-type": "application/json", **response_headers}), json.dumps(result).encode()
+        content = result if isinstance(result, bytes) else json.dumps(result).encode()
+        return Response({"status": str(status), "content-type": "application/json", **response_headers}), content
 
     def close(self) -> None:
         self.closed = True
@@ -98,6 +100,23 @@ class GoogleDriveAdapterTests(unittest.TestCase):
                                                         "token": "fixture-token", "expiration": "9000"})
         self.assertEqual(parse_qs(urlsplit(page.calls[0][1]).query)["pageToken"], ["start"])
         self.assertEqual(json.loads(stop.calls[0][2]), {"id": "channel-id", "resourceId": "resource-id"})
+
+    def test_download_reads_only_exact_original_and_rejects_excess_bytes(self) -> None:
+        media = _Transport([(200, b"audio", {"content-length": "5"})])
+        excess = _Transport([(200, b"too big", {"content-length": "7"})])
+        with patch("jeonggi_workflow.integrations.drive.httplib2.Http", side_effect=(self.token, media, excess)):
+            output = BytesIO()
+            self.api.download_original("exact-id", output, size=5)
+            self.assertEqual(output.getvalue(), b"audio")
+            rejected = BytesIO()
+            with self.assertRaises(DriveRequestError):
+                self.api.download_original("exact-id", rejected, size=5)
+            self.assertEqual(rejected.getvalue(), b"")
+        method, uri, _, headers = media.calls[0]
+        self.assertEqual((method, urlsplit(uri).path), ("GET", "/drive/v3/files/exact-id"))
+        self.assertEqual(parse_qs(urlsplit(uri).query)["alt"], ["media"])
+        self.assertEqual(headers["authorization"], "Bearer test-access")
+        self.assertTrue(media.closed and excess.closed)
 
 
 class SlackDownloadTests(unittest.TestCase):

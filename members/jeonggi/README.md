@@ -75,6 +75,25 @@ PYTHONPATH=src .venv/Scripts/python.exe -m jeonggi_workflow.speech_cli \
 - `transcript.json`에는 밀리초 구간, 익명 화자, 텍스트와 타임스탬프 근거를, `transcript.txt`에는 `[시작 시각] 화자: 내용`을 기록합니다. 정렬되지 않은 텍스트는 버리지 않고 발화 시각을 미확인으로 남깁니다. `Speaker 1` 같은 라벨은 사람 이름이나 계정이 아닙니다. 이 결과는 공용 평가 결과 JSON이 아닙니다.
 - 동일 SQLite의 `speech_audit_events`에 `run_id`, 입력 SHA-256, 단계·모델, 시간·길이와 실패 코드를 남깁니다. 녹음과 전사 원문은 감사 DB에 복제하지 않으며, 검증 실행은 `--audit-db`와 `--scratch-dir`로 결과 폴더 바깥의 경로를 지정할 수 있습니다. 임시 PCM은 실행 후 지웁니다. 모델 가중치·녹음·전사 결과 파일을 커밋하지 않습니다.
 
+### Drive 원본 → 로컬 전사 테스트 모드
+
+위 [Drive 테스트 구독](#google-drive-테스트-접수-모드)과 동일한 테스트 계정·비공개 폴더를 사용합니다. 기존 서버 대신 아래처럼 `--drive-transcribe`와 로컬 모델 경로를 함께 지정합니다. 모달에서 전사까지 명시적으로 승인하는 **새 접수**만 대상입니다. 기존 저장 전용 승인, 거절, 일반 Drive 업로드는 전사를 시작하지 않습니다.
+
+```bash
+PYTHONPATH=src .venv/Scripts/python.exe -m jeonggi_workflow.server \
+  --port 8000 --slack-intake --drive-intake --drive-transcribe \
+  --cohere-python "D:/models/cohere/.venv/Scripts/python.exe" \
+  --cohere-model "D:/models/cohere/model" \
+  --diarizen-root "D:/models/diarizen" --diarizen-image "local/diarizen-test:s80" \
+  --language auto
+```
+
+1. 테스트 HTTPS와 Drive 구독을 확인하고, 승인 계정으로 새 Slack 모달에 합성 녹음 한 건을 첨부합니다. **Drive 저장 및 로컬 전사 승인**을 선택해 제출합니다.
+2. `.runtime/state.sqlite3`에서 동일 `run_id`의 `DRIVE_CHANGE_CONFIRMED` → `DRIVE_TRANSCRIPTION_QUEUED` → `DRIVE_TRANSCRIPTION_STARTED` → `DRIVE_TRANSCRIPTION_SUCCEEDED`를 확인합니다. `drive_transcription_jobs`에는 원본 Drive ID와 확인된 버전이 한 건 남고, `speech_audit_events`의 다운로드·엔진 기록도 같은 `run_id`를 사용합니다.
+3. `.runtime/transcripts/<run_id>/`의 `transcript.json`, `transcript.txt`를 확인합니다. 변경 알림 재수신에도 작업과 결과가 늘지 않아야 합니다. 전사 원문을 Drive로 다시 올리거나 외부 모델 API·LLM·게시 서비스에 보내지 않습니다.
+
+원본의 폴더·권한·버전·바이트가 대조되지 않거나 모델이 실패하면 실패 코드를 남기고 재시도하지 않습니다. 서버 재시작 시 `QUEUED`는 이어서 처리할 수 있지만 강제 종료로 남은 `RUNNING`은 자동 재실행하지 않습니다. 정상 종료는 진행 중인 작업을 마친 뒤 종료합니다. 시험이 끝나면 구독과 테스트 터널을 닫고, 시험 녹음 및 전사 결과를 커밋하지 않습니다.
+
 ## 도구와 기술
 
 - 현재: Python(`http.server`, `sqlite3`, `unittest`), Slack·Google Drive 공식 Python SDK, Google OAuth Desktop 인증, `python-dotenv`, 로컬 Cohere Transcribe 2.0·DiariZen.
@@ -90,4 +109,4 @@ PYTHONPATH=src .venv/Scripts/python.exe -m jeonggi_workflow.speech_cli \
 
 ## 아직 안 되는 것
 
-접수 서버의 파일 검사는 메타데이터와 받은 바이트 길이까지입니다. 로컬 전사 CLI는 독립 실행만 지원합니다. Drive 변경 후 자동 전사 착수와 전사 원문 보관, API 전사, LangGraph 실행/재개, 추출·게시 및 평가 CLI는 아직 연결하지 않았습니다.
+전사 원문을 Drive에 보관하는 기능, API 전사, LangGraph 실행/재개, 추출·게시 및 평가 CLI는 아직 연결하지 않았습니다.

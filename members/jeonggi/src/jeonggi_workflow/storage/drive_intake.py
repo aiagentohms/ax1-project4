@@ -8,9 +8,12 @@ from time import time
 
 from .slack_intake import IntakeRun, IntakeStore
 
+_TRANSCRIPTION_POLICY = "drive-local-transcription-sandbox-v1"
 
-def drive_policy(folder_id: str) -> str:
-    return f"drive-intake-sandbox-v1:{folder_id}"
+
+def drive_policy(folder_id: str, *, transcribe: bool = False) -> str:
+    version = _TRANSCRIPTION_POLICY if transcribe else "drive-intake-sandbox-v1"
+    return f"{version}:{folder_id}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,6 +26,13 @@ class CopyJob:
     size: int
     status: str
     drive_file_id: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class DriveTranscriptionJob:
+    copy: CopyJob
+    drive_version: str
+    source_sha256: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,9 +49,9 @@ class Watch:
         return bool(self.channel_id and self.resource_id and self.expires_at > time())
 
 
-_JOB_COLUMNS = """SELECT j.run_id, j.folder_id, r.file_id AS slack_file_id, r.user_id,
-                         j.mime_type, j.size, j.status, j.drive_file_id
-                  FROM drive_copy_jobs j JOIN slack_intake_runs r ON r.run_id = j.run_id"""
+_JOB_FIELDS = "j.run_id, j.folder_id, r.file_id AS slack_file_id, r.user_id, j.mime_type, j.size, j.status, j.drive_file_id"
+_JOB_SOURCE = "FROM drive_copy_jobs j JOIN slack_intake_runs r ON r.run_id = j.run_id"
+_JOB_COLUMNS = f"SELECT {_JOB_FIELDS} {_JOB_SOURCE}"
 
 
 class DriveStore(IntakeStore):
@@ -74,12 +84,24 @@ class DriveStore(IntakeStore):
                     resource_id TEXT,
                     expires_at REAL NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS drive_transcription_jobs (
+                    run_id TEXT PRIMARY KEY REFERENCES drive_copy_jobs(run_id),
+                    drive_file_id TEXT NOT NULL UNIQUE,
+                    source_sha256 TEXT NOT NULL CHECK (length(source_sha256) = 64 AND source_sha256 NOT GLOB '*[^0-9a-f]*'),
+                    drive_version TEXT,
+                    status TEXT NOT NULL CHECK (status IN ('AWAITING_CONFIRMATION', 'QUEUED', 'RUNNING', 'SUCCEEDED', 'FAILED')),
+                    queued_at REAL,
+                    started_at REAL,
+                    finished_at REAL,
+                    error_code TEXT
+                );
             """)
 
     def approve_copy(
         self, run: IntakeRun, *, folder_id: str, file_id: str, meeting_date: str, mime_type: str, size: int,
+        transcribe: bool = False,
     ) -> bool:
-        if run.policy_version != drive_policy(folder_id):
+        if run.policy_version != drive_policy(folder_id, transcribe=transcribe):
             return False
         with self._connect() as db:
             # 같은 쓰기 트랜잭션에서 접수 조건을 검증하고 중복이면 결정만 취소한다.
@@ -128,12 +150,23 @@ class DriveStore(IntakeStore):
             row = db.execute(_JOB_COLUMNS + " WHERE j.run_id = ?", (run_id,)).fetchone()
             return CopyJob(**dict(row))
 
-    def set_file_id(self, run_id: str, file_id: str) -> bool:
+    def set_file_id(self, run_id: str, file_id: str, *, source_sha256: str) -> bool:
         with self._connect() as db:
-            return bool(db.execute(
+            changed = db.execute(
                 """UPDATE drive_copy_jobs SET drive_file_id = ? WHERE run_id = ?
                    AND status = 'COPYING' AND drive_file_id IS NULL""", (file_id, run_id),
-            ).rowcount)
+            ).rowcount
+            if not changed:
+                return False
+            # 전사 승인 범위의 원본 해시도 업로드보다 먼저 고정한다. 저장 전용 승인에는 예약이 없다.
+            db.execute(
+                """INSERT INTO drive_transcription_jobs (run_id, drive_file_id, source_sha256, status)
+                   SELECT j.run_id, j.drive_file_id, ?, 'AWAITING_CONFIRMATION'
+                   FROM drive_copy_jobs j JOIN slack_intake_runs r ON r.run_id = j.run_id
+                   WHERE j.run_id = ? AND r.status = 'APPROVED' AND r.policy_version = (? || j.folder_id)""",
+                (source_sha256, run_id, f"{_TRANSCRIPTION_POLICY}:"),
+            )
+            return True
 
     def note_recheck(self, run_id: str) -> None:
         with self._connect() as db:
@@ -194,7 +227,7 @@ class DriveStore(IntakeStore):
                      resource_id = NULL, expires_at = 0 WHERE channel_id = ?""", (channel_id,),
             )
 
-    def advance_page(self, watch: Watch, next_cursor: str, jobs: Iterable[CopyJob]) -> bool:
+    def advance_page(self, watch: Watch, next_cursor: str, jobs: Iterable[tuple[CopyJob, str | None]]) -> bool:
         with self._connect() as db:
             # 파일 대조 결과와 커서를 함께 커밋해 누락 또는 재수신을 처리한다.
             moved = db.execute(
@@ -204,7 +237,7 @@ class DriveStore(IntakeStore):
             ).rowcount
             if not moved:
                 return False
-            for job in jobs:
+            for job, version in jobs:
                 row = db.execute(
                     """SELECT status FROM drive_copy_jobs WHERE run_id = ? AND folder_id = ?
                          AND drive_file_id = ? AND status IN ('COPYING', 'STORED', 'MANUAL_REQUIRED')""",
@@ -216,4 +249,53 @@ class DriveStore(IntakeStore):
                     self._event(db, job.run_id, "DRIVE_STORED", time())
                 db.execute("UPDATE drive_copy_jobs SET status = 'CONFIRMED' WHERE run_id = ?", (job.run_id,))
                 self._event(db, job.run_id, "DRIVE_CHANGE_CONFIRMED", time())
+                self._queue_transcription(db, job, version)
         return True
+
+    def _queue_transcription(self, db: sqlite3.Connection, job: CopyJob, version: str | None) -> None:
+        now = time()
+        status = "QUEUED" if version else "FAILED"
+        changed = db.execute(
+            """UPDATE drive_transcription_jobs SET status = ?, drive_version = ?, queued_at = ?,
+                      finished_at = ?, error_code = ?
+               WHERE run_id = ? AND drive_file_id = ? AND status = 'AWAITING_CONFIRMATION'""",
+            (status, version, now if version else None, None if version else now,
+             None if version else "drive_version_unavailable", job.run_id, job.drive_file_id),
+        ).rowcount
+        if changed:
+            self._event(db, job.run_id, f"DRIVE_TRANSCRIPTION_{status}", now)
+
+    def claim_transcription(self, folder_id: str) -> DriveTranscriptionJob | None:
+        with self._connect() as db:
+            row = db.execute(
+                f"""SELECT {_JOB_FIELDS}, t.drive_version, t.source_sha256 {_JOB_SOURCE}
+                    JOIN drive_transcription_jobs t ON t.run_id = j.run_id AND t.drive_file_id = j.drive_file_id
+                    WHERE t.status = 'QUEUED' AND t.drive_version IS NOT NULL AND j.status = 'CONFIRMED'
+                      AND j.folder_id = ? AND r.status = 'APPROVED' AND r.policy_version = ?
+                    ORDER BY t.queued_at, t.run_id LIMIT 1""", (folder_id, drive_policy(folder_id, transcribe=True)),
+            ).fetchone()
+            if row is None:
+                return None
+            now = time()
+            # 처리 중인 실행을 재시작으로 다시 실행하지 않는다. 선점 상태만 커밋하고 I/O를 시작한다.
+            changed = db.execute(
+                """UPDATE drive_transcription_jobs SET status = 'RUNNING', started_at = ?
+                   WHERE run_id = ? AND status = 'QUEUED'""", (now, row["run_id"]),
+            ).rowcount
+            if not changed:
+                return None
+            self._event(db, row["run_id"], "DRIVE_TRANSCRIPTION_STARTED", now)
+            data = dict(row)
+            version, source_sha256 = data.pop("drive_version"), data.pop("source_sha256")
+            return DriveTranscriptionJob(CopyJob(**data), version, source_sha256)
+
+    def finish_transcription(self, run_id: str, *, error_code: str | None = None) -> None:
+        now = time()
+        status = "SUCCEEDED" if error_code is None else "FAILED"
+        with self._connect() as db:
+            changed = db.execute(
+                """UPDATE drive_transcription_jobs SET status = ?, finished_at = ?, error_code = ?
+                   WHERE run_id = ? AND status = 'RUNNING'""", (status, now, error_code, run_id),
+            ).rowcount
+            if changed:
+                self._event(db, run_id, f"DRIVE_TRANSCRIPTION_{status}", now)

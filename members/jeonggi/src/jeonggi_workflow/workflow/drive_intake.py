@@ -1,6 +1,7 @@
 """승인된 원본 한 건을 복사하고 인증된 Drive 알림으로 변경을 확인한다."""
 
 import logging
+import re
 import sqlite3
 from collections.abc import Mapping
 from dataclasses import replace
@@ -25,7 +26,7 @@ _WATCH_SECONDS = 3600
 DRIVE_HEADERS = ("X-Goog-Channel-Id", "X-Goog-Channel-Token", "X-Goog-Resource-Id", "X-Goog-Resource-State")
 
 
-def _matches(item: dict[str, object] | None, job: CopyJob) -> bool:
+def matches_original(item: dict[str, object] | None, job: CopyJob) -> bool:
     properties = item.get("appProperties") if item else None
     return bool(
         item and item.get("id") == job.drive_file_id and item.get("parents") == [job.folder_id]
@@ -35,17 +36,26 @@ def _matches(item: dict[str, object] | None, job: CopyJob) -> bool:
     )
 
 
+def original_version(item: dict[str, object] | None) -> str | None:
+    # https://developers.google.com/workspace/drive/api/reference/rest/v3/files#File
+    version = item.get("version") if item else None
+    return version if isinstance(version, str) and re.fullmatch(r"[1-9][0-9]{0,18}", version) else None
+
+
 class DriveIntake:
-    def __init__(self, store: DriveStore, slack: SlackAudioSource, api: DriveAPI, folder_id: str) -> None:
+    def __init__(
+        self, store: DriveStore, slack: SlackAudioSource, api: DriveAPI, folder_id: str, *, transcribe: bool = False,
+    ) -> None:
         self.store = store
         self.folder_id = folder_id
+        self.transcribe = transcribe
         self._slack = slack
         self._api = api
         self._copy_lock = Lock()
 
     @property
     def policy(self) -> str:
-        return drive_policy(self.folder_id)
+        return drive_policy(self.folder_id, transcribe=self.transcribe)
 
     def ready(self) -> bool:
         watch = self.store.watch_for(self.folder_id)
@@ -53,7 +63,8 @@ class DriveIntake:
 
     def approve(self, run: IntakeRun, audio: SlackFile, meeting_date: str) -> bool:
         return self.store.approve_copy(run, folder_id=self.folder_id, file_id=audio.file_id,
-                                       meeting_date=meeting_date, mime_type=audio.mime_type, size=audio.size)
+                                       meeting_date=meeting_date, mime_type=audio.mime_type, size=audio.size,
+                                       transcribe=self.transcribe)
 
     def copy(self, run_id: str) -> None:
         # ACK 뒤에만 실행한다. DB 선점은 중복 제출에서 같은 작업을 한 번만 허용한다.
@@ -77,7 +88,7 @@ class DriveIntake:
             if len(audio) != job.size:
                 raise SlackRequestError("Slack 원본 길이가 접수 승인 때와 다릅니다.")
             file_id = self._api.generate_file_id()
-            if not self.store.set_file_id(job.run_id, file_id):
+            if not self.store.set_file_id(job.run_id, file_id, source_sha256=sha256(audio).hexdigest()):
                 raise DriveRequestError("업로드 전에 대상 Drive ID를 확보하지 못했습니다.")
             job = replace(job, drive_file_id=file_id)
             try:
@@ -85,7 +96,7 @@ class DriveIntake:
             except DriveRequestError:
                 # 타임아웃·충돌은 쓰기 미실행의 증거가 아니다. 예약한 ID만 재조회한다.
                 self.store.note_recheck(job.run_id)
-            stored = _matches(self._api.get_file(file_id), job)
+            stored = matches_original(self._api.get_file(file_id), job)
         except (DriveRequestError, SlackRequestError):
             _LOG.warning("승인된 원본의 복사 결과를 자동 확인하지 못했습니다.")
         finally:
@@ -157,11 +168,13 @@ class DriveFeed:
             page = self._api.changes(watch.cursor)
             if page.more and page.cursor == watch.cursor:
                 return HTTPStatus.SERVICE_UNAVAILABLE
-            jobs: list[CopyJob] = []
+            jobs: list[tuple[CopyJob, str | None]] = []
             for file_id in page.file_ids:
                 job = self._store.awaiting_file(watch.folder_id, file_id)
-                if job and _matches(self._api.get_file(file_id), job):
-                    jobs.append(job)
+                if job:
+                    metadata = self._api.get_file(file_id)
+                    if matches_original(metadata, job):
+                        jobs.append((job, original_version(metadata)))
             if not self._store.advance_page(watch, page.cursor, jobs):
                 return HTTPStatus.SERVICE_UNAVAILABLE
             if not page.more:

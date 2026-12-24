@@ -110,11 +110,14 @@ def _text(text: str) -> dict[str, str]:
     return {"type": "plain_text", "text": text}
 
 
-def intake_modal(run_id: str, *, drive_folder_id: str | None = None) -> dict[str, object]:
+def intake_modal(run_id: str, *, drive_folder_id: str | None = None, transcribe: bool = False) -> dict[str, object]:
     # https://docs.slack.dev/surfaces/modals/
     # https://docs.slack.dev/reference/block-kit/block-elements/file-input-element/
     # https://docs.slack.dev/reference/block-kit/block-elements/radio-button-group-element/
-    accept = {"text": _text("Drive에 저장 승인" if drive_folder_id else "녹음 접수"), "value": "accept"}
+    label = "Drive에 저장 승인" if drive_folder_id else "녹음 접수"
+    if drive_folder_id and transcribe:
+        label = "Drive 저장 및 로컬 전사 승인"
+    accept = {"text": _text(label), "value": "accept"}
     reject = {"text": _text("접수 거절"), "value": "reject"}
     choice: dict[str, object] = {"type": "radio_buttons", "action_id": ACTION_ID, "options": [accept, reject]}
     if not drive_folder_id:
@@ -127,6 +130,13 @@ def intake_modal(run_id: str, *, drive_folder_id: str | None = None) -> dict[str
         "합성 녹음만 첨부하세요. 파일 참조와 접수 결정만 로컬에 기록합니다. "
         "다운로드·Drive 저장·전사·알림은 하지 않습니다. 닫기는 접수 거절이 아닙니다."
     )
+    if drive_folder_id and transcribe:
+        scope = (
+            f"합성 녹음만 첨부하세요. 승인하면 이 파일을 비공개 Drive 테스트 폴더({drive_folder_id})에 "
+            "복사하고, 확인된 원본을 받아 이 컴퓨터에서 로컬 전사와 화자 분리를 진행합니다. "
+            "결과는 로컬에만 보관하며 모델 API 전송·게시·알림은 하지 않습니다. "
+            "거절하면 복사하거나 전사하지 않습니다. 닫기는 접수 거절이 아닙니다."
+        )
     return {
         "type": "modal",
         "callback_id": MODAL_ID,

@@ -122,7 +122,9 @@ class SlackIntake:
         # 대기 기록은 이미 커밋됐다. ACK 뒤 단기 trigger를 한 번만 사용한다.
         try:
             folder_id = self._drive.folder_id if self._drive else None
-            view_id = self._api.open_modal(trigger, intake_modal(run_id, drive_folder_id=folder_id))
+            view_id = self._api.open_modal(trigger, intake_modal(
+                run_id, drive_folder_id=folder_id, transcribe=bool(self._drive and self._drive.transcribe),
+            ))
             self._store.record_view(run_id, view_id)
         except (SlackRequestError, sqlite3.Error):
             _LOG.warning("Slack 접수 모달이 열린 것을 확인하지 못했습니다.")

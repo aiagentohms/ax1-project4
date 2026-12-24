@@ -6,11 +6,13 @@ import unittest
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from hashlib import sha256
 from http import HTTPStatus
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Barrier, Event, Thread
 from time import time
+from typing import BinaryIO
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import ProxyHandler, Request, build_opener
@@ -26,7 +28,9 @@ from jeonggi_workflow.integrations.slack import (
 from jeonggi_workflow.server import create_server
 from jeonggi_workflow.storage.drive_intake import DriveStore
 from jeonggi_workflow.workflow.drive_intake import DriveFeed, DriveIntake
+from jeonggi_workflow.workflow.drive_transcription import DriveTranscriber
 from jeonggi_workflow.workflow.slack_intake import CallbackResult, SlackIntake
+from jeonggi_workflow.workflow.speech import SpeechError, SpeechResult, StageTrace, TranscriptSegment
 
 _SETTINGS = SlackSettings("xoxb-test", "signing-test", "TTEST", "ATEST", "UTEST")
 _FOLDER = "private-sandbox"
@@ -56,6 +60,8 @@ class FakeSlack:
 class FakeDrive:
     def __init__(self) -> None:
         self.uploads: list[str] = []
+        self.downloads: list[str] = []
+        self.media: dict[str, bytes] = {}
         self.items: dict[str, dict[str, object]] = {}
         self.list_calls: list[str] = []
         self.pages: dict[str, ChangePage] = {}
@@ -66,6 +72,7 @@ class FakeDrive:
         self.invalid_folder = False
         self.fail_list = False
         self.on_upload: Callable[[str], None] | None = None
+        self.on_download: Callable[[str], None] | None = None
         self.on_watch: Callable[[], None] | None = None
         self.generated = 0
         self.watch_cursors: list[str] = []
@@ -89,11 +96,22 @@ class FakeDrive:
             "id": file_id, "parents": [folder_id], "mimeType": mime, "size": str(len(audio)),
             "trashed": False, "shared": False, "ownedByMe": True,
             "appProperties": {"meetingIntakeRun": run_id},
+            "version": "1", "capabilities": {"canDownload": True},
         }
+        self.media[file_id] = audio
         if self.on_upload:
             self.on_upload(file_id)
         if self.lose_upload_response:
             raise DriveRequestError("합성 응답 유실")
+
+    def download_original(self, file_id: str, output: BinaryIO, *, size: int) -> None:
+        self.downloads.append(file_id)
+        data = self.media[file_id]
+        if len(data) != size:
+            raise DriveRequestError("합성 다운로드 길이 불일치")
+        output.write(data)
+        if self.on_download:
+            self.on_download(file_id)
 
     def start_cursor(self) -> str:
         return "start"
@@ -115,7 +133,7 @@ class FakeDrive:
         return self.pages.get(cursor, ChangePage((), cursor, False))
 
 
-class DriveIntakeTests(unittest.TestCase):
+class DriveIntakeCase(unittest.TestCase):
     def setUp(self) -> None:
         tmp = TemporaryDirectory(prefix="drive-intake-tests-")
         self.addCleanup(tmp.cleanup)
@@ -179,6 +197,8 @@ class DriveIntakeTests(unittest.TestCase):
         return {"X-Goog-Channel-Id": self.drive.channel_id, "X-Goog-Channel-Token": self.drive.token,
                 "X-Goog-Resource-Id": self.drive.resource_id, "X-Goog-Resource-State": state}
 
+
+class DriveIntakeTests(DriveIntakeCase):
     def test_pending_rejected_and_previous_local_approval_do_not_write(self) -> None:
         self.feed.register_watch(_URL)
         old = self.open(local=True)
@@ -402,3 +422,177 @@ class DriveIntakeTests(unittest.TestCase):
                 worker.join(timeout=2)
         self.assertEqual(self.events(run)[-2:], ["DRIVE_STORED", "DRIVE_CHANGE_CONFIRMED"])
         self.assertEqual(self.drive.uploads, ["drive-file-1"])
+
+
+class FakeSpeech:
+    def __init__(self) -> None:
+        self.inputs: list[bytes] = []
+        self.before_result: Callable[[], None] | None = None
+
+    def produce(self, source: Path, workspace: Path, trace: StageTrace) -> SpeechResult:
+        self.inputs.append(source.read_bytes())
+        if self.before_result:
+            self.before_result()
+        return SpeechResult(1000, (TranscriptSegment(10, 200, "Speaker 1", "합성 테스트", "word"),))
+
+
+class DriveTranscriptionTests(DriveIntakeCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.feed.register_watch(_URL)
+        self.speech = FakeSpeech()
+        self.worker = self._new_worker(self.store)
+
+    def _new_worker(self, store: DriveStore) -> DriveTranscriber:
+        return DriveTranscriber(store, self.drive, _FOLDER, self.speech, runtime_dir=self.settings.runtime_dir)
+
+    def _enable(self) -> None:
+        self.intake = SlackIntake(_SETTINGS, self.store, self.slack, drive=DriveIntake(
+            self.store, self.slack, self.drive, _FOLDER, transcribe=True,
+        ))
+
+    def _change(self, *ids: str) -> None:
+        watch = self.store.watch_for(_FOLDER)
+        assert watch is not None
+        self.drive.pages[watch.cursor] = ChangePage(ids, watch.cursor + "-next", False)
+        self.assertEqual(self.feed.notify(self.headers()), 204)
+
+    def _accept_new(self) -> tuple[str, str]:
+        self._enable()
+        run = self.open()
+        self.approve_and_copy(run)
+        return run, self.drive.uploads[-1]
+
+    def _job(self, run_id: str) -> tuple[str, str | None, str | None] | None:
+        with closing(sqlite3.connect(self.store.path)) as db:
+            return db.execute("SELECT status, drive_version, error_code FROM drive_transcription_jobs WHERE run_id = ?",
+                              (run_id,)).fetchone()
+
+    def test_pending_rejected_or_storage_only_runs_never_start_transcription(self) -> None:
+        approved_storage_only = self.open()
+        self.approve_and_copy(approved_storage_only)
+        old_modal = self.open()
+        self._enable()
+        self.assertEqual(self.send(self.submission(old_modal)).status, 403)
+        rejected, pending = self.open(), self.open()
+        self.assertIn("로컬 전사", json.dumps(self.slack.views[-1], ensure_ascii=False))
+        self.assertEqual(self.send(self.submission(rejected, "reject")), CallbackResult())
+        self._change(self.drive.uploads[0], "unmapped-other-file")
+        self.assertIn("DRIVE_CHANGE_CONFIRMED", self.events(approved_storage_only))
+        self.assertFalse(self.worker.run_one())
+        self.assertEqual(self.drive.downloads, [])
+        self.assertTrue(all(self._job(run) is None for run in (approved_storage_only, old_modal, rejected, pending)))
+
+    def test_exact_confirmed_original_enqueues_once_and_can_be_claimed_after_reopen(self) -> None:
+        run, file_id = self._accept_new()
+        self.assertFalse(self.worker.run_one())
+        self.assertEqual(self.feed.notify(self.headers("sync")), 204)
+        self._change("unmapped-other-file")
+        self.assertEqual(self.drive.downloads, [])
+        self._change(file_id, file_id)
+        self._change(file_id)
+        self.assertEqual(self._job(run), ("QUEUED", "1", None))
+        another = self._new_worker(DriveStore(self.store.path))
+        with ThreadPoolExecutor(2) as workers:
+            claims = tuple(workers.map(lambda worker: worker.run_one(), (self.worker, another)))
+        self.assertEqual(sorted(claims), [False, True])
+        self.assertEqual(self._job(run), ("SUCCEEDED", "1", None))
+        self.assertEqual(self.drive.downloads, [file_id])
+        self.assertEqual(self.speech.inputs, [_AUDIO])
+        self.assertEqual(self.events(run)[-4:], ["DRIVE_CHANGE_CONFIRMED", "DRIVE_TRANSCRIPTION_QUEUED",
+                                                 "DRIVE_TRANSCRIPTION_STARTED", "DRIVE_TRANSCRIPTION_SUCCEEDED"])
+        out = self.settings.runtime_dir / "transcripts" / run
+        self.assertEqual(json.loads((out / "transcript.json").read_text(encoding="utf-8"))["run_id"], run)
+        self.assertTrue((out / "transcript.txt").is_file())
+        with closing(sqlite3.connect(self.store.path)) as db:
+            self.assertEqual(db.execute("SELECT DISTINCT run_id,input_sha256 FROM speech_audit_events").fetchall(),
+                             [(run, sha256(_AUDIO).hexdigest())])
+
+    def test_file_moved_before_processing_is_not_downloaded(self) -> None:
+        run, file_id = self._accept_new()
+        self._change(file_id)
+        self.drive.items[file_id]["parents"] = ["other-folder"]
+        self.assertTrue(self.worker.run_one())
+        self.assertEqual(self._job(run), ("FAILED", "1", "drive_original_changed"))
+        self.assertEqual((self.drive.downloads, self.speech.inputs), ([], []))
+
+    def test_same_length_replaced_bytes_are_not_transcribed(self) -> None:
+        run, file_id = self._accept_new()
+        self._change(file_id)
+        self.drive.media[file_id] = b"0" * len(_AUDIO)
+        self.assertTrue(self.worker.run_one())
+        self.assertEqual(self._job(run), ("FAILED", "1", "drive_audio_mismatch"))
+        self.assertEqual((self.drive.downloads, self.speech.inputs), ([file_id], []))
+        self.assertFalse((self.settings.runtime_dir / "transcripts" / run).exists())
+
+    def test_original_rechecked_after_download(self) -> None:
+        run, file_id = self._accept_new()
+        self._change(file_id)
+        self.drive.on_download = lambda target: self.drive.items[target].update(version="2")
+        self.assertTrue(self.worker.run_one())
+        self.assertEqual(self._job(run), ("FAILED", "1", "drive_original_changed"))
+        self.assertEqual(self.speech.inputs, [])
+
+    def test_model_failure_preserves_original_and_does_not_retry(self) -> None:
+        run, file_id = self._accept_new()
+        self._change(file_id)
+
+        def fail() -> None:
+            raise SpeechError("asr_timeout")
+
+        self.speech.before_result = fail
+        self.assertTrue(self.worker.run_one())
+        self._change(file_id)
+        self.assertFalse(self.worker.run_one())
+        self.assertEqual(self._job(run), ("FAILED", "1", "asr_timeout"))
+        self.assertEqual((self.drive.uploads, self.drive.downloads), ([file_id], [file_id]))
+        self.assertEqual(self.drive.media[file_id], _AUDIO)
+        self.assertFalse((self.settings.runtime_dir / "transcripts" / run).exists())
+
+    def test_queue_failure_rolls_back_the_cursor_and_confirmation(self) -> None:
+        run, file_id = self._accept_new()
+        with closing(sqlite3.connect(self.store.path)) as db, db:
+            db.execute("""CREATE TRIGGER fail_queue BEFORE UPDATE OF status ON drive_transcription_jobs
+                          WHEN NEW.status = 'QUEUED' BEGIN SELECT RAISE(ABORT, 'trial'); END""")
+        self.drive.pages["start"] = ChangePage((file_id,), "end", False)
+        self.assertEqual(self.feed.notify(self.headers()), 503)
+        watch = self.store.watch_for(_FOLDER)
+        assert watch is not None
+        self.assertEqual(watch.cursor, "start")
+        self.assertEqual(self._job(run), ("AWAITING_CONFIRMATION", None, None))
+        self.assertNotIn("DRIVE_CHANGE_CONFIRMED", self.events(run))
+        self.assertFalse(self.worker.run_one())
+        with closing(sqlite3.connect(self.store.path)) as db, db:
+            db.execute("DROP TRIGGER fail_queue")
+        self.assertEqual(self.feed.notify(self.headers()), 204)
+        self.assertEqual(self._job(run), ("QUEUED", "1", None))
+
+    def test_http_callbacks_return_while_the_separate_worker_is_transcribing(self) -> None:
+        run, file_id = self._accept_new()
+        entered, release = Event(), Event()
+
+        def wait_for_release() -> None:
+            entered.set()
+            if not release.wait(timeout=5):
+                raise SpeechError("fixture_wait_timeout")
+
+        self.speech.before_result = wait_for_release
+        self.drive.pages["start"] = ChangePage((file_id,), "again", False)
+        self.drive.pages["again"] = ChangePage((file_id,), "end", False)
+        with self.worker.running(), create_server(self.settings, self.intake, drive_feed=self.feed) as server:
+            http_thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+            http_thread.start()
+            try:
+                client = build_opener(ProxyHandler({}))
+                url = f"http://127.0.0.1:{server.server_port}/drive/notifications"
+                for _ in range(2):
+                    with client.open(Request(url, b"", self.headers()), timeout=2) as response:
+                        self.assertEqual(response.status, 204)
+                    self.assertTrue(entered.wait(timeout=2))
+                    self.assertEqual(self._job(run), ("RUNNING", "1", None))
+            finally:
+                release.set()
+                server.shutdown()
+                http_thread.join(timeout=2)
+        self.assertEqual(self._job(run), ("SUCCEEDED", "1", None))
+        self.assertEqual(self.drive.downloads, [file_id])

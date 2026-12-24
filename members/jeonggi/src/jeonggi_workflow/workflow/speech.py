@@ -210,8 +210,9 @@ def _write_transcript(dest: Path, run: SpeechRun) -> None:
 
 def run_speech(
     source: Path, dest: Path, backend: SpeechBackend, *, scratch_root: Path, record: Callable[[StageEvent], None],
+    run_id: str | None = None, expected_sha256: str | None = None,
 ) -> SpeechRun:
-    """승인된 워크플로와 별개로, 지정한 로컬 파일 한 건을 실행한다."""
+    """로컬 파일을 전사한다. 승인 흐름에서는 원본 해시와 실행 ID를 이어받는다."""
     if dest.exists() or dest.is_symlink():
         raise SpeechError("output_exists")
     if not dest.parent.is_dir():
@@ -225,7 +226,10 @@ def run_speech(
     with TemporaryDirectory(prefix="speech-", dir=scratch_root) as temp:
         workspace = Path(temp)
         staged = workspace / ("source" + source.suffix.lower())
-        trace = StageTrace(uuid4().hex, _stage_input(source, staged), record)
+        digest = _stage_input(source, staged)
+        if expected_sha256 is not None and digest != expected_sha256:
+            raise SpeechError("audio_hash_mismatch")
+        trace = StageTrace(run_id or uuid4().hex, digest, record)
 
         def process() -> SpeechResult:
             result = backend.produce(staged, workspace, trace)
