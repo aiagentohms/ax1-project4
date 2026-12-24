@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import date
+from uuid import UUID
 
 from pydantic import BaseModel
 
@@ -32,3 +33,34 @@ class Extraction(BaseModel):
     action_items: list[ActionItem]
     decisions: list[Note]
     open_items: list[Note]
+
+
+class ProposedChange(BaseModel):
+    """LLM이 낸 이전 회의 업무의 변경 하나. 아직 검사하지 않았다."""
+
+    task_number: int  # LLM에 보여 준 목록의 번호
+    cancel: bool
+    new_owner: str | None
+    new_due: date | None
+    same_as: int | None  # 이번 회의에서 뽑은 할 일 중 같은 일의 번호
+    evidence: str
+
+
+class ProposedChanges(BaseModel):
+    changes: list[ProposedChange]
+
+
+class TaskChange(BaseModel):
+    """검사를 통과한 변경. 바뀌지 않는 값은 new_owner와 new_due에도 지금 값이 들어 있다."""
+
+    run_id: UUID  # 업무를 등록한 회의의 실행 ID
+    number: int
+    version: int  # 제안할 때의 업무 버전. 그사이 바뀌었으면 반영하지 않는다
+    title: str
+    owner: str | None
+    due: date | None
+    cancel: bool
+    new_owner: str | None
+    new_due: date | None
+    same_as: int | None
+    evidence: str

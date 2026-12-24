@@ -10,7 +10,7 @@ from hyeongu.core.http import ExternalError
 from hyeongu.core.meetings import find_same_transcript
 from hyeongu.core.runs import get_run
 from hyeongu.integrations import slack
-from hyeongu.integrations.slack_views import approval_blocks
+from hyeongu.integrations.slack_views import ChangeView, approval_blocks
 from hyeongu.models import Extraction, Meeting
 from hyeongu.workflow.compensate import leftovers
 
@@ -28,9 +28,11 @@ def apply_owners(extraction: Extraction, owners: dict[str, str]) -> Extraction:
 
 
 def choice_error(
-    extraction: Extraction, meeting: Meeting, owners: dict[str, str], excluded: list[str]
+    state: dict[str, Any], owners: dict[str, str], excluded: list[str], skipped: list[str]
 ) -> str | None:
-    """담당자 지정이나 미등록 선택이 잘못된 이유. 문제가 없으면 None."""
+    """담당자 지정, 미등록, 미반영 선택이 잘못된 이유. 문제가 없으면 None."""
+    extraction: Extraction = state["extraction"]
+    meeting: Meeting = state["meeting"]
     unclear = {
         str(number)
         for number, item in enumerate(extraction.action_items, start=1)
@@ -48,6 +50,12 @@ def choice_error(
     for number in excluded:
         if number not in confirmed:
             return f"미등록으로 바꿀 수 없는 할 일입니다: {number}"
+
+    changes = {str(n) for n in range(1, len(state.get("changes", [])) + 1)}
+
+    for number in skipped:
+        if number not in changes:
+            return f"없는 이전 업무 변경입니다: {number}"
 
     return None
 
@@ -108,6 +116,12 @@ def draw(pool: Pool, run_id: UUID, state: dict[str, Any]) -> tuple[str, list[dic
         approval["created_at"] if approval else None,
         duplicate_warning(pool, run_id) if run["status"] == "WAITING_APPROVAL" else None,
         leftovers(pool, run_id) if run["status"] == "MANUAL_REQUIRED" else [],
+        ChangeView(
+            state.get("changes", []),
+            state.get("change_note"),
+            detail.get("skipped_changes", []),
+            state.get("change_results", {}),
+        ),
     )
 
     return f"회의 업무 승인: {meeting.title}", blocks

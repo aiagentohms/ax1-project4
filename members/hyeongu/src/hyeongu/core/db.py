@@ -27,6 +27,7 @@ serde = JsonPlusSerializer(
         ("hyeongu.models", "Meeting"),
         ("hyeongu.models", "Utterance"),
         ("hyeongu.models", "Extraction"),
+        ("hyeongu.models", "TaskChange"),
         ("shared.schemas.result", "UsageItem"),
     ]
 )

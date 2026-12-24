@@ -22,6 +22,7 @@ from hyeongu.workflow.approval import (
     refresh_approval,
     send_approval,
 )
+from hyeongu.workflow.changes import default_excluded
 from hyeongu.workflow.graph import build_graph
 from hyeongu.workflow.state import Context
 from hyeongu.workflow.todo import send_tasks
@@ -54,6 +55,10 @@ def log_node(
         log["detail"] = {"llm": calls[-1].model_dump(mode="json")}
     if cleared := update.get("cleared_owners"):
         log["detail"] = {"cleared_owners": cleared}
+    if changes := update.get("changes"):
+        log["detail"] = {"changes": [change.model_dump(mode="json") for change in changes]}
+    if results := update.get("change_results"):
+        log["detail"] = {"change_results": results}
 
     status = next_status(node, update)
 
@@ -146,7 +151,8 @@ def run_analysis(pool: Pool, run_id: UUID) -> None:
     # 노드는 끝났는데 runs의 상태를 바꾸기 전에 꺼졌으면 상태부터 맞춘다
     if "meeting" in state.values and get_status(pool, run_id) == "RECEIVED":
         change_status(pool, run_id, "VALIDATED", "continue")
-    if state.next == ("wait_approval",) and get_status(pool, run_id) == "VALIDATED":
+    after_verify = (("find_changes",), ("wait_approval",))
+    if state.next in after_verify and get_status(pool, run_id) == "VALIDATED":
         change_status(pool, run_id, "PLANNED", "continue")
 
     if state.next:
@@ -189,13 +195,14 @@ def resume(
     actor: str,
     owners: dict[str, str] | None = None,
     excluded: list[str] | None = None,
+    skipped_changes: list[str] | None = None,
 ) -> tuple[bool, str | None]:
     """승인이나 거절을 반영하고 이어서 끝낸다. 받아들일 수 없으면 False.
 
     actor는 승인자의 Slack 사용자 ID, owners는 지정한 담당자(할 일 번호 → 이름),
-    excluded는 등록하지 않을 확정 할 일의 번호.
+    excluded는 등록하지 않을 확정 할 일의 번호. None이면 승인 메시지의 기본값을 쓴다.
+    skipped_changes는 반영하지 않을 이전 업무 변경의 번호.
     """
-    answer = {"decision": decision, "owners": owners or {}, "excluded": excluded or []}
     status = "EXECUTING" if decision == "approve" else "REJECTED"
 
     if decision == "approve":
@@ -214,10 +221,18 @@ def resume(
 
         state = load_state(pool, run_id) if run else {}
 
-        if owners or excluded:
-            error = choice_error(
-                state["extraction"], state["meeting"], answer["owners"], answer["excluded"]
-            )
+        if state and excluded is None and decision == "approve":
+            excluded = default_excluded(state)
+
+        answer = {
+            "decision": decision,
+            "owners": owners or {},
+            "excluded": excluded or [],
+            "skipped_changes": skipped_changes or [],
+        }
+
+        if owners or excluded or skipped_changes:
+            error = choice_error(state, owners or {}, excluded or [], skipped_changes or [])
             if error:
                 refuse(pool, run_id, "approval", actor, error)
                 return False, get_status(pool, run_id)
@@ -239,7 +254,7 @@ def resume(
                 run_graph(pool, run_id, Command(resume=answer))
             finally:
                 if decision == "approve":  # 거절은 위에서 이미 끝난 상태로 그렸다
-                    refresh_approval(pool, run_id, state)
+                    refresh_approval(pool, run_id, load_state(pool, run_id))
 
         return accepted, get_status(pool, run_id)
 
@@ -303,7 +318,7 @@ def continue_writing(pool: Pool, run_id: UUID, status: str) -> None:
             # 그래프는 끝났고 마지막 상태만 저장하지 못했다
             change_status(pool, run_id, state.values["status"], "continue")
     finally:
-        refresh_approval(pool, run_id, state.values)
+        refresh_approval(pool, run_id, load_state(pool, run_id))
 
 
 def refusal_reason(run_id: UUID, user_id: str) -> str:

@@ -105,6 +105,9 @@ CREATE TABLE IF NOT EXISTS tasks (
     PRIMARY KEY (run_id, number)
 );
 
+-- 마지막 변경이 다음 회의의 승인으로 됐으면 그 회의의 실행 ID (D33)
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS changed_run uuid;
+
 -- 처음 상태의 이름이 `할 일`이던 때 만든 테이블을 고친다
 DO $$ BEGIN
     IF EXISTS (

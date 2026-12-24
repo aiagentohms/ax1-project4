@@ -17,7 +17,11 @@ from fastapi.responses import JSONResponse
 from hyeongu.integrations import slack
 from hyeongu.integrations.slack_forms import COMMANDS, menu_blocks
 from hyeongu.integrations.slack_tasks import read_choice
-from hyeongu.integrations.slack_views import chosen_excluded, chosen_owners
+from hyeongu.integrations.slack_views import (
+    chosen_excluded,
+    chosen_owners,
+    chosen_skipped_changes,
+)
 from hyeongu.workflow.intake import open_form, submit, switch_project
 from hyeongu.workflow.runner import refusal_reason, require_settings, resume
 from hyeongu.workflow.todo import choose_status
@@ -118,9 +122,10 @@ def decide(run_id: UUID, decision: str, user_id: str, payload: dict[str, Any]) -
     approved = decision == "approve"
     owners = chosen_owners(payload) if approved else {}
     excluded = chosen_excluded(payload) if approved else []
+    skipped = chosen_skipped_changes(payload) if approved else []
 
     try:
-        accepted, _ = resume(run_id, decision, user_id, owners, excluded)
+        accepted, _ = resume(run_id, decision, user_id, owners, excluded, skipped)
     except Exception:
         # 상태와 원인은 runner가 이미 남겼고, 승인 메시지도 바뀌었다
         logger.exception("승인 처리 실패: %s", run_id)

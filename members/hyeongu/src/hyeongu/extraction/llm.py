@@ -7,6 +7,7 @@ from openai import (
     OpenAIError,
     RateLimitError,
 )
+from pydantic import BaseModel
 
 from hyeongu.core.config import settings
 from hyeongu.core.meetings import DECIDER
@@ -65,6 +66,13 @@ def build_input(meeting: Meeting) -> str:
 
 
 def extract_with_llm(meeting: Meeting, attempt: int) -> tuple[Extraction, UsageItem]:
+    return request("extract", INSTRUCTIONS, build_input(meeting), Extraction, attempt)
+
+
+def request[T: BaseModel](
+    step: str, instructions: str, text: str, answer: type[T], attempt: int
+) -> tuple[T, UsageItem]:
+    """LLM에 한 번 요청하고 answer 모양의 답과 사용량을 돌려준다. 실패하면 ExtractionError."""
     model = settings.openai_model
     client = OpenAI(
         api_key=settings.openai_api_key.get_secret_value(),
@@ -76,22 +84,22 @@ def extract_with_llm(meeting: Meeting, attempt: int) -> tuple[Extraction, UsageI
     try:
         raw = client.responses.with_raw_response.parse(
             model=model,
-            instructions=INSTRUCTIONS,
-            input=build_input(meeting),
-            text_format=Extraction,
+            instructions=instructions,
+            input=text,
+            text_format=answer,
         )
     except (APIConnectionError, RateLimitError, InternalServerError) as e:
         raise ExtractionError(
-            f"일시적인 API 오류: {type(e).__name__}", True, error_call("extract", model)
+            f"일시적인 API 오류: {type(e).__name__}", True, error_call(step, model)
         ) from e
 
     except OpenAIError as e:
         raise ExtractionError(
-            f"API 오류: {type(e).__name__}", False, error_call("extract", model)
+            f"API 오류: {type(e).__name__}", False, error_call(step, model)
         ) from e
 
     # 2. 답을 해석하기 전에 사용량부터 챙기기
-    call = received_call("extract", model, attempt, json.loads(raw.text)["usage"])
+    call = received_call(step, model, attempt, json.loads(raw.text)["usage"])
 
     # 3. 답 해석
     try:
