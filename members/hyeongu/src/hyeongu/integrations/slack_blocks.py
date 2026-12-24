@@ -29,7 +29,10 @@ def divider() -> Block:
 
 
 def folded(title: str, items: list[str], opened: bool = False, gap: str = "\n\n") -> Block:
-    """접었다 펼치는 칸. 다 들어가지 않으면 나머지는 개수만 적는다."""
+    """접었다 펼치는 칸. 다 들어가지 않으면 나머지는 개수만 적는다.
+
+    제목의 이모지는 Slack에서 `:new:` 같은 글자로 보이므로 넣지 않는다.
+    """
     texts = [""]
 
     for shown, item in enumerate(items):

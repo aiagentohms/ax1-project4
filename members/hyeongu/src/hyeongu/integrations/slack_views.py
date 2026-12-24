@@ -68,7 +68,6 @@ def approval_blocks(
     warning: str | None = None,
     left: "list[Leftover] | None" = None,
     view: ChangeView | None = None,
-    page_url: str | None = None,
 ) -> list[Block]:
     """승인 대기면 선택 칸과 버튼이 있고, 처리했으면 결과가 있다."""
     view = view or ChangeView([])
@@ -86,7 +85,7 @@ def approval_blocks(
 
     return fit(
         lambda compact: result_blocks(
-            run_id, status, about, extraction, excluded, left or [], view, page_url, compact
+            run_id, status, about, extraction, excluded, left or [], view, compact
         )
     )
 
@@ -241,7 +240,6 @@ def result_blocks(
     excluded: list[str],
     left: "list[Leftover]",
     view: ChangeView,
-    page_url: str | None,
     compact: bool,
 ) -> list[Block]:
     title, text = RESULTS.get(status, (status, None))
@@ -264,11 +262,9 @@ def result_blocks(
 
     if status != "SUCCEEDED":  # 등록한 것이 없다
         blocks += folded_tasks("분석한 업무", [item for _, item in items])
-        blocks += folded_changes("🔄 이미 등록된 업무의 변경", view.changes)
+        blocks += folded_changes("이미 등록된 업무의 변경", view.changes)
         return blocks + note_blocks(extraction, compact)
 
-    if page_url:
-        blocks.append(section(f"<{page_url}|Notion 회의 페이지 열기>"))
     if view.note:
         blocks.append(section(f"⚠️ {view.note}"))
 
@@ -279,8 +275,8 @@ def result_blocks(
     rest = [i for n, i in items if i.status != "확정" or str(n) in excluded]
     applied = [c for n, c in numbered(view) if view.results.get(n) == APPLIED]
     skipped = [c for n, c in numbered(view) if n in view.skipped]
-    blocks += folded_tasks("🆕 등록한 업무", done, opened=True)
-    blocks += folded_changes("🔄 반영한 변경", applied)
+    blocks += folded_tasks("등록한 업무", done, opened=True)
+    blocks += folded_changes("반영한 변경", applied)
     blocks += folded_changes("반영하지 않은 변경", skipped)
     blocks += folded_tasks("등록하지 않은 업무", rest)
 

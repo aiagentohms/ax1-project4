@@ -9,7 +9,7 @@ from hyeongu.core.external_items import get_item, mark_item, plan_item
 from hyeongu.core.http import ExternalError
 from hyeongu.core.meetings import find_same_transcript, get_upload
 from hyeongu.core.runs import get_run
-from hyeongu.integrations import notion, slack
+from hyeongu.integrations import slack
 from hyeongu.integrations.slack_views import ChangeView, approval_blocks
 from hyeongu.models import Extraction, Meeting, TaskChange
 from hyeongu.workflow.compensate import leftovers
@@ -106,7 +106,6 @@ def draw(pool: Pool, run_id: UUID, state: dict[str, Any]) -> tuple[str, list[dic
     approval = find_approval(pool, run_id)
     detail = approval["detail"] if approval else {}
     meeting: Meeting = state["meeting"]
-    page = get_item(pool, notion.SERVICE, f"{run_id}:meeting")
     blocks = approval_blocks(
         run_id,
         run["status"],
@@ -125,7 +124,6 @@ def draw(pool: Pool, run_id: UUID, state: dict[str, Any]) -> tuple[str, list[dic
             state.get("repeats", {}),
             sources(pool, state.get("changes", [])),
         ),
-        notion.page_url(page) if page else None,
     )
 
     return f"회의 업무 승인: {meeting.title}", blocks

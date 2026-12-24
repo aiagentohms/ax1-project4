@@ -31,6 +31,8 @@ def block_problem(block: Block) -> str | None:
     if kind == "container":
         if not 1 <= len(block["child_blocks"]) <= 10:
             return f"접는 칸의 블록 {len(block['child_blocks'])}개"
+        if any(ord(char) > 0x2000 and not char.isalpha() for char in block["title"]["text"]):
+            return "접는 칸 제목의 이모지는 글자로 깨져 보임"
         texts, limit = [block["title"]], 150
     elif kind == "context":
         texts, limit = block["elements"], 3000
