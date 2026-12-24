@@ -6,8 +6,9 @@ from uuid import UUID
 
 from hyeongu.core.audit import write_log
 from hyeongu.core.db import Pool, open_pool
-from hyeongu.core.external_items import get_item, mark_item, plan_item
-from hyeongu.core.http import ExternalError
+from hyeongu.core.external_items import get_item, list_items, mark_item, plan_item
+from hyeongu.core.http import ChangedError, ExternalError
+from hyeongu.core.meetings import get_upload
 from hyeongu.core.tasks import (
     CANCELED,
     Task,
@@ -20,6 +21,7 @@ from hyeongu.core.tasks import (
 from hyeongu.integrations import calendar, notion, notion_pages, slack
 from hyeongu.integrations.slack_tasks import board_blocks, todo_blocks
 from hyeongu.workflow.channels import channel_for
+from shared.schemas.result import ActionItem
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -90,7 +92,7 @@ def refresh(pool: Pool, run_id: UUID, user_id: str | None) -> None:
 
 
 def message_key(run_id: UUID, user_id: str | None) -> str:
-    return f"{run_id}:todo:{user_id}" if user_id else f"{run_id}:board"
+    return f"{run_id}:board" if user_id is None else f"{run_id}:todo:{user_id}"
 
 
 def draw(title: str, tasks: list[Task], user_id: str | None) -> tuple[str, list[dict[str, Any]]]:
@@ -135,7 +137,7 @@ def update_status(
         return None  # 같은 요청이 두 번 왔다 (T4)
 
     change_task(pool, task, status, user_id)
-    set_warning(pool, task, sync(pool, task, status))
+    reflect(pool, run_id, number)
     refresh(pool, run_id, None)
 
     if task.user_id:
@@ -144,31 +146,99 @@ def update_status(
     return None
 
 
-def sync(pool: Pool, task: Task, status: str) -> str | None:
-    """Notion과 Calendar를 이 상태에 맞춘다. 맞추지 못한 것이 있으면 보여 줄 말."""
-    key = f"{task.run_id}:{task.number}"
-    page = get_item(pool, notion.SERVICE, key)
-    event = get_item(pool, calendar.SERVICE, key)
+def reflect(pool: Pool, run_id: UUID, number: int) -> str | None:
+    """저장한 업무를 외부 서비스에 반영한다. 반영하지 못한 것이 있으면 보여 줄 말."""
+    task = get_task(pool, run_id, number)
+    assert task is not None
+
+    warning = sync(pool, task)
+    set_warning(pool, task, warning)
+
+    return warning
+
+
+def sync(pool: Pool, task: Task) -> str | None:
+    """Notion과 Calendar를 업무의 지금 값에 맞춘다. 맞추지 못한 것이 있으면 보여 줄 말."""
     failed = []
 
     try:
-        if page:
-            notion_pages.change_task_status(pool, page, status)
+        sync_page(pool, task)
+    except ChangedError as e:
+        log(pool, task.run_id, "task_sync_failed", str(e), number=task.number)
+        failed.append("사람이 고친 Notion 칸은 그대로 두었습니다. 직접 바꿔 주세요.")
     except ExternalError as e:
         log(pool, task.run_id, "task_sync_failed", str(e), number=task.number)
         failed.append("Notion에 반영하지 못했습니다.")
 
     try:
-        if event and event.status == "생성됨" and status == CANCELED:
-            calendar.undo_event(pool, event)
-        elif event and event.status == "되돌림" and status != CANCELED:
-            calendar.restore_event(pool, event)
+        sync_event(pool, task)
     except ExternalError as e:
         log(pool, task.run_id, "task_sync_failed", str(e), number=task.number)
-        work = "지우지" if status == CANCELED else "되살리지"
-        failed.append(f"Calendar 일정을 {work} 못했습니다. 사람이 고친 일정이면 직접 바꿔 주세요.")
+        failed.append(
+            "Calendar 일정에 반영하지 못했습니다. 사람이 고친 일정이면 직접 바꿔 주세요."
+        )
 
     return " ".join(failed) or None
+
+
+def sync_page(pool: Pool, task: Task) -> None:
+    page = get_item(pool, notion.SERVICE, f"{task.run_id}:{task.number}")
+
+    if page is None:
+        return
+
+    wanted = {
+        "상태": task.status,
+        "담당자": task.owner,
+        "마감일": task.due.isoformat() if task.due else None,
+        "calendar_event_id": calendar.event_id(task.run_id, task.number) if task.due else "",
+    }
+    notion_pages.change_task(pool, page, wanted)
+
+
+def sync_event(pool: Pool, task: Task) -> None:
+    """취소면 일정을 지우고, 아니면 일정이 있게 하고 제목과 날짜를 맞춘다."""
+    event = get_item(pool, calendar.SERVICE, f"{task.run_id}:{task.number}")
+
+    if task.status == CANCELED:
+        if event and event.status == "생성됨":
+            calendar.undo_event(pool, event)
+        return
+
+    if task.due is None:
+        return
+
+    if event is None or event.status == "예정":  # 기한이 없던 업무에 기한이 생겼다
+        item = ActionItem(
+            task=task.title, owner=task.owner, due=task.due, status="확정", evidence="-"
+        )
+        event = calendar.write_event(pool, task.run_id, task.number, item)
+        calendar.check_event(pool, event)
+    elif event.status == "되돌림":
+        event = calendar.restore_event(pool, event)
+
+    calendar.edit_event(pool, event, calendar.event_payload(task.title, task.owner, task.due))
+
+
+def announce(pool: Pool, run_id: UUID, number: int) -> None:
+    """다음 회의에서 업무가 바뀌었다. 보낸 메시지를 모두 고치고, 새 담당자에게는 DM을 보낸다."""
+    refresh(pool, run_id, None)
+    prefix = message_key(run_id, "")
+    users = [
+        item.item_key.removeprefix(prefix)
+        for item in list_items(pool, run_id)
+        if item.item_key.startswith(prefix)
+    ]
+
+    for user_id in users:
+        refresh(pool, run_id, user_id)
+
+    task = get_task(pool, run_id, number)
+    meeting = get_upload(pool, run_id)
+
+    if task and task.user_id and task.user_id not in users and meeting:
+        user_id = task.user_id
+        send(pool, run_id, meeting.title, list_tasks(pool, run_id), user_id, user_id, False)
 
 
 def log(

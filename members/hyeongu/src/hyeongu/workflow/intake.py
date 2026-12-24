@@ -116,7 +116,15 @@ def submit(view: View, user_id: str) -> tuple[dict[str, Any] | None, Callable[[]
                     members = get_members(pool, project_id) if project_id else []
                     meeting = read_meeting_form(view, members, user_id)
                     save_meeting(pool, meeting)
-                    return None, partial(process_meeting, meeting)
+
+                    # 응답한 직후 꺼져도 이어서 할 수 있게, 응답하기 전에 실행을 만든다
+                    run_id, created = create_run(
+                        pool, meeting.meeting_id, meeting.meeting_id, meeting.approver_id
+                    )
+                    if not created:  # 같은 입력창이 두 번 오면 여기서 멈춘다 (T4)
+                        return None, None
+
+                    return None, partial(process_meeting, run_id, meeting)
                 case "end":
                     project_id = read_end(view)
 
@@ -154,17 +162,14 @@ def show(view: View) -> dict[str, Any]:
     return {"response_action": "update", "view": view}
 
 
-def process_meeting(meeting: NewMeeting) -> None:
+def process_meeting(run_id: UUID, meeting: NewMeeting) -> None:
     """대본을 내려받아 승인 대기까지 실행한다. 진행 상황은 올린 사람에게 DM 하나로 알린다."""
     with open_pool() as pool:
-        # 같은 입력창이 두 번 오면 여기서 멈춘다 (T4)
-        run_id, created = create_run(
-            pool, meeting.meeting_id, meeting.meeting_id, meeting.approver_id
-        )
-        if not created:
-            return
+        with run_lock(pool, run_id) as locked:  # 처리하는 동안 continue_run이 끼어들지 못한다
+            # 잠금을 잡기 전에 continue_run이 먼저 처리했을 수 있다
+            if not locked or get_status(pool, run_id) != "RECEIVED":
+                return
 
-        with run_lock(pool, run_id):  # 처리하는 동안 continue_run이 끼어들지 못한다
             prepare_channel(pool, run_id, meeting)
             send_receipt(pool, run_id, meeting)
             failure = analyze(pool, run_id, meeting)
@@ -181,6 +186,8 @@ def continue_analysis(pool: Pool, run_id: UUID) -> Callable[[], object]:
         return partial(send_if_waiting, pool, run_id)
 
     prepare_channel(pool, run_id, meeting)
+    if get_item(pool, slack.SERVICE, f"{run_id}:receipt") is None:  # 접수 DM을 보내기 전에 꺼졌다
+        send_receipt(pool, run_id, meeting)
     failure = analyze(pool, run_id, meeting)
 
     return partial(report, pool, run_id, meeting, failure)

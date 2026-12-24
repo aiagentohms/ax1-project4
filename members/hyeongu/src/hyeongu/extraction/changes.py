@@ -1,0 +1,137 @@
+"""새 회의에서 이전 회의 업무의 기한·담당자 변경과 취소를 찾는다 (D13, D33).
+
+LLM은 제안만 한다. 맞는 제안인지는 check_changes가 보고, 반영할지는 승인자가 고른다.
+"""
+
+from collections.abc import Sequence
+
+from hyeongu.core.tasks import Task
+from hyeongu.extraction.llm import build_input, request
+from hyeongu.models import Meeting, ProposedChange, ProposedChanges, TaskChange
+from shared.schemas.result import ActionItem, UsageItem
+
+STEP = "find_changes"
+MAX_CHANGES = 15  # 같은 일로 보이는 새 업무까지 선택 칸을 붙여도 slack_views.MAX_CHOICES 안이다
+
+INSTRUCTIONS = """이전 회의에서 등록한 업무 중에서 이번 회의에서 바뀐 것만 찾는다.
+
+# 찾을 것
+- 기한 변경: new_due에 새 기한을 적는다.
+- 담당자 변경: new_owner에 새 담당자를 적는다.
+- 취소: 하지 않기로 했으면 cancel을 true로 적는다.
+- 바뀌지 않은 값은 null이나 false로 둔다. 바뀐 것이 없으면 빈 목록을 낸다.
+
+# 적지 않을 것
+- 진행 상황만 말한 것, 끝났다고 한 것, 예정대로 한다고 한 것.
+- 제안이나 질문만 하고 정하지 않은 것. "미룰까요?"에 답이 없으면 바뀐 것이 아니다.
+- 이전 업무와 관련은 있지만 새로 생긴 일.
+- 목록의 어느 업무인지 분명하지 않은 것.
+
+# 적는 법
+- task_number는 이전 회의 업무 목록의 번호이다. 업무 하나는 한 번만 적는다.
+- new_owner는 참석자 명단의 이름과 똑같이 적는다. 맡겠다고 했거나 부탁을 받아들인 사람만 적는다.
+- new_due는 회의 날짜를 기준으로 계산한다. 한 주는 월요일에 시작한다. 하루로 정해지지 않으면 null이다.
+- 여러 번 바뀌면 마지막에 한 말을 따른다.
+- same_as는 이번 회의에서 뽑은 할 일 중에서 이 변경과 같은 일의 번호이다. 없으면 null이다.
+- evidence는 바뀐 값을 말한 한 사람의 발언 일부를 대본에서 글자 그대로 복사한다. 이름을 붙이거나, 요약하거나, 여러 발언을 합치지 않는다.
+"""
+
+
+def build_changes_input(
+    meeting: Meeting, tasks: Sequence[Task], items: Sequence[ActionItem]
+) -> str:
+    old = [
+        f"{number}. {task.title} · 담당자 {task.owner or '없음'} · 기한 {task.due or '없음'}"
+        for number, task in enumerate(tasks, start=1)
+    ]
+    new = [
+        f"{number}. {item.task} · 담당자 {item.owner or '없음'} · 기한 {item.due or '없음'}"
+        for number, item in enumerate(items, start=1)
+    ]
+
+    return "\n".join(
+        [
+            "이전 회의 업무:",
+            *old,
+            "",
+            "이번 회의에서 뽑은 할 일:",
+            *(new or ["없음"]),
+            "",
+            build_input(meeting),
+        ]
+    )
+
+
+def find_changes_with_llm(
+    meeting: Meeting, tasks: Sequence[Task], items: Sequence[ActionItem], attempt: int
+) -> tuple[list[ProposedChange], UsageItem]:
+    text = build_changes_input(meeting, tasks, items)
+    parsed, call = request(STEP, INSTRUCTIONS, text, ProposedChanges, attempt)
+
+    return parsed.changes, call
+
+
+def check_changes(
+    proposed: Sequence[ProposedChange],
+    tasks: Sequence[Task],
+    items: Sequence[ActionItem],
+    meeting: Meeting,
+) -> tuple[list[TaskChange], list[str]]:
+    """맞는 제안과, 뺀 제안의 이유. 틀린 제안 하나 때문에 회의 전체를 실패로 두지 않는다."""
+    changes: list[TaskChange] = []
+    dropped: list[str] = []
+    seen: set[int] = set()
+
+    for change in proposed:
+        number = change.task_number
+
+        if not 1 <= number <= len(tasks):
+            dropped.append(f"없는 업무 번호: {number}")
+            continue
+
+        task = tasks[number - 1]
+
+        if reason := problem(change, task, meeting):
+            dropped.append(f"{number}번: {reason}")
+        elif number in seen:
+            dropped.append(f"{number}번: 같은 업무를 두 번 적음")
+        elif len(changes) == MAX_CHANGES:
+            dropped.append(f"{number}번: {MAX_CHANGES}개를 넘음")
+        else:
+            seen.add(number)
+            changes.append(to_change(change, task, len(items)))
+
+    return changes, dropped
+
+
+def problem(change: ProposedChange, task: Task, meeting: Meeting) -> str | None:
+    if not change.evidence or not any(change.evidence in u.text for u in meeting.utterances):
+        return f"evidence가 대본에 없음: {change.evidence!r}"
+    if change.cancel:
+        return None
+    if change.new_owner is not None and change.new_owner not in meeting.attendees:
+        return f"담당자 {change.new_owner!r}가 참석자가 아님"
+    if change.new_due is not None and change.new_due < meeting.date:
+        return f"기한 {change.new_due}이 회의 날짜 {meeting.date}보다 빠름"
+    if change.new_owner in (None, task.owner) and change.new_due in (None, task.due):
+        return "바뀐 값이 없음"
+
+    return None
+
+
+def to_change(change: ProposedChange, task: Task, item_count: int) -> TaskChange:
+    same_as = change.same_as
+
+    return TaskChange(
+        run_id=task.run_id,
+        number=task.number,
+        version=task.version,
+        title=task.title,
+        owner=task.owner,
+        due=task.due,
+        cancel=change.cancel,
+        new_owner=task.owner if change.cancel else change.new_owner or task.owner,
+        new_due=task.due if change.cancel else change.new_due or task.due,
+        same_as=same_as if same_as is not None and 1 <= same_as <= item_count else None,
+        evidence=change.evidence,
+    )

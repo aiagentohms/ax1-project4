@@ -1,11 +1,12 @@
 """Slack 승인 메시지의 모양. DB의 지금 상태로 메시지 전체를 다시 그린다."""
 
-from datetime import datetime
+from dataclasses import dataclass, field
+from datetime import date, datetime
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from hyeongu.core.meetings import DECIDER
-from hyeongu.models import Extraction, Meeting
+from hyeongu.models import Extraction, Meeting, TaskChange
 from shared.schemas.result import ActionItem, Note
 
 if TYPE_CHECKING:  # compensate.py가 slack을 쓰므로 타입으로만 가져온다
@@ -13,7 +14,7 @@ if TYPE_CHECKING:  # compensate.py가 slack을 쓰므로 타입으로만 가져�
 
 MAX_TEXT = 2900  # section 하나는 3,000자까지
 MAX_CHOICES = 35  # 메시지 하나는 블록 50개까지라, 선택 칸을 붙이는 할 일 수를 제한한다
-REGISTER, SKIP = "register", "skip"
+REGISTER, APPLY, SKIP = "register", "apply", "skip"
 NO_OWNER = "-"  # 담당자 칸의 `미등록`. 이름과 헷갈리지 않는 값이다
 
 STATUS_TEXT = {
@@ -27,6 +28,16 @@ STATUS_TEXT = {
 }
 
 
+@dataclass(frozen=True)
+class ChangeView:
+    """승인 메시지에 보여 줄 이전 회의 업무의 변경."""
+
+    changes: list[TaskChange]
+    note: str | None = None
+    skipped: list[str] = field(default_factory=list)
+    results: dict[str, str] = field(default_factory=dict)  # 반영한 뒤에만 있다
+
+
 def approval_blocks(
     run_id: UUID,
     status: str,
@@ -37,8 +48,11 @@ def approval_blocks(
     decided_at: datetime | None,
     warning: str | None = None,
     left: "list[Leftover] | None" = None,
+    view: ChangeView | None = None,
 ) -> list[dict[str, Any]]:
     """승인 대기면 버튼이 있고, 처리했으면 버튼 대신 결과가 있다."""
+    view = view or ChangeView([])
+    same = {c.same_as: n for n, c in enumerate(view.changes, start=1) if c.same_as}
     waiting = status == "WAITING_APPROVAL"
     items = list(enumerate(extraction.action_items, start=1))
     skipped = [item for number, item in items if str(number) in excluded]
@@ -50,13 +64,19 @@ def approval_blocks(
     people = f"승인자: <@{approver_id}> · 결정권자: {escape(', '.join(deciders) or '없음')}"
     blocks = [section(f"*{escape(meeting.title)}* · {meeting.date}\n{people}")]
     title = f"*등록할 업무 {len(confirmed)}개*"
-    # 담당자 칸을 먼저 채우고 남는 만큼 등록 칸을 붙인다
-    room = MAX_CHOICES - min(len(unclear), MAX_CHOICES) if waiting else 0
-    selectable, fixed = confirmed[:room], [item for _, item in confirmed[room:]]
+    blocks += change_blocks(view, waiting)
+    # 이전 업무 변경과 같은 일은 기본값이 `미등록`이라 칸이 꼭 있어야 한다
+    confirmed.sort(key=lambda pair: pair[0] not in same)
+    needed = sum(number in same for number, _ in confirmed)
+    # 그다음 담당자 칸을 채우고, 남는 만큼 나머지 등록 칸을 붙인다
+    left_room = MAX_CHOICES - len(view.changes) - needed
+    owner_room = min(len(unclear), left_room)
+    room = needed + left_room - owner_room if waiting else 0
+    selectable, fixed = sorted(confirmed[:room]), [item for _, item in confirmed[room:]]
 
     if selectable:
         blocks.append(section(f"{title}\n뺄 것은 `미등록`으로 바꿔 주세요."))
-        blocks += [register_choice(number, item) for number, item in selectable]
+        blocks += [register_choice(number, item, same.get(number)) for number, item in selectable]
         title = f"*아래 {len(fixed)}개는 여기서 뺄 수 없습니다. 승인하면 등록합니다.*"
 
     if fixed or not selectable:
@@ -66,10 +86,10 @@ def approval_blocks(
         guide = "담당자를 고른 것만 함께 등록합니다."
         blocks.append(section(f"*확인이 필요한 업무 {len(unclear)}개*\n{guide}"))
         names = list(meeting.attendees)
-        blocks += [owner_choice(number, item, names) for number, item in unclear[:MAX_CHOICES]]
+        blocks += [owner_choice(number, item, names) for number, item in unclear[:owner_room]]
 
-        if len(unclear) > MAX_CHOICES:
-            rest = len(unclear) - MAX_CHOICES
+        if len(unclear) > owner_room:
+            rest = len(unclear) - owner_room
             blocks.append(section(f"외 {rest}개는 여기서 고를 수 없습니다. 회의 페이지에 남습니다."))
     elif unclear or skipped:
         unregistered = skipped + [item for _, item in unclear]
@@ -102,6 +122,56 @@ def approval_blocks(
     return blocks
 
 
+def change_blocks(view: ChangeView, waiting: bool) -> list[dict[str, Any]]:
+    """이전 회의 업무의 변경. 승인 대기면 하나씩 반영할지 고른다."""
+    blocks = [section(f"⚠️ {view.note}")] if view.note else []
+
+    if not view.changes:
+        return blocks
+
+    title = f"*이전 회의 업무 변경 {len(view.changes)}개*"
+    numbered = list(enumerate(view.changes, start=1))
+
+    if waiting:
+        guide = "반영하지 않을 것은 `미반영`으로 바꿔 주세요."
+        options = [("반영", APPLY), ("미반영", SKIP)]
+        blocks.append(section(f"{title}\n{guide}"))
+        return blocks + [
+            choice("change", n, f"{n}. {describe_change(c)}\n> {escape(c.evidence)}", options)
+            for n, c in numbered
+        ]
+
+    lines = []
+    for number, change in numbered:
+        result = "미반영" if str(number) in view.skipped else view.results.get(str(number))
+        lines.append(describe_change(change) + (f"\n   _{escape(result)}_" if result else ""))
+
+    return blocks + text_sections(title, lines)
+
+
+def describe_change(change: TaskChange) -> str:
+    """`포스터 시안 · 홍나래 · 기한 12/26 → 12/30`처럼 바뀌는 값을 보여 준다."""
+    owner, new_owner = change.owner or "담당자 없음", change.new_owner or "담당자 없음"
+    title = escape(change.title)
+
+    if change.cancel:
+        return f"{title} · {escape(owner)} · {day(change.due)} · *취소*"
+
+    who = escape(owner)
+    if new_owner != owner:
+        who = f"*담당자 {who} → {escape(new_owner)}*"
+
+    due = day(change.due)
+    if change.new_due != change.due:
+        due = f"*기한 {due if change.due else '없음'} → {day(change.new_due)}*"
+
+    return f"{title} · {who} · {due}"
+
+
+def day(value: date | None) -> str:
+    return f"{value.month}/{value.day}" if value else "기한 없음"
+
+
 def leftover_section(run_id: UUID, left: "list[Leftover]") -> dict[str, Any]:
     """되돌리지 못한 것과 직접 지우는 방법 (T8)."""
     guide = (
@@ -129,10 +199,14 @@ def leftover_section(run_id: UUID, left: "list[Leftover]") -> dict[str, Any]:
 
 def list_sections(title: str, items: list[ActionItem]) -> list[dict[str, Any]]:
     """제목과 할 일 목록. 길면 section을 나눈다."""
+    return text_sections(title, [describe(item) for item in items])
+
+
+def text_sections(title: str, lines: list[str]) -> list[dict[str, Any]]:
     texts = [title]
 
-    for item in items:
-        line = f"• {describe(item)}"[:MAX_TEXT]
+    for content in lines:
+        line = f"• {content}"[:MAX_TEXT]
         if len(texts[-1]) + len(line) + 1 > MAX_TEXT:
             texts.append(line)
         else:
@@ -155,11 +229,16 @@ def note_section(title: str, notes: list[Note]) -> dict[str, Any]:
     return section(text)
 
 
-def register_choice(number: int, item: ActionItem) -> dict[str, Any]:
-    """등록할지 고르는 칸이 붙은 확정 할 일."""
+def register_choice(number: int, item: ActionItem, change: int | None = None) -> dict[str, Any]:
+    """등록할지 고르는 칸이 붙은 확정 할 일. 이전 업무 변경과 같은 일이면 `미등록`이 기본값이다."""
     options = [("등록", REGISTER), ("미등록", SKIP)]
 
-    return choice("register", number, describe(item), options)
+    if change is None:
+        return choice("register", number, describe(item), options)
+
+    text = f"{describe(item)}\n_위의 이전 업무 변경 {change}번과 같은 일로 보입니다._"
+
+    return choice("register", number, text, options[::-1])
 
 
 def owner_choice(number: int, item: ActionItem, names: list[str]) -> dict[str, Any]:
@@ -200,6 +279,13 @@ def chosen_excluded(payload: dict[str, Any]) -> list[str]:
     return [number for number, value in chosen.items() if value == SKIP]
 
 
+def chosen_skipped_changes(payload: dict[str, Any]) -> list[str]:
+    """`미반영`으로 바꾼 이전 업무 변경의 번호."""
+    chosen = chosen_values(payload, "change")
+
+    return [number for number, value in chosen.items() if value == SKIP]
+
+
 def chosen_values(payload: dict[str, Any], kind: str) -> dict[str, str]:
     """버튼을 누를 때 함께 온 선택 칸의 값. 할 일 번호 → 값."""
     values = {}
@@ -214,9 +300,7 @@ def chosen_values(payload: dict[str, Any], kind: str) -> dict[str, str]:
 
 
 def describe(item: ActionItem) -> str:
-    due = f"{item.due.month}/{item.due.day}" if item.due else "기한 없음"
-
-    return f"{escape(item.task)} · {escape(item.owner or '담당자 없음')} · {due}"
+    return f"{escape(item.task)} · {escape(item.owner or '담당자 없음')} · {day(item.due)}"
 
 
 def button(label: str, action: str, run_id: UUID, style: str) -> dict[str, Any]:

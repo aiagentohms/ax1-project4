@@ -3,7 +3,7 @@ from typing import TypedDict
 from uuid import UUID
 
 from hyeongu.core.db import Pool
-from hyeongu.models import Extraction, Meeting
+from hyeongu.models import Extraction, Meeting, TaskChange
 from shared.schemas.result import UsageItem
 
 
@@ -22,9 +22,14 @@ class InputState(TypedDict):
 class State(InputState):
     meeting: Meeting
     extraction: Extraction
+    cleared_owners: dict[str, str]  # 참석자가 아니라 코드가 비운 담당자. 할 일 번호 → 원래 이름
+    changes: list[TaskChange]  # 이전 회의 업무의 변경 제안
+    change_note: str | None  # 변경을 확인하지 못했을 때 승인자에게 보여 줄 안내
     decision: str
     owners: dict[str, str]  # 승인자가 지정한 담당자. 할 일 번호 → 이름
     excluded: list[str]  # 승인자가 `미등록`으로 바꾼 할 일 번호
+    skipped_changes: list[str]  # 승인자가 `미반영`으로 바꾼 변경 번호
+    change_results: dict[str, str]  # 변경 번호 → 반영한 결과
     status: str
 
     attempts: int

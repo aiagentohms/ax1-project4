@@ -16,6 +16,7 @@ from hyeongu.extraction.llm import ExtractionError, extract_with_llm
 from hyeongu.extraction.verifier import VerificationError, verify
 from hyeongu.integrations import calendar, notion, notion_pages
 from hyeongu.workflow.approval import apply_owners
+from hyeongu.workflow.changes import apply_changes, find_changes
 from hyeongu.workflow.compensate import compensate
 from hyeongu.workflow.state import Context, State
 from hyeongu.workflow.todo import send_tasks
@@ -74,6 +75,18 @@ def verify_node(state: State) -> dict:
     return {"error": None}
 
 
+# 이전 회의 업무 중에서 이번 회의에서 바뀐 것 찾기
+def find_changes_node(state: State, runtime: Runtime[Context]) -> dict:
+    if not state["meeting_id"].startswith(ID_PREFIX):  # 평가셋 회의에는 프로젝트가 없다
+        return {"changes": [], "change_note": None}
+
+    changes, note = find_changes(
+        runtime.context.pool, runtime.context.run_id, state["meeting"], state["extraction"]
+    )
+
+    return {"changes": changes, "change_note": note}
+
+
 # 사용자의 승인을 기다리는 노드
 def wait_approval_node(state: State) -> dict:
     answer = interrupt(
@@ -84,6 +97,7 @@ def wait_approval_node(state: State) -> dict:
         "decision": answer["decision"],
         "owners": answer.get("owners", {}),
         "excluded": answer.get("excluded", []),
+        "skipped_changes": answer.get("skipped_changes", []),
     }
 
 
@@ -141,7 +155,7 @@ def register(state: State, pool: Pool, run_id: UUID) -> None:
 
 # 등록 결과에 따른 분기 함수
 def route_execute(state: State) -> str:
-    return "compensate" if state.get("status") == "COMPENSATING" else "notify"
+    return "compensate" if state.get("status") == "COMPENSATING" else "apply_changes"
 
 
 # 등록하다가 실패하면 만든 것을 되돌리기
@@ -149,6 +163,18 @@ def compensate_node(state: State, runtime: Runtime[Context]) -> dict:
     done = compensate(runtime.context.pool, runtime.context.run_id, state["unknown"])
 
     return {"status": "COMPENSATED" if done else "MANUAL_REQUIRED"}
+
+
+# 승인받은 이전 업무 변경 반영. 실패해도 새로 등록한 것은 그대로 둔다 (D33)
+def apply_changes_node(state: State, runtime: Runtime[Context]) -> dict:
+    results = apply_changes(
+        runtime.context.pool,
+        runtime.context.run_id,
+        state.get("changes", []),  # 이 칸이 생기기 전에 멈춘 실행에는 없다
+        state.get("skipped_changes", []),
+    )
+
+    return {"change_results": results}
 
 
 # 등록이 끝난 뒤 할 일 알리기. 보낸 메시지는 되돌릴 수 없어 맨 마지막에 둔다
@@ -178,7 +204,7 @@ def fail_node(state: State) -> dict:
 # LLM 호출 성공 여부 분기 함수
 def route_check(state: State) -> str:
     if state["error"] is None:
-        return "wait_approval"
+        return "find_changes"
     if state["retryable"] and state["attempts"] < settings.max_attempts:
         return "extract"
 
@@ -197,6 +223,15 @@ def route_extract(state: State) -> str:
 
 # LLM이 놓친 항목 직접 거르기
 def clean_node(state: State) -> dict:
-    clean_extraction = clean(state["extraction"], state["meeting"])
+    before = state["extraction"]
+    after = clean(before, state["meeting"])
 
-    return {"extraction": clean_extraction}
+    # clean은 할 일을 빼거나 순서를 바꾸지 않는다
+    pairs = zip(before.action_items, after.action_items, strict=True)
+    cleared = {
+        str(number): old.owner
+        for number, (old, new) in enumerate(pairs, start=1)
+        if old.owner is not None and new.owner is None
+    }
+
+    return {"extraction": after, "cleared_owners": cleared}

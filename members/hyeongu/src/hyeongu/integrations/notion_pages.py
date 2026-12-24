@@ -5,7 +5,7 @@ from uuid import UUID
 
 from hyeongu.core.db import Pool
 from hyeongu.core.external_items import ExternalItem, change_payload
-from hyeongu.core.http import ExternalError, UnknownResultError
+from hyeongu.core.http import ChangedError, ExternalError, UnknownResultError
 from hyeongu.core.tasks import TODO
 from hyeongu.integrations.notion import (
     BODY,
@@ -60,16 +60,29 @@ def write_task(
     return write_page(pool, run_id, TASK, source_id, item_key, payload)
 
 
-def change_task_status(pool: Pool, item: ExternalItem, status: str) -> None:
-    """할 일의 `상태` 칸만 바꾸고 다시 읽어 확인한다. 다른 칸은 건드리지 않는다."""
+def change_task(pool: Pool, item: ExternalItem, wanted: Payload) -> None:
+    """업무의 `상태`, `담당자`, `마감일` 칸을 wanted에 맞추고 다시 읽어 확인한다.
+
+    `상태`는 우리 DB가 기준이라 덮어쓴다. 나머지는 사람이 고쳤으면 두고 ChangedError를 낸다.
+    """
     page = get_page(pool, item)
 
     if page["in_trash"]:
         raise ExternalError(f"Notion 페이지가 휴지통에 있습니다: {item.external_id}")
 
-    before = task_from_properties(page["properties"])["상태"]
+    current = task_from_properties(page["properties"])
+    # 우리가 바꾸려는 칸만 본다. 바꿀 것이 없는 칸은 사람이 고쳤어도 건드리지 않는다
+    target = {k: v for k, v in wanted.items() if k == "상태" or v != item.payload[k]}
+    edited = [
+        name
+        for name, value in target.items()
+        if name != "상태" and current[name] not in (item.payload[name], value)
+    ]
+    target = {name: value for name, value in target.items() if name not in edited}
+    patch = {name: value for name, value in target.items() if current[name] != value}
 
-    if before != status:
+    if patch:
+        properties = task_to_properties({**item.payload, **patch})
         try:
             notion(
                 pool,
@@ -77,17 +90,23 @@ def change_task_status(pool: Pool, item: ExternalItem, status: str) -> None:
                 "PATCH",
                 f"/pages/{item.external_id}",
                 write=True,
-                json={"properties": {"상태": {"select": {"name": status}}}},
+                json={"properties": {name: properties[name] for name in patch}},
             )
         except UnknownResultError:
             pass  # 바로 아래에서 다시 읽어 확인한다 (T6)
 
-        page = get_page(pool, item)
+        after = task_from_properties(get_page(pool, item)["properties"])
 
-        if task_from_properties(page["properties"])["상태"] != status:
-            raise UnknownResultError(f"Notion 상태가 바뀌지 않았습니다: {item.external_id}")
+        if any(after[name] != value for name, value in patch.items()):
+            raise UnknownResultError(f"Notion 값이 바뀌지 않았습니다: {item.external_id}")
 
-    change_payload(pool, item, {**item.payload, "상태": status}, {"상태": before})
+    before = {name: current[name] for name in target}
+    change_payload(pool, item, {**item.payload, **target}, before)
+
+    if edited:
+        raise ChangedError(
+            f"사람이 고친 칸이 있습니다: {item.external_id} {', '.join(edited)}"
+        )
 
 
 def meeting_body(extraction: Extraction) -> list[list[str]]:

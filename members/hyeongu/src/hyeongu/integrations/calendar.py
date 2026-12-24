@@ -4,7 +4,8 @@
 """
 
 import time
-from datetime import timedelta
+from dataclasses import replace
+from datetime import date, timedelta
 from functools import cache, partial
 from typing import Any
 from urllib.parse import quote
@@ -16,7 +17,7 @@ from google.oauth2.service_account import Credentials
 
 from hyeongu.core.config import settings
 from hyeongu.core.db import Pool
-from hyeongu.core.external_items import ExternalItem, mark_item, plan_item
+from hyeongu.core.external_items import ExternalItem, change_payload, mark_item, plan_item
 from hyeongu.core.http import ChangedError, ExternalError, UnknownResultError, call
 from shared.schemas.result import ActionItem
 
@@ -52,13 +53,7 @@ def write_event(pool: Pool, run_id: UUID, number: int, task: ActionItem) -> Exte
     if task.due is None:
         raise ValueError("마감일이 없는 할 일은 일정으로 만들 수 없습니다.")
 
-    payload = {
-        "제목": f"[{task.owner}] {task.task}" if task.owner else task.task,
-        "시작": task.due.isoformat(),
-        "끝": (task.due + timedelta(days=1)).isoformat(),  # 종일 일정의 끝은 다음 날
-        "설명": "",  # 비워 둔다. 사람이 적은 메모가 있는지 비교할 때 쓴다
-        "장소": "",
-    }
+    payload = event_payload(task.task, task.owner, task.due)
     item, created = plan_item(pool, run_id, SERVICE, f"{run_id}:{number}", payload)
 
     if item.status != "예정":
@@ -73,14 +68,60 @@ def write_event(pool: Pool, run_id: UUID, number: int, task: ActionItem) -> Exte
     return mark_item(pool, item, "생성됨", new_id)
 
 
+def event_payload(title: str, owner: str | None, due: date) -> dict[str, Any]:
+    return {
+        "제목": f"[{owner}] {title}" if owner else title,
+        "시작": due.isoformat(),
+        "끝": (due + timedelta(days=1)).isoformat(),  # 종일 일정의 끝은 다음 날
+        "설명": "",  # 비워 둔다. 사람이 적은 메모가 있는지 비교할 때 쓴다
+        "장소": "",
+    }
+
+
+def edit_event(pool: Pool, item: ExternalItem, payload: dict[str, Any]) -> None:
+    """일정의 제목과 날짜를 바꾸고 다시 읽어 확인한다. 사람이 고친 일정이면 예외를 낸다."""
+    if payload == item.payload:
+        return
+
+    event = get_event(pool, item)
+    wanted = replace(item, payload=payload)
+
+    try:
+        compare(wanted, event)  # 바꾼 직후 꺼졌으면 이미 새 값이다
+    except ChangedError:
+        compare(item, event)
+
+        try:
+            # 읽은 뒤에 누가 고쳤으면 etag가 달라져 412로 거절된다
+            calendar(
+                pool,
+                item.run_id,
+                "PATCH",
+                f"/{item.external_id}",
+                write=True,
+                json=event_body(payload),
+                etag=event["etag"],
+            )
+        except UnknownResultError:
+            pass  # 바로 아래에서 다시 읽어 확인한다 (T6)
+
+        check_event(pool, wanted)
+
+    before = {name: item.payload[name] for name in ("제목", "시작", "끝")}
+    change_payload(pool, item, payload, before)
+
+
+def event_body(payload: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "summary": payload["제목"],
+        "start": {"date": payload["시작"]},
+        "end": {"date": payload["끝"]},
+    }
+
+
 def create_event(pool: Pool, item: ExternalItem, new_id: str) -> None:
     """결과를 모르면 조회하고, 없으면 같은 ID로 다시 보낸다 (T6)."""
-    body = {
-        "id": new_id,
-        "summary": item.payload["제목"],
-        "start": {"date": item.payload["시작"]},
-        "end": {"date": item.payload["끝"]},
-    }
+    body = {"id": new_id, **event_body(item.payload)}
 
     for attempt in range(settings.external_max_attempts):
         try:
