@@ -247,6 +247,7 @@ def test_server_token_and_unknown_job(server: TestClient, engine: FakeEngine) ->
     assert server.get(url, headers=good).status_code == 404
     assert server.put(url, headers=good, content=b"").status_code == 400
     assert engine.calls == 0
+    assert not list(server.app.state.folder.iterdir())  # 받다가 만 파일도 남기지 않는다
 
 
 def test_server_deletes_audio(server: TestClient) -> None:
