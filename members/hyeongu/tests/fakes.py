@@ -1,0 +1,275 @@
+"""가짜 Notion, Calendar, Slack.
+
+`hyeongu.core.http.client`만 바꿔 끼우므로, 요청을 만들고 응답을 읽는 우리 코드는 그대로 돈다.
+fail()로 원하는 요청에 오류나 timeout을 주입한다.
+"""
+
+import copy
+import json
+import uuid
+from collections import Counter
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+from urllib.parse import unquote
+
+import httpx
+
+TASK_DB, MEETING_DB = "task-db", "meeting-db"
+CALENDAR_ID = "test@group.calendar.google.com"
+
+
+class Killed(BaseException):
+    """프로그램이 꺼진 것을 흉내 낸다. `except Exception`에 잡히지 않는다."""
+
+
+@dataclass
+class Fault:
+    kind: str
+    nth: int | None  # 몇 번째 요청인지. None이면 모두
+    error: BaseException | httpx.Response
+    processed: bool  # True면 요청은 처리됐고 응답만 잃었다
+    also: Callable[[], object] | None
+
+
+class FakeServices:
+    def __init__(self) -> None:
+        self.pages: dict[str, dict[str, Any]] = {}
+        self.events: dict[str, dict[str, Any]] = {}
+        self.messages: dict[str, list[dict[str, Any]]] = {}  # ts → blocks
+        self.file = b""  # 입력창에 올린 대본
+        self.calls: list[str] = []  # 받은 요청 종류. `notion.create`, `slack.chat.update` 등
+        self.faults: list[Fault] = []
+        self.client = httpx.Client(transport=httpx.MockTransport(self.handle))
+
+    def fail(
+        self,
+        kind: str,
+        error: BaseException | httpx.Response,
+        *,
+        nth: int | None = 1,
+        processed: bool = False,
+        also: Callable[[], object] | None = None,
+    ) -> None:
+        """지금부터 온 kind 요청 중 nth번째에 오류를 낸다. also는 그 직전에 부른다."""
+        if nth is not None:
+            nth += self.count(kind)
+        self.faults.append(Fault(kind, nth, error, processed, also))
+
+    def count(self, kind: str) -> int:
+        return Counter(self.calls)[kind]
+
+    def writes(self) -> list[str]:
+        """Notion과 Calendar에 온 쓰기 요청."""
+        kinds = ("notion.create", "notion.edit", "notion.trash", "calendar.create")
+        return [call for call in self.calls if call in (*kinds, "calendar.delete")]
+
+    def live(self) -> dict[str, int]:
+        """지우지 않고 남아 있는 회의 페이지, 업무 페이지, 일정의 수."""
+        pages = [page["source"] for page in self.pages.values() if not page["in_trash"]]
+        events = [event for event in self.events.values() if event["status"] != "cancelled"]
+
+        return {
+            "meetings": pages.count(MEETING_DB),
+            "tasks": pages.count(TASK_DB),
+            "events": len(events),
+        }
+
+    def task_pages(self) -> list[dict[str, Any]]:
+        return [page for page in self.pages.values() if page["source"] == TASK_DB]
+
+    # --- 요청 처리 ---
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content) if request.content else {}
+        kind, answer = self.route(request, body)
+        self.calls.append(kind)
+        fault = next((f for f in self.faults if self.matches(f, kind)), None)
+
+        if fault is None:
+            return answer()
+        if fault.also:
+            fault.also()
+        if fault.processed:
+            answer()
+        if isinstance(fault.error, BaseException):
+            raise fault.error
+
+        return fault.error
+
+    def matches(self, fault: Fault, kind: str) -> bool:
+        return fault.kind == kind and fault.nth in (None, self.count(kind))
+
+    def route(
+        self, request: httpx.Request, body: dict[str, Any]
+    ) -> tuple[str, Callable[[], httpx.Response]]:
+        host, path, method = request.url.host, unquote(request.url.path), request.method
+
+        match host:
+            case "api.notion.com":
+                return self.route_notion(method, path.removeprefix("/v1/").split("/"), body)
+            case "www.googleapis.com":
+                target = path.split("/events", 1)[1].strip("/")
+                return self.route_calendar(method, target, body, request.headers)
+            case "slack.com":
+                name = path.removeprefix("/api/")
+                return f"slack.{name}", lambda: self.slack(name, body)
+            case "files.slack.com":
+                return "slack.download", lambda: httpx.Response(200, content=self.file)
+            case "hooks.slack.com":
+                return "slack.reply", lambda: httpx.Response(200)
+
+        raise AssertionError(f"모르는 주소: {request.url}")
+
+    # --- Notion ---
+
+    def route_notion(
+        self, method: str, path: list[str], body: dict[str, Any]
+    ) -> tuple[str, Callable[[], httpx.Response]]:
+        match method, path:
+            case "GET", ["databases", db_id]:
+                source = {"data_sources": [{"id": db_id}]}
+                return "notion.database", lambda: httpx.Response(200, json=source)
+            case "POST", ["data_sources", source_id, "query"]:
+                return "notion.query", lambda: self.query_pages(source_id, body["filter"])
+            case "POST", ["pages"]:
+                return "notion.create", lambda: self.create_page(body)
+            case "GET", ["pages", page_id]:
+                return "notion.get", lambda: self.edit_page(page_id, {})
+            case "PATCH", ["pages", page_id]:
+                kind = "notion.trash" if "in_trash" in body else "notion.edit"
+                return kind, lambda: self.edit_page(page_id, body)
+            case "GET", ["blocks", page_id, "children"]:
+                return "notion.blocks", lambda: self.read_blocks(page_id)
+
+        raise AssertionError(f"모르는 Notion 요청: {method} {path}")
+
+    def create_page(self, body: dict[str, Any]) -> httpx.Response:
+        page_id = str(uuid.uuid4())
+        body = copy.deepcopy(body)
+        blocks = body.get("children", [])
+
+        for value in body["properties"].values():
+            fill_plain_text(value)
+        for block in blocks:
+            fill_plain_text(block[block["type"]])
+            block["has_children"] = False
+
+        self.pages[page_id] = {
+            "id": page_id,
+            "url": f"https://www.notion.so/{page_id.replace('-', '')}",
+            "in_trash": False,
+            "properties": body["properties"],
+            "source": body["parent"]["data_source_id"],
+            "blocks": blocks,
+        }
+
+        return httpx.Response(200, json=self.pages[page_id])
+
+    def edit_page(self, page_id: str, body: dict[str, Any]) -> httpx.Response:
+        page = self.pages.get(page_id)
+
+        if page is None:
+            return httpx.Response(404, json={"message": "Could not find page"})
+
+        body = copy.deepcopy(body)
+        for value in body.get("properties", {}).values():
+            fill_plain_text(value)
+
+        page["properties"].update(body.get("properties", {}))
+        page["in_trash"] = body.get("in_trash", page["in_trash"])
+
+        return httpx.Response(200, json=page)
+
+    def query_pages(self, source_id: str, condition: dict[str, Any]) -> httpx.Response:
+        name, wanted = condition["property"], condition["rich_text"]["equals"]
+        found = [
+            page
+            for page in self.pages.values()
+            if page["source"] == source_id
+            and not page["in_trash"]
+            and plain_text(page["properties"][name]) == wanted
+        ]
+
+        return httpx.Response(200, json={"results": found})
+
+    def read_blocks(self, page_id: str) -> httpx.Response:
+        blocks = self.pages[page_id]["blocks"]
+
+        return httpx.Response(200, json={"results": blocks, "has_more": False})
+
+    # --- Calendar ---
+
+    def route_calendar(
+        self, method: str, event_id: str, body: dict[str, Any], headers: httpx.Headers
+    ) -> tuple[str, Callable[[], httpx.Response]]:
+        match method, event_id:
+            case "GET", "":
+                return "calendar.list", lambda: httpx.Response(200, json={"items": []})
+            case "POST", "":
+                return "calendar.create", lambda: self.create_event(body)
+            case "GET", _:
+                return "calendar.get", lambda: self.get_event(event_id)
+            case "DELETE", _:
+                return "calendar.delete", lambda: self.delete_event(event_id, headers)
+
+        raise AssertionError(f"모르는 Calendar 요청: {method} {event_id}")
+
+    def create_event(self, body: dict[str, Any]) -> httpx.Response:
+        if body["id"] in self.events:
+            return google_error(409, "The requested identifier already exists.")
+
+        self.events[body["id"]] = {**body, "status": "confirmed", "etag": '"1"'}
+
+        return httpx.Response(200, json=self.events[body["id"]])
+
+    def get_event(self, event_id: str) -> httpx.Response:
+        if event_id not in self.events:
+            return google_error(404, "Not Found")
+
+        return httpx.Response(200, json=self.events[event_id])
+
+    def delete_event(self, event_id: str, headers: httpx.Headers) -> httpx.Response:
+        event = self.events[event_id]
+
+        if headers.get("If-Match") != event["etag"]:
+            return google_error(412, "Precondition Failed")
+
+        event.update(status="cancelled", etag='"2"')
+
+        return httpx.Response(204)
+
+    # --- Slack ---
+
+    def slack(self, method: str, body: dict[str, Any]) -> httpx.Response:
+        match method:
+            case "chat.postMessage":
+                ts = f"1700000000.{len(self.messages) + 1:06}"
+                self.messages[ts] = body["blocks"]
+                # 사용자 ID로 보내면 DM 채널 ID를 돌려준다
+                channel = body["channel"].replace("U", "D", 1)
+                answer = {"channel": channel, "ts": ts}
+            case "chat.update":
+                self.messages[body["ts"]] = body["blocks"]
+                answer = {}
+            case "files.info":
+                url = "https://files.slack.com/files-pri/T-F/download/script.txt"
+                answer = {"file": {"name": "회의.txt", "url_private_download": url}}
+            case _:
+                raise AssertionError(f"모르는 Slack 요청: {method}")
+
+        return httpx.Response(200, json={"ok": True, **answer})
+
+
+def fill_plain_text(value: dict[str, Any]) -> None:
+    """보낼 때는 text만 있고, 읽을 때는 Notion이 plain_text를 채워 준다."""
+    for part in value.get("title") or value.get("rich_text") or []:
+        part["plain_text"] = part["text"]["content"]
+
+
+def plain_text(value: dict[str, Any]) -> str:
+    return "".join(part["plain_text"] for part in value["rich_text"])
+
+
+def google_error(status: int, message: str) -> httpx.Response:
+    return httpx.Response(status, json={"error": {"code": status, "message": message}})

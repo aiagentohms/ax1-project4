@@ -82,6 +82,16 @@ uv run --project members/hyeongu python -m hyeongu.workflow.runner log <run_id>
 uv run --project members/hyeongu python -m hyeongu.workflow.runner continue <run_id>
 ```
 
+## 시험
+
+T1~T8을 pytest로 확인한다. LLM과 외부 서비스는 가짜라 API 키가 필요 없고, 외부로 연결하려 하면 실패한다. PostgreSQL만 켜고 `DATABASE_URL`을 `.env`나 환경 변수로 넣는다. 시험용 DB를 새로 만들어 쓰고 지우므로 개발 DB는 바뀌지 않는다.
+
+```powershell
+uv run --project members/hyeongu pytest members/hyeongu/tests
+```
+
+`-k t6`을 붙이면 T6만 돈다. `--real`을 붙이면 `.env`의 테스트 계정으로 실제 Notion, Calendar, Slack에 쓰는 시험도 함께 돈다. 만든 것은 끝날 때 지운다. T3은 외부에 쓰지 않아 가짜 시험에만 있다.
+
 ## 도구와 모델
 
 - LangGraph(평가는 메모리, 승인 실행은 PostgreSQL 체크포인터), PostgreSQL 17, OpenAI SDK(Responses API, 구조화 출력), Pydantic
