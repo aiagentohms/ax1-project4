@@ -97,10 +97,10 @@ uv run --project members/hyeongu python -m hyeongu.workflow.runner continue <run
 연결하지 않으면 저장만 건너뛰고 나머지는 그대로 동작한다. 연결하면 등록이 끝난 회의마다 `Dispatch/프로젝트/날짜 회의 이름/`에 `대본.txt`와 녹음을 저장한다. 프로젝트가 없는 회의는 `Dispatch` 바로 아래에 저장한다. 실제 대화와 목소리가 저장되므로 폴더를 공유할 때 주의한다.
 
 1. Google Cloud에서 Google Drive API를 켠다.
-2. Google Auth Platform에서 앱을 만들고 게시 상태를 프로덕션으로 바꾼다. 테스트 상태면 7일마다 연결이 끊긴다.
+2. Google Auth Platform에서 앱을 만들고, 게시 상태는 테스트로 둔 채 저장할 계정을 테스트 사용자로 추가한다. 테스트 상태면 7일 뒤 연결이 끊기므로 5번을 다시 한다.
 3. 데스크톱 앱 OAuth 클라이언트를 만들어 JSON 파일을 저장소 밖에 내려받는다.
 4. `.env`의 `GOOGLE_DRIVE_TOKEN_FILE`에 토큰을 저장할 경로를 넣는다. 저장소 밖이어야 한다.
-5. 아래 명령을 실행하고 브라우저에서 저장할 계정으로 허락한다. 한 번만 하면 된다.
+5. 아래 명령을 실행하고 브라우저에서 저장할 계정으로 허락한다.
 
 ```powershell
 uv run --project members/hyeongu python -m hyeongu.integrations.drive_login <클라이언트 JSON 경로>
