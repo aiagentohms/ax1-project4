@@ -1,6 +1,6 @@
 {
   "meeting_id": "S1",
-  "version": "1.0",
+  "version": "1.1",
   "action_items": [
     {"id": "A1", "task": "뉴스레터 맨 위 이미지의 연도를 2027년으로 고쳐 올리기", "must_include": ["맨 위 이미지", "연도 수정"], "owner": "오태경", "due": "2027-01-14", "status": "확정", "evidence": ["U10"]}
   ],
