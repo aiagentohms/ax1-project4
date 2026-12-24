@@ -56,6 +56,21 @@ CREATE TABLE IF NOT EXISTS meetings (
 -- 녹음에서 나눈 화자와 붙인 이름 [{label, name, quote, lines}]. 대본을 올렸으면 비어 있다
 ALTER TABLE meetings ADD COLUMN IF NOT EXISTS speakers jsonb NOT NULL DEFAULT '[]';
 
+-- 목소리를 기억하지 않기로 한 사람
+ALTER TABLE project_members ADD COLUMN IF NOT EXISTS voice_off boolean NOT NULL DEFAULT false;
+
+-- 회의에서 만든 목소리 특징. 녹음은 없다. 승인하면 이름이 붙고, 이름이 있는 것만 비교에 쓴다
+CREATE TABLE IF NOT EXISTS speaker_voices (
+    meeting_id text NOT NULL REFERENCES meetings,
+    label      text NOT NULL,               -- 화자A. meetings.speakers의 label
+    project_id uuid NOT NULL REFERENCES projects,
+    name       text,                        -- 승인자가 확인한 참여자. 승인 전이면 비어 있다
+    model      text NOT NULL,               -- 모델이 다르면 비교할 수 없다
+    vector     double precision[] NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (meeting_id, label)
+);
+
 -- 일어난 일을 순서대로 쌓는다. 추가만 한다.
 CREATE TABLE IF NOT EXISTS audit_logs (
     id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

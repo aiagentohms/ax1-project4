@@ -76,6 +76,7 @@ def approval_blocks(
     left: "list[Leftover] | None" = None,
     view: ChangeView | None = None,
     speakers: Sequence[Speaker] = (),
+    remembers: bool = False,
     archived: str | None = None,
 ) -> list[Block]:
     """승인 대기면 선택 칸과 버튼이 있고, 처리했으면 결과가 있다."""
@@ -84,7 +85,15 @@ def approval_blocks(
     if status == "WAITING_APPROVAL":
         return fit(
             lambda compact: waiting_blocks(
-                run_id, approver_id, meeting, extraction, warning, view, speakers, compact
+                run_id,
+                approver_id,
+                meeting,
+                extraction,
+                warning,
+                view,
+                speakers,
+                remembers,
+                compact,
             )
         )
 
@@ -121,6 +130,7 @@ def waiting_blocks(
     warning: str | None,
     view: ChangeView,
     speakers: Sequence[Speaker],
+    remembers: bool,
     compact: bool,
 ) -> list[Block]:
     deciders = [name for name, role in meeting.attendees.items() if DECIDER in role]
@@ -128,7 +138,9 @@ def waiting_blocks(
     blocks = [header("📝 승인 필요"), context(f"{meeting_line(meeting)} · {people}")]
 
     if speakers:
-        blocks += speaker_blocks(run_id, speakers, list(meeting.attendees), compact)
+        blocks += speaker_blocks(
+            run_id, speakers, list(meeting.attendees), remembers, compact
+        )
 
     if view.note:
         blocks.append(section(f"⚠️ {view.note}"))
@@ -190,14 +202,19 @@ def waiting_blocks(
     return [*blocks, {"type": "actions", "elements": buttons}]
 
 
+SOURCES = {"목소리": "🔊 목소리로 확인", "대화": "💭 대화로 짐작", "승인자": "✏️ 직접 고침"}
+
+
 def speaker_blocks(
-    run_id: UUID, speakers: Sequence[Speaker], names: list[str], compact: bool
+    run_id: UUID, speakers: Sequence[Speaker], names: list[str], remembers: bool, compact: bool
 ) -> list[Block]:
     """녹음에서 나눈 화자와 AI가 붙인 이름. 틀리면 담당자도 틀리므로 맨 위에서 고치게 한다."""
     guide = (
         "AI가 붙인 이름과, 그 사람이 한 말입니다. "
         "이름이 틀렸으면 고른 뒤 아래 버튼을 눌러 주세요. 업무를 다시 뽑습니다."
     )
+    if remembers:  # 틀린 이름으로 승인하면 다음 회의도 틀린다
+        guide += " 승인하면 이 이름으로 목소리를 기억합니다."
     if len(speakers) > MAX_SPEAKERS:
         guide += f" 앞의 {MAX_SPEAKERS}명만 보여 줍니다."
     blocks = part(f"🎙️ 녹음에서 나눈 화자 {len(speakers)}명", guide, compact)
@@ -205,7 +222,8 @@ def speaker_blocks(
     for number, speaker in enumerate(speakers[:MAX_SPEAKERS], start=1):
         options = [("누구인지 모름", NO_NAME), *((name, name) for name in names[:99])]
         options.sort(key=lambda option: option[1] != (speaker.name or NO_NAME))  # 지금 이름이 기본값
-        block = choice("speaker", number, f"*{speaker.label}*", options)
+        how = f" · {SOURCES[speaker.source]}" if speaker.source in SOURCES else ""
+        block = choice("speaker", number, f"*{speaker.label}*{how}", options)
         said = "\n".join(f"💬 {line}" for line in escape(speaker.quote).split("\n"))
         blocks += with_note(block, said, compact)
 

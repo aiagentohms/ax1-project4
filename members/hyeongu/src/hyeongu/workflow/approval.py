@@ -9,6 +9,7 @@ from hyeongu.core.external_items import get_item, mark_item, plan_item
 from hyeongu.core.http import ExternalError
 from hyeongu.core.meetings import find_same_meetings, get_speakers, get_upload
 from hyeongu.core.runs import get_run
+from hyeongu.core.voices import has_unnamed
 from hyeongu.integrations import slack
 from hyeongu.integrations.slack_blocks import escape
 from hyeongu.integrations.slack_views import RENAMED, ChangeView, approval_blocks
@@ -129,6 +130,7 @@ def draw(pool: Pool, run_id: UUID, state: dict[str, Any]) -> tuple[str, list[dic
             sources(pool, state.get("changes", [])),
         ),
         get_speakers(pool, meeting.meeting_id) if run["status"] == "WAITING_APPROVAL" else [],
+        has_unnamed(pool, run_id),
         archive_note(pool, run_id) if run["status"] == "SUCCEEDED" else None,
     )
 

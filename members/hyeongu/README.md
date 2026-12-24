@@ -138,6 +138,17 @@ uv run --project members/hyeongu pytest members/hyeongu/tests
 
 녹음을 올리면 그래프를 시작하기 전에 전사 서버가 글로 옮기고 화자를 나눈다. LLM이 대화와 역할을 보고 화자에 참석자 이름을 붙이며, 참석자가 아닌 이름은 코드가 뺀다. 이름이 틀렸으면 승인 메시지에서 골라 바꾸고 `이름 고쳐서 다시 분석`을 누른다. 전사는 다시 하지 않고 업무만 다시 뽑는다. 그다음부터는 대본을 올렸을 때와 같다.
 
+`.env`에 `VOICE_MEMORY=true`를 넣으면 프로젝트 회의를 승인할 때 확인된 이름으로 목소리 특징을 저장하고, 다음 회의에서 비교해 이름을 붙인다(D38). 녹음은 저장하지 않지만 목소리 특징도 민감한 정보이므로 **참여자가 모두 동의했을 때만 켠다.** 전사 서버도 이 기능이 있는 코드여야 한다.
+
+```powershell
+uv run --project members/hyeongu python -m hyeongu.workflow.runner voices
+```
+```powershell
+uv run --project members/hyeongu python -m hyeongu.workflow.runner voice "프로젝트 이름" "사람" off
+```
+
+앞의 것은 기억한 사람을 보여 주고, 뒤의 것은 그 사람의 목소리를 지우고 다시 저장하지 않는다. 프로젝트를 종료하면 모두 지운다.
+
 ```
 load → extract → clean → verify → find_changes → wait_approval → execute → apply_changes → notify
           └ 재시도할 수 있는 오류면                      │             └ 실패하면 compensate
@@ -160,5 +171,6 @@ load → extract → clean → verify → find_changes → wait_approval → exe
 
 ## 아직 안 되는 것
 
+- 목소리 기억은 가짜 목소리 특징으로 시험했다. 실제 회의로 승인하고 다음 회의에서 알아보는 것은 아직 확인하지 않았다.
 - 녹음의 화자 이름은 자주 틀릴 수 있다. 80분짜리 실제 회의(화자 4명)에서 AI가 붙인 이름은 2명만 맞았다. 승인 메시지에서 고친 뒤 뽑은 업무는 모두 맞았고, Notion과 Calendar에 등록했다. 한 문장만 다른 사람에게 붙은 것은 고칠 수 없다.
 - 최종용 녹음 33회는 아직 돌리지 않았다.

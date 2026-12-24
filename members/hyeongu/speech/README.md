@@ -6,6 +6,7 @@
 |---|---|---|
 | 전사 | `CohereLabs/cohere-transcribe-2.0` (2B) | Apache 2.0 |
 | 화자 분리 | `nvidia/Nemotron-3-Diarization` (99.2M) | OpenMDW 1.1 |
+| 목소리 특징 (달라고 할 때만) | `Wespeaker/wespeaker-voxceleb-resnet34-LM` (27MB, CPU) | CC BY 4.0 |
 
 > 2026-12-24 RTX 5080에서 이 서버로 86초짜리 합성 음성 1개를 처리했다. 같은 모델과 처리 순서를 쓴 비교 스크립트는 RTX 5080에서 58분 녹음을 30초, GPU 메모리 최대 5.7GB로 끝냈다.
 
@@ -30,12 +31,12 @@ $env:SPEECH_TOKEN='직접 정한 긴 값'; $env:SPEECH_HOST='이 PC의 Tailscale
 
 | 요청 | 하는 일 |
 |---|---|
-| `PUT /jobs/{UUID}` | 본문에 녹음 파일을 그대로 넣어 맡긴다. 같은 ID를 다시 보내도 한 번만 처리한다 |
+| `PUT /jobs/{UUID}` | 본문에 녹음 파일을 그대로 넣어 맡긴다. 같은 ID를 다시 보내도 한 번만 처리한다. `?voices=true`를 붙이면 목소리 특징도 만든다 |
 | `GET /jobs/{UUID}` | 상태(`waiting`, `running`, `done`, `failed`)와 결과. 없는 작업이면 404 |
 | `DELETE /jobs/{UUID}` | 끝난 작업의 결과를 지운다 |
 | `GET /health` | 모델과 GPU 이름 |
 
-끝나면 `utterances`에 `{"start": 14.2, "end": 19.8, "speaker": 1, "text": "식당 예약은 제가…"}`가 순서대로 들어 있다.
+끝나면 `utterances`에 `{"start": 14.2, "end": 19.8, "speaker": 1, "text": "식당 예약은 제가…"}`가 순서대로 들어 있다. 목소리 특징을 달라고 했으면 `voices`에 `{"model": "…", "speakers": {"1": [숫자 256개]}}`가 있다. 혼자 말한 조각이 모두 10초가 안 되는 화자는 빠진다. 특징도 결과와 함께 메모리에만 둔다.
 
 - 녹음은 하나씩 처리한다. 500MB, 3시간까지 받는다.
 - 녹음 파일은 전사가 끝나면 지우고, 전사 내용은 메모리에만 둔다. 서버를 끄면 작업이 사라진다.

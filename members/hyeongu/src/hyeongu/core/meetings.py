@@ -142,6 +142,7 @@ def end_project(pool: Pool, project_id: UUID, user_id: str) -> str | None:
         if row is None:
             return "이미 종료한 프로젝트입니다."
 
+        conn.execute("DELETE FROM speaker_voices WHERE project_id = %s", (project_id,))
         write_log(conn, "project_ended", actor=user_id, detail=detail)
 
     return None

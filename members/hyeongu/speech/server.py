@@ -1,6 +1,7 @@
 """전사 서버. 녹음을 받아 하나씩 처리한다.
 
     PUT    /jobs/{id}   녹음을 맡긴다. 같은 ID로 다시 보내도 한 번만 처리한다
+                        ?voices=true면 화자마다 목소리 특징도 만든다
     GET    /jobs/{id}   상태와 결과
     DELETE /jobs/{id}   결과를 지운다
     GET    /health      모델과 GPU 이름
@@ -33,13 +34,16 @@ logger = logging.getLogger("uvicorn.error")
 class Transcriber(Protocol):
     info: dict[str, Any]
 
-    def transcribe(self, path: Path) -> list[dict[str, Any]]: ...
+    def transcribe(
+        self, path: Path, voices: bool
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]: ...
 
 
 @dataclass
 class Job:
     status: str = "waiting"  # receiving, waiting, running, done, failed
     utterances: list[dict[str, Any]] = field(default_factory=list)
+    voices: dict[str, Any] = field(default_factory=dict)  # model, speakers(화자 번호 → 특징)
     seconds: float | None = None
     error: str | None = None
 
@@ -79,10 +83,10 @@ def create_app(load: Callable[[], Transcriber], token: str) -> FastAPI:
     def show(job: Job) -> dict[str, Any]:
         return {**vars(job), **app.state.engine.info}
 
-    def work(job: Job, path: Path) -> None:
+    def work(job: Job, path: Path, voices: bool) -> None:
         job.status, began = "running", time.perf_counter()
         try:
-            job.utterances = app.state.engine.transcribe(path)
+            job.utterances, job.voices = app.state.engine.transcribe(path, voices)
             job.seconds = round(time.perf_counter() - began, 2)
             job.status = "done"
         except Exception as e:
@@ -98,7 +102,7 @@ def create_app(load: Callable[[], Transcriber], token: str) -> FastAPI:
         return app.state.engine.info
 
     @app.put("/jobs/{job_id}")
-    async def put_job(job_id: UUID, request: Request) -> dict[str, Any]:
+    async def put_job(job_id: UUID, request: Request, voices: bool = False) -> dict[str, Any]:
         if job_id in jobs:
             return show(jobs[job_id])
         if job_id in receiving:
@@ -117,7 +121,7 @@ def create_app(load: Callable[[], Transcriber], token: str) -> FastAPI:
             receiving.discard(job_id)
 
         jobs[job_id] = Job()
-        worker.submit(work, jobs[job_id], path)
+        worker.submit(work, jobs[job_id], path, voices)
 
         return show(jobs[job_id])
 

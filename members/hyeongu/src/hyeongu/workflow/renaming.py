@@ -141,11 +141,18 @@ def read_speakers(pool: Pool, run_id: UUID) -> list[Speaker]:
     return get_speakers(pool, run["meeting_id"]) if run else []
 
 
+def new_name(speaker: Speaker, choice: str | None) -> str | None:
+    if choice is None:
+        return speaker.name
+
+    return None if choice == NO_NAME else choice
+
+
 def apply_names(speakers: list[Speaker], chosen: dict[str, str]) -> list[Speaker]:
     """고른 이름으로 바꾼 사본. 고르지 않은 화자는 그대로 둔다."""
     return [
-        replace(speaker, name=None if chosen[number] == NO_NAME else chosen[number])
-        if (number := str(order)) in chosen
+        replace(speaker, name=name, source="승인자")
+        if (name := new_name(speaker, chosen.get(str(order)))) != speaker.name
         else speaker
         for order, speaker in enumerate(speakers, start=1)
     ]

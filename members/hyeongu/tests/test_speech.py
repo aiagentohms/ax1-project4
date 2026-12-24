@@ -53,8 +53,11 @@ class FakeEngine:
     def __init__(self) -> None:
         self.calls = 0
         self.error: Exception | None = None
+        self.voices: dict[str, Any] = {}  # 목소리 특징을 달라고 하면 돌려줄 것
+        self.asked: list[bool] = []
 
-    def transcribe(self, path: Path) -> list[dict[str, Any]]:
+    def transcribe(self, path: Path, voices: bool) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        self.asked.append(voices)
         assert path.read_bytes()
         self.calls += 1
         if self.error:
@@ -66,7 +69,7 @@ class FakeEngine:
             number = numbers.setdefault(u.speaker, 3 - len(numbers))  # 번호는 말한 순서와 다르다
             spoken.append({"start": i * 5.0, "end": i * 5.0 + 4, "speaker": number, "text": u.text})
 
-        return spoken
+        return spoken, self.voices if voices else {}
 
 
 @pytest.fixture

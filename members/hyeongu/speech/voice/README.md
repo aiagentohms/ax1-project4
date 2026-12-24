@@ -1,13 +1,13 @@
 # 목소리 기억 실험
 
-다른 회의에서 같은 사람의 목소리를 알아보는지 재는 스크립트다. **제품에는 붙이지 않았다.** GPU가 있는 PC에서 돌린다.
+다른 회의에서 같은 사람의 목소리를 알아보는지 재는 스크립트다. 제품은 여기서 잰 두 모델 중 WeSpeaker ResNet34를 쓴다(`speech/voices.py`). GPU가 있는 PC에서 돌린다.
 
 ```powershell
 # speech 폴더에서
-uv run --with onnxruntime --with scipy python voice/voice_test.py split <녹음 폴더> <작업 폴더>
+uv run --with scipy python voice/voice_test.py split <녹음 폴더> <작업 폴더>
 # names.html을 열어 화자 이름을 적고, names.json을 작업 폴더에 둔다
-uv run --with onnxruntime --with scipy python voice/voice_test.py score <작업 폴더>
-uv run --with onnxruntime --with scipy python voice/voice_test.py clean <작업 폴더>
+uv run --with scipy python voice/voice_test.py score <작업 폴더>
+uv run --with scipy python voice/voice_test.py clean <작업 폴더>
 ```
 
 - **통과 기준(돌리기 전에 정함):** 틀린 이름이 0번이고, 기억한 사람의 80% 이상을 맞힌다.
@@ -32,4 +32,4 @@ uv run --with onnxruntime --with scipy python voice/voice_test.py clean <작업 
 
 ## 모델을 받다가 인증서 오류가 나면
 
-`CERTIFICATE_VERIFY_FAILED`가 한 번 났다. 원인은 확인하지 못했다. 인증서 검증을 끄지 말고 `curl.exe -L`로 직접 받아 `%USERPROFILE%\.cache\voice-test`에 `redimnet2-b6.pt`, `resnet34.onnx`로 둔다. 주소는 `voice_test.py`의 `REDIMNET`, `RESNET`에 있고, 스크립트가 파일이 맞는지 확인한다.
+`CERTIFICATE_VERIFY_FAILED`가 한 번 났다. 원인은 확인하지 못했다. 인증서 검증을 끄지 말고 `curl.exe -L`로 직접 받아 `%USERPROFILE%\.cache\voice-test`에 `redimnet2-b6.pt`로 둔다. 주소는 `voice_test.py`의 `REDIMNET`에 있고, 스크립트가 파일이 맞는지 확인한다.

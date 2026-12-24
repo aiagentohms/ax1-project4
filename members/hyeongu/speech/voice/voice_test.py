@@ -23,21 +23,16 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import engine  # noqa: E402
 import torch  # noqa: E402
+from voices import LEAST, alone_parts, average, cut, load_embedder, total  # noqa: E402
+from voices import pick_chunks as chunks  # noqa: E402
 
 RATE = engine.RATE
-SHORTEST, LONGEST, CHUNKS = 3.0, 10.0, 20  # 한 화자에서 3~10초 조각을 20개까지 쓴다
-LEAST = 10.0  # 혼자 말한 시간이 이보다 짧으면 비교하지 않고 모르는 사람으로 둔다
 MADE = ["turns.json", "names.html", "names.json"]
 CACHE = Path.home() / ".cache" / "voice-test"
 REPO = ("https://github.com/PalabraAI/redimnet2.git", "c5bbe0b76e37df698c403f8844e41304ceab6307")
 REDIMNET = (
     "https://github.com/PalabraAI/redimnet2/releases/download/v1.0.0/b6-vb2+vox2_v0-lm.pt",
     "e0a7d340a92f798720d1208949aa6a6bd0cddcb0ba7d4cec33596a17a484e6a2",
-)
-RESNET = (
-    "https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM/resolve/"
-    "f0c48c298fd835726c27956a5d617bad7115627e/voxceleb_resnet34_LM.onnx",
-    "7bb2f06e9df17cdf1ef14ee8a15ab08ed28e8d0ef5054ee135741560df2ec068",
 )
 
 Voice = tuple[int, str]  # 녹음 번호, 사람
@@ -87,42 +82,6 @@ def speakers(turns: list[dict]) -> list[int]:
     return sorted({t["speaker"] for t in turns})
 
 
-def total(parts: list[tuple[float, float]]) -> float:
-    return sum(end - start for start, end in parts)
-
-
-def alone_parts(turns: list[dict], speaker: int) -> list[tuple[float, float]]:
-    """다른 사람과 겹치지 않고 혼자 말한 구간."""
-    others = sorted((t["start"], t["end"]) for t in turns if t["speaker"] != speaker)
-    parts = []
-    for turn in turns:
-        if turn["speaker"] != speaker:
-            continue
-        begin = turn["start"]
-        for start, end in others:
-            if end <= begin or start >= turn["end"]:
-                continue
-            if start > begin:
-                parts.append((begin, start))
-            begin = max(begin, end)
-        if begin < turn["end"]:
-            parts.append((begin, turn["end"]))
-
-    return parts
-
-
-def chunks(turns: list[dict], speaker: int) -> list[tuple[float, float]]:
-    """비교에 쓸 조각. 녹음 전체에서 고르게 고른다."""
-    found = []
-    for start, end in alone_parts(turns, speaker):
-        while end - start >= SHORTEST:
-            found.append((start, min(end, start + LONGEST)))
-            start += LONGEST
-    picked = np.linspace(0, len(found) - 1, min(CHUNKS, len(found))).round().astype(int)
-
-    return [found[i] for i in picked]
-
-
 def names_page(meetings: list[dict]) -> str:
     rows = []
     for number, meeting in enumerate(meetings, 1):
@@ -141,10 +100,6 @@ def names_page(meetings: list[dict]) -> str:
             )
 
     return PAGE.replace("ROWS", "\n".join(rows))
-
-
-def cut(audio: np.ndarray, part: tuple[float, float]) -> np.ndarray:
-    return audio[int(part[0] * RATE) : int(part[1] * RATE)].astype(np.float32)
 
 
 def encode(clip: np.ndarray) -> str:
@@ -220,31 +175,7 @@ def load_redimnet() -> Any:
     return embed
 
 
-def load_resnet() -> Any:
-    import onnxruntime
-    from torchaudio.compliance import kaldi
-
-    options = onnxruntime.SessionOptions()
-    options.intra_op_num_threads = 4
-    session = onnxruntime.InferenceSession(
-        str(download(RESNET, "resnet34.onnx")), options, providers=["CPUExecutionProvider"]
-    )
-
-    def embed(clip: np.ndarray) -> np.ndarray:
-        wave_ = torch.from_numpy(clip)[None] * (1 << 15)
-        bands = kaldi.fbank(
-            wave_, num_mel_bins=80, sample_frequency=RATE, window_type="hamming", use_energy=False
-        )
-        return session.run(["embs"], {"feats": (bands - bands.mean(0))[None].numpy()})[0][0]
-
-    return embed
-
-
-MODELS = {"ReDimNet2 B6": load_redimnet, "WeSpeaker ResNet34": load_resnet}
-
-
-def unit(vector: np.ndarray) -> np.ndarray:
-    return vector / np.linalg.norm(vector)
+MODELS = {"ReDimNet2 B6": load_redimnet, "WeSpeaker ResNet34": load_embedder}
 
 
 # 채점
@@ -273,7 +204,7 @@ def score(work: Path) -> None:
     for title, load in MODELS.items():
         embed = load()
         voices = {
-            voice: unit(np.mean([unit(embed(c)) for c in found], axis=0))
+            voice: average([embed(c) for c in found])
             for voice, found in clips.items()
         }
         report(title, voices)

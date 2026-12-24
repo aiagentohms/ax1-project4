@@ -134,7 +134,7 @@ class FakeServices:
         """전사 서버의 실제 코드에 넘긴다."""
         answer = self.speech.request(
             request.method,
-            request.url.path,
+            request.url.raw_path.decode(),
             content=request.content,
             headers={"Authorization": request.headers["Authorization"]},
         )
