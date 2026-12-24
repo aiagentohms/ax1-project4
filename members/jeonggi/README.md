@@ -56,10 +56,29 @@ SQLite는 `.runtime/state.sqlite3`에 접수 참조와 감사 기록만 남깁�
 
 Git Bash가 필수는 아닙니다. PowerShell에서는 `members/jeonggi/`로 이동하고 `$env:PYTHONPATH = "src"`를 한 번 설정한 뒤 각 명령의 `PYTHONPATH=src` 부분 없이 실행합니다.
 
+### 로컬 전사·화자 분리
+
+`members/jeonggi/`에서 로컬 음성 파일 한 건을 처리합니다. Slack·Drive 서버나 인증 설정은 필요하지 않습니다. FFmpeg, CUDA GPU, [Cohere Transcribe 2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0)의 워드 타임스탬프 API를 지원하는 별도 Python 환경과 로컬 가중치, GPU가 연결된 Docker Linux 엔진 및 호환 [DiariZen](https://github.com/BUTSpeechFIT/DiariZen) 이미지가 필요합니다. DiariZen 자산 루트에는 `src/diarizen`, `src/pyannote-audio/pyannote`, `model/config.toml`, `model/pytorch_model.bin`, `embedding/pytorch_model.bin`이 있어야 합니다. `--cohere-python`에 프로젝트의 `.venv`가 아닌 모델 환경의 Python을 지정합니다.
+
+설치한 위치로 예시 인수를 바꾸고, 아직 존재하지 않는 결과 디렉터리를 지정합니다(상위 폴더는 있어야 합니다).
+
+```bash
+PYTHONPATH=src .venv/Scripts/python.exe -m jeonggi_workflow.speech_cli \
+  "D:/test-audio/practice.wav" --output "D:/test-output/practice-local" \
+  --cohere-python "D:/models/cohere/.venv/Scripts/python.exe" \
+  --cohere-model "D:/models/cohere/model" \
+  --diarizen-root "D:/models/diarizen" --diarizen-image "local/diarizen-test:s80" \
+  --language auto
+```
+
+- `--language`는 기본값 `auto` 또는 `ko` 같은 두 글자 코드입니다. `--ffmpeg`와 `--docker`는 PATH에 없을 때 지정합니다. WAV·MP3·M4A·FLAC, 512 MiB 및 2시간 이내를 지원합니다. 기본 모델 제한 시간은 각각 900초이며 실패 시 API로 전환하거나 자동 재시도하지 않습니다.
+- `transcript.json`에는 밀리초 구간, 익명 화자, 텍스트와 타임스탬프 근거를, `transcript.txt`에는 `[시작 시각] 화자: 내용`을 기록합니다. 정렬되지 않은 텍스트는 버리지 않고 발화 시각을 미확인으로 남깁니다. `Speaker 1` 같은 라벨은 사람 이름이나 계정이 아닙니다. 이 결과는 공용 평가 결과 JSON이 아닙니다.
+- 동일 SQLite의 `speech_audit_events`에 `run_id`, 입력 SHA-256, 단계·모델, 시간·길이와 실패 코드를 남깁니다. 녹음과 전사 원문은 감사 DB에 복제하지 않으며, 검증 실행은 `--audit-db`와 `--scratch-dir`로 결과 폴더 바깥의 경로를 지정할 수 있습니다. 임시 PCM은 실행 후 지웁니다. 모델 가중치·녹음·전사 결과 파일을 커밋하지 않습니다.
+
 ## 도구와 기술
 
-- 현재: Python(`http.server`, `sqlite3`, `unittest`), Slack·Google Drive 공식 Python SDK, Google OAuth Desktop 인증, `python-dotenv`.
-- 설계: LangGraph로 승인·재개, SQLite로 감사 이력, Slack·Google Drive·Notion·Google Calendar는 공식 API·SDK, Langfuse는 허용된 지표 전송에 사용합니다. 전사·화자 분리 및 추출 모델은 아직 선택하지 않았습니다.
+- 현재: Python(`http.server`, `sqlite3`, `unittest`), Slack·Google Drive 공식 Python SDK, Google OAuth Desktop 인증, `python-dotenv`, 로컬 Cohere Transcribe 2.0·DiariZen.
+- 설계: LangGraph로 승인·재개, SQLite로 감사 이력, Slack·Google Drive·Notion·Google Calendar는 공식 API·SDK, Langfuse는 허용된 지표 전송에 사용합니다. API 전사와 추출 모델은 후속 작업입니다.
 
 ## 워크플로우
 
@@ -71,4 +90,4 @@ Git Bash가 필수는 아닙니다. PowerShell에서는 `members/jeonggi/`로 �
 
 ## 아직 안 되는 것
 
-Slack 전용 모드의 모달 제출·거절은 테스트 워크스페이스에서 별도로 확인했습니다. Drive 경로는 로컬 자동 테스트에서 확인했으며, 실제 Slack→Drive 저장·변경 알림 왕복은 아직 검증하지 않았습니다. 파일 검사는 메타데이터와 받은 바이트 길이까지입니다. 전사·LangGraph 실행/재개·게시·평가 CLI는 이번 모드에서 실행하지 않습니다.
+접수 서버의 파일 검사는 메타데이터와 받은 바이트 길이까지입니다. 로컬 전사 CLI는 독립 실행만 지원합니다. Drive 변경 후 자동 전사 착수와 전사 원문 보관, API 전사, LangGraph 실행/재개, 추출·게시 및 평가 CLI는 아직 연결하지 않았습니다.
