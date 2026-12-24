@@ -13,7 +13,11 @@ PYTHONPATH=src .venv/Scripts/python.exe -m jeonggi_workflow.server --port 8000
 
 다른 터미널에서 `curl --fail http://127.0.0.1:8000/health`로 `{"status":"ok"}` 응답을 확인합니다. 기본 모드는 `.env`를 읽거나 DB를 만들지 않습니다. 서버는 루프백 주소에서만 수신하며 `Ctrl+C`로 종료합니다.
 
-로컬 시험은 `members/jeonggi/`에서 `PYTHONPATH=src .venv/Scripts/python.exe -m unittest discover -s tests -v`로 실행합니다. 합성 서명·임시 SQLite·대체 API 전송을 사용하므로 실제 `.env`, 계정, HTTPS 터널은 사용하지 않습니다.
+전체 로컬 시험은 저장소 루트에서 `PYTHONPATH=members/jeonggi/src members/jeonggi/.venv/Scripts/python.exe -m jeonggi_workflow.qa_cli unit`으로 실행합니다. 합성 서명·임시 SQLite·대체 API 전송을 사용하므로 실제 `.env`, 계정, HTTPS 터널은 사용하지 않습니다. 로그는 성공·실패 모두 시험 목적이 표시된 폴더에 남고, 원본 프로젝트의 `members/jeonggi/.runtime/test-history/README.md`에서 바로 열 수 있습니다. 이름과 목록 갱신 방식은 [테스트 이력](docs/test-history.md)을 참고하세요.
+
+**LLM 추출:** 공통 프롬프트 `ko-extract-v5`는 할 일과 배정 상태를 분리하고, 실행에 필요한 대상과 범위를 업무 본문에 보존하도록 지시합니다. 로컬 Basalt의 Gemma 4 31B(추론 OFF)는 P2 할 일 5/5, P1 2/2를 유지하면서 P2 견적의 두 안을 본문에 넣었습니다. [전체 추출 시험과 모델 선정 기록](docs/llm-extraction.md#로컬-파이프라인-모델-선정)을 참고하세요. 운영 모델은 아직 확정하지 않았으며 일반 `extract_cli`의 Ollama 경로나 Slack·Drive·게시 흐름에 Basalt를 연결하지 않았습니다.
+
+`extract_cli`에 `--source-review`를 붙이면 초안 생성 뒤 원문을 한 번 더 대조합니다. 제안은 별도의 `source-review.json`에 저장하며 초안과 배정 값은 바꾸지 않습니다. [실행·검증 범위](docs/llm-extraction.md#선택-원문-대조)를 참고하세요.
 
 ### Slack 테스트 접수 모드
 
@@ -77,8 +81,8 @@ PYTHONPATH=src .venv/Scripts/python.exe -m jeonggi_workflow.speech_cli \
 
 ## 도구와 기술
 
-- 현재: Python(`http.server`, `sqlite3`, `unittest`), Slack·Google Drive 공식 Python SDK, Google OAuth Desktop 인증, `python-dotenv`, 로컬 Cohere Transcribe 2.0·DiariZen.
-- 설계: LangGraph로 승인·재개, SQLite로 감사 이력, Slack·Google Drive·Notion·Google Calendar는 공식 API·SDK, Langfuse는 허용된 지표 전송에 사용합니다. API 전사와 추출 모델은 후속 작업입니다.
+- 현재: Python(`http.server`, `sqlite3`, `unittest`), Slack·Google Drive 공식 Python SDK, Google OAuth Desktop 인증, `python-dotenv`, 로컬 Cohere Transcribe 2.0·DiariZen, Ollama 기반 독립 추출과 Pydantic 결과 검증.
+- 설계: LangGraph로 승인·재개, SQLite로 감사 이력, Slack·Google Drive·Notion·Google Calendar는 공식 API·SDK, Langfuse는 허용된 지표 전송에 사용합니다. API 전사와 운영 워크플로우의 추출 연결은 후속 작업입니다.
 
 ## 워크플로우
 
@@ -90,4 +94,4 @@ PYTHONPATH=src .venv/Scripts/python.exe -m jeonggi_workflow.speech_cli \
 
 ## 아직 안 되는 것
 
-접수 서버의 파일 검사는 메타데이터와 받은 바이트 길이까지입니다. 로컬 전사 CLI는 독립 실행만 지원합니다. Drive 변경 후 자동 전사 착수와 전사 원문 보관, API 전사, LangGraph 실행/재개, 추출·게시 및 평가 CLI는 아직 연결하지 않았습니다.
+접수 서버의 파일 검사는 메타데이터와 받은 바이트 길이까지입니다. 로컬 전사와 LLM 추출은 각각 독립 실행만 지원합니다. Drive 변경 후 자동 전사 착수와 전사 원문 보관, API 전사, LangGraph 실행/재개, 자동 추출·게시 및 전체 평가 실행은 아직 연결하지 않았습니다.
