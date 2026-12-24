@@ -36,6 +36,7 @@ class ChangeView:
     note: str | None = None
     skipped: list[str] = field(default_factory=list)
     results: dict[str, str] = field(default_factory=dict)  # 반영한 뒤에만 있다
+    repeats: dict[str, str] = field(default_factory=dict)  # 할 일 번호 → 이미 등록된 업무
 
 
 def approval_blocks(
@@ -52,7 +53,10 @@ def approval_blocks(
 ) -> list[dict[str, Any]]:
     """승인 대기면 버튼이 있고, 처리했으면 버튼 대신 결과가 있다."""
     view = view or ChangeView([])
-    same = {c.same_as: n for n, c in enumerate(view.changes, start=1) if c.same_as}
+    same = {int(n): f"이미 등록된 업무로 보입니다: {old}" for n, old in view.repeats.items()}
+    for n, change in enumerate(view.changes, start=1):
+        if change.same_as:
+            same[change.same_as] = f"위의 이전 업무 변경 {n}번과 같은 일로 보입니다."
     waiting = status == "WAITING_APPROVAL"
     items = list(enumerate(extraction.action_items, start=1))
     skipped = [item for number, item in items if str(number) in excluded]
@@ -65,7 +69,7 @@ def approval_blocks(
     blocks = [section(f"*{escape(meeting.title)}* · {meeting.date}\n{people}")]
     title = f"*등록할 업무 {len(confirmed)}개*"
     blocks += change_blocks(view, waiting)
-    # 이전 업무 변경과 같은 일은 기본값이 `미등록`이라 칸이 꼭 있어야 한다
+    # 이전 업무와 같은 일은 기본값이 `미등록`이라 칸이 꼭 있어야 한다
     confirmed.sort(key=lambda pair: pair[0] not in same)
     needed = sum(number in same for number, _ in confirmed)
     # 그다음 담당자 칸을 채우고, 남는 만큼 나머지 등록 칸을 붙인다
@@ -86,7 +90,7 @@ def approval_blocks(
         guide = "담당자를 고른 것만 함께 등록합니다."
         blocks.append(section(f"*확인이 필요한 업무 {len(unclear)}개*\n{guide}"))
         names = list(meeting.attendees)
-        blocks += [owner_choice(number, item, names) for number, item in unclear[:owner_room]]
+        blocks += [owner_choice(n, item, names, same.get(n)) for n, item in unclear[:owner_room]]
 
         if len(unclear) > owner_room:
             rest = len(unclear) - owner_room
@@ -229,21 +233,24 @@ def note_section(title: str, notes: list[Note]) -> dict[str, Any]:
     return section(text)
 
 
-def register_choice(number: int, item: ActionItem, change: int | None = None) -> dict[str, Any]:
-    """등록할지 고르는 칸이 붙은 확정 할 일. 이전 업무 변경과 같은 일이면 `미등록`이 기본값이다."""
+def register_choice(number: int, item: ActionItem, same: str | None = None) -> dict[str, Any]:
+    """등록할지 고르는 칸이 붙은 확정 할 일. 이전 업무와 같은 일이면 `미등록`이 기본값이다."""
     options = [("등록", REGISTER), ("미등록", SKIP)]
 
-    if change is None:
+    if same is None:
         return choice("register", number, describe(item), options)
 
-    text = f"{describe(item)}\n_위의 이전 업무 변경 {change}번과 같은 일로 보입니다._"
+    text = f"{describe(item)}\n_{escape(same)}_"
 
     return choice("register", number, text, options[::-1])
 
 
-def owner_choice(number: int, item: ActionItem, names: list[str]) -> dict[str, Any]:
+def owner_choice(
+    number: int, item: ActionItem, names: list[str], same: str | None = None
+) -> dict[str, Any]:
     """담당자를 고르는 칸이 붙은 할 일. 담당자를 고르면 등록한다."""
-    text = f"{describe(item)}\n> {escape(item.evidence)}"
+    note = f"\n_{escape(same)}_" if same else ""
+    text = f"{describe(item)}{note}\n> {escape(item.evidence)}"
     options = [("미등록", NO_OWNER), *((name, name) for name in names[:99])]
 
     return choice("owner", number, text, options)

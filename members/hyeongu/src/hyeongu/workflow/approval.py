@@ -121,6 +121,7 @@ def draw(pool: Pool, run_id: UUID, state: dict[str, Any]) -> tuple[str, list[dic
             state.get("change_note"),
             detail.get("skipped_changes", []),
             state.get("change_results", {}),
+            state.get("repeats", {}),
         ),
     )
 
