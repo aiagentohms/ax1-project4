@@ -10,10 +10,10 @@ from fakes import FakeServices
 from support import EXTRACTION, FakeLLM, SlackUser, button, message_ts, query, status_of
 
 from hyeongu.core.db import open_pool
-from hyeongu.core.meetings import NewMeeting, Person, create_project, save_meeting
+from hyeongu.core.meetings import NewMeeting, Person, create_project, end_project, save_meeting
 from hyeongu.core.runs import create_run
 from hyeongu.models import ActionItem, ProposedChanges
-from hyeongu.workflow import changes, home, intake
+from hyeongu.workflow import changes, channels, home, intake
 
 PEOPLE = ["서정우", "홍나래", "구본혁", "안소희"]
 
@@ -117,6 +117,29 @@ def test_rejected_meeting_leaves_home(
     boss.press(run_id, "reject", user_id=member)
 
     assert "승인할 회의" not in home_of(services, member)
+
+
+def test_ended_project_leaves_home(
+    boss: SlackUser, services: FakeServices, llm: FakeLLM, project: UUID, member: str
+) -> None:
+    """종료한 프로젝트의 업무만 빠지고, 프로젝트 없이 올린 회의의 업무는 남는다."""
+    extract(llm, ("끝난 프로젝트 업무", "홍나래", None))
+    boss.press(register(project, member, "회의"), "approve", user_id=member)
+    extract(llm, ("남는 업무", "홍나래", None))
+    other = register(project, member, "프로젝트 없는 회의")
+    boss.press(other, "approve", user_id=member)
+    query(
+        "UPDATE meetings SET project_id = NULL FROM runs r "
+        "WHERE r.meeting_id = meetings.meeting_id AND r.run_id = %s RETURNING 1",
+        other,
+    )
+    assert "내 업무 2개" in home_of(services, member)
+
+    with open_pool() as pool:
+        assert end_project(pool, project, member) is None
+    channels.close_channel(project, member)
+    shown = home_of(services, member)
+    assert "내 업무 1개" in shown and "남는 업무" in shown and "끝난 프로젝트" not in shown
 
 
 def test_refusal_is_shown_on_home(

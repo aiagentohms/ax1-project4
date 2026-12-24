@@ -67,7 +67,10 @@ def link_to(pool: Pool, channel: str, ts: str) -> str | None:
 
 
 def list_my_tasks(pool: Pool, user_id: str) -> list[tuple[Task, str]]:
-    """이 사람이 맡았고 아직 끝나지 않은 업무와 회의 이름. 기한이 가까운 것부터."""
+    """이 사람이 맡았고 아직 끝나지 않은 업무와 회의 이름. 기한이 가까운 것부터.
+
+    종료한 프로젝트의 업무는 뺀다. 프로젝트 없이 올린 회의의 업무는 넣는다.
+    """
     with pool.connection() as conn:
         rows = conn.execute(
             """
@@ -77,7 +80,8 @@ def list_my_tasks(pool: Pool, user_id: str) -> list[tuple[Task, str]]:
             FROM tasks t
             JOIN runs r USING (run_id)
             LEFT JOIN meetings m USING (meeting_id)
-            WHERE t.user_id = %s AND t.status = ANY(%s)
+            LEFT JOIN projects p USING (project_id)
+            WHERE t.user_id = %s AND t.status = ANY(%s) AND p.ended_at IS NULL
             ORDER BY t.due NULLS LAST, r.created_at, t.number
             """,
             (user_id, list(OPEN)),
