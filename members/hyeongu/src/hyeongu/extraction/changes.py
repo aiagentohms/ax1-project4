@@ -3,7 +3,8 @@
 LLM은 제안만 한다. 맞는 제안인지는 check_changes가 보고, 반영할지는 승인자가 고른다.
 """
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
+from uuid import UUID
 
 from hyeongu.core.tasks import Task
 from hyeongu.extraction.grounding import is_quoted, locate
@@ -120,10 +121,12 @@ def check_repeats(
     changes: Sequence[TaskChange],
     tasks: Sequence[Task],
     items: Sequence[ActionItem],
+    same_runs: Collection[UUID] = (),
 ) -> tuple[dict[str, str], list[str]]:
     """이번에 뽑은 할 일의 번호 → 이미 등록된 업무, 그리고 뺀 제안의 이유.
 
     값이 다르면 놓친 변경일 수 있다. 빼 두어야 승인 메시지에 등록할 업무로 남아 눈에 띈다.
+    same_runs는 같은 회의를 앞서 올린 실행이다. 그 업무와는 값이 달라도 바뀐 것이 아니다.
     """
     repeats: dict[str, str] = {}
     dropped: list[str] = []
@@ -142,7 +145,9 @@ def check_repeats(
 
         if number in linked or (task.run_id, task.number) in changed:
             dropped.append(f"{name}: 이전 업무 {old}번의 변경에 이미 있음")
-        elif item.owner not in (None, task.owner) or item.due not in (None, task.due):
+        elif task.run_id not in same_runs and (
+            item.owner not in (None, task.owner) or item.due not in (None, task.due)
+        ):
             dropped.append(f"{name}: 이전 업무 {old}번과 담당자나 기한이 다름")
         elif str(number) not in repeats and len(repeats) == MAX_LINKED - 2 * len(changes):
             dropped.append(f"{name}: 선택 칸이 모자람")
@@ -151,6 +156,24 @@ def check_repeats(
             repeats[str(number)] = f"{task.title} · {task.owner or '담당자 없음'} · {due}"
 
     return repeats, dropped
+
+
+def split_same_meeting(
+    changes: Sequence[TaskChange], tasks: Sequence[Task], same_runs: Collection[UUID]
+) -> tuple[list[TaskChange], list[ProposedRepeat], list[str]]:
+    """같은 회의를 다시 올렸으면 그 회의의 업무는 바뀔 수 없다. 변경을 다시 말한 업무로 돌린다."""
+    kept = [change for change in changes if change.run_id not in same_runs]
+    numbers = {(task.run_id, task.number): n for n, task in enumerate(tasks, start=1)}
+    repeats, dropped = [], []
+
+    for change in changes:
+        if change.run_id in same_runs:
+            number = numbers[change.run_id, change.number]
+            dropped.append(f"{number}번: 같은 회의를 다시 올림")
+            if change.same_as:
+                repeats.append(ProposedRepeat(item_number=change.same_as, task_number=number))
+
+    return kept, repeats, dropped
 
 
 def problem(change: ProposedChange, task: Task, meeting: Meeting) -> str | None:

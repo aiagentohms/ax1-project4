@@ -7,7 +7,7 @@ from hyeongu.core.audit import write_log
 from hyeongu.core.db import Pool
 from hyeongu.core.external_items import get_item, mark_item, plan_item
 from hyeongu.core.http import ExternalError
-from hyeongu.core.meetings import find_same_transcript, get_speakers, get_upload
+from hyeongu.core.meetings import find_same_meetings, get_speakers, get_upload
 from hyeongu.core.runs import get_run
 from hyeongu.integrations import slack
 from hyeongu.integrations.slack_blocks import escape
@@ -166,18 +166,20 @@ def dropped_warning(dropped: list[str]) -> str | None:
 
 
 def duplicate_warning(pool: Pool, run_id: UUID) -> str | None:
-    """같은 대본을 이미 올렸으면 승인자에게 보여 줄 경고. 승인을 막지는 않는다."""
-    same = find_same_transcript(pool, run_id)
+    """같은 대본이나 녹음을 이미 올렸으면 승인자에게 보여 줄 경고. 승인을 막지는 않는다."""
+    found = find_same_meetings(pool, run_id)
 
-    if same is None:
+    if not found:
         return None
 
+    same = found[0]
+    kind = "녹음" if same["recorded"] else "대본"
     at = f"{same['created_at'].astimezone():%m-%d %H:%M}"
 
     if same["status"] == "WAITING_APPROVAL":
-        return f"같은 대본이 이미 승인을 기다리고 있습니다. ({at}에 올림) 둘 다 승인하면 업무가 중복됩니다."
+        return f"같은 {kind}이 이미 승인을 기다리고 있습니다. ({at}에 올림) 둘 다 승인하면 업무가 중복됩니다."
 
-    return f"같은 대본을 이미 승인했습니다. ({at}에 올림) 승인하면 업무가 중복됩니다."
+    return f"같은 {kind}을 이미 승인했습니다. ({at}에 올림) 승인하면 업무가 중복됩니다."
 
 
 def find_approval(pool: Pool, run_id: UUID) -> dict[str, Any] | None:

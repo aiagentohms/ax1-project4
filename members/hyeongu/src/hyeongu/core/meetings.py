@@ -343,24 +343,30 @@ def read_meeting(pool: Pool, meeting_id: str) -> Meeting:
     )
 
 
-def find_same_transcript(pool: Pool, run_id: UUID) -> dict[str, Any] | None:
-    """대본이 똑같은 앞선 실행. 거절, 실패, 되돌림으로 끝난 것은 빼고 가장 최근 것."""
+def find_same_meetings(pool: Pool, run_id: UUID) -> list[dict[str, Any]]:
+    """대본이 똑같은 앞선 실행. 거절, 실패, 되돌림으로 끝난 것은 빼고 최근 것부터.
+
+    녹음은 올릴 때마다 AI가 화자 이름을 다르게 붙일 수 있어, 이름을 빼고 비교한다.
+    """
     with pool.connection() as conn:
         return conn.execute(
-            """
-            SELECT other.status, other.created_at
+            r"""
+            SELECT other.run_id, other.status, other.created_at, mine.speakers <> '[]' AS recorded
             FROM runs me
             JOIN meetings mine ON mine.meeting_id = me.meeting_id
-            JOIN meetings same ON same.transcript = mine.transcript
+            JOIN meetings same ON same.transcript = mine.transcript OR (
+                mine.speakers <> '[]' AND same.speakers <> '[]'
+                AND regexp_replace(same.transcript, '^(\[[^]]*\]) [^:]*:', '\1', 'gn')
+                  = regexp_replace(mine.transcript, '^(\[[^]]*\]) [^:]*:', '\1', 'gn')
+            )
             JOIN runs other ON other.meeting_id = same.meeting_id
             WHERE me.run_id = %s
               AND other.created_at < me.created_at
               AND other.status NOT IN ('REJECTED', 'FAILED', 'COMPENSATED')
             ORDER BY other.created_at DESC
-            LIMIT 1
             """,
             (run_id,),
-        ).fetchone()
+        ).fetchall()
 
 
 def role_text(position: str, is_decider: bool) -> str:

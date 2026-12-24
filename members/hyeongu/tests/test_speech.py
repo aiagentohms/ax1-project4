@@ -20,6 +20,9 @@ from support import EXTRACTION, LLM_CALL, NOTHING, REGISTERED, FakeLLM, SlackUse
 from support import find_run, logs
 from support import message_ts, new_view_id, query, status_of, statuses, submit_directly
 
+from hyeongu.core.db import open_pool
+from hyeongu.core.meetings import Person, create_project, read_meeting
+from hyeongu.core.tasks import list_open_tasks
 from hyeongu.evaluation import audio, loader
 from hyeongu.evaluation.result import build_result
 from hyeongu.extraction import speakers
@@ -27,10 +30,11 @@ from hyeongu.integrations import slack, speech
 from hyeongu.integrations.slack_views import approval_blocks
 from hyeongu.extraction.grounding import is_quoted, locate
 from hyeongu.models import Extraction, Meeting, Utterance
+from hyeongu.models import ProposedChange, ProposedChanges, ProposedRepeat
 from hyeongu.models import ProposedSpeaker, ProposedSpeakers, Segment, Speaker
 from shared.schemas.result import Note
 from hyeongu.transcript import TranscriptError, check_file, parse_transcript
-from hyeongu.workflow import renaming, runner
+from hyeongu.workflow import changes, renaming, runner
 
 PEOPLE = {"서정우": "팀장", "홍나래": "대리", "구본혁": "", "안소희": "강사"}
 
@@ -348,6 +352,71 @@ def test_t1_rename_and_approve(
     assert "이미 처리한" in replies[-1]
     boss.press(new, "approve", names=RIGHT)
     assert status_of(new) == "SUCCEEDED" and recording.live() == REGISTERED
+
+
+def test_same_recording_is_warned(
+    boss: SlackUser, recording: FakeServices, names: list
+) -> None:
+    """AI가 화자 이름을 다르게 붙여도 같은 녹음이면 경고한다. 승인은 막지 않는다."""
+    first = boss.submit_meeting()
+    shown = lambda run: json.dumps(  # noqa: E731
+        recording.messages[message_ts(run, "approval")], ensure_ascii=False
+    )
+    boss.press(first, "approve")
+
+    one, two, *rest = SPOKEN
+    names[:] = [propose(two, one, *rest)]
+    second = boss.submit_meeting()
+    assert transcript_of(first) != transcript_of(second)
+    assert "같은 녹음을 이미 승인했습니다" in shown(second)
+
+    boss.press(second, "approve")
+    assert status_of(second) == "SUCCEEDED"
+
+
+def test_same_recording_changes_nothing(
+    boss: SlackUser, recording: FakeServices, names: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """이름을 잘못 붙여 담당자가 달라 보여도, 같은 녹음이면 변경이 아니라 이미 등록된 업무다."""
+    first = boss.submit_meeting()
+    one, two, *rest = SPOKEN
+    names[:] = [propose(two, one, *rest)]
+    other = boss.submit_meeting()
+    boss.press(first, "approve")
+
+    with open_pool() as pool:
+        project = create_project(pool, f"[시험] {first}", [Person(one)], "U0BOSS")
+        with pool.connection() as conn:
+            conn.execute(
+                """
+                UPDATE meetings SET project_id = %s WHERE meeting_id IN
+                (SELECT meeting_id FROM runs WHERE run_id = ANY(%s))
+                """,
+                (project, [first, other]),
+            )
+        tasks = list_open_tasks(pool, other)
+        meeting = read_meeting(pool, query("SELECT * FROM runs WHERE run_id = %s", other)[0]["meeting_id"])
+        assert len(tasks) >= 2
+        wrong = [next(name for name in SPOKEN if name != task.owner) for task in tasks]
+        said = meeting.utterances[0].text
+        change = ProposedChange(
+            task_number=1, cancel=False, new_owner=wrong[0], new_due=None, same_as=1, evidence=said
+        )
+        repeat = ProposedRepeat(item_number=2, task_number=2)
+        answer = ProposedChanges(changes=[change], repeats=[repeat])
+        monkeypatch.setattr(changes, "find_changes_with_llm", lambda *_: (answer, LLM_CALL))
+        items = [EXTRACTION.action_items[0].model_copy(update={"owner": name}) for name in wrong]
+        extraction = EXTRACTION.model_copy(update={"action_items": items})
+
+        found, repeats, _ = changes.find_changes(pool, other, meeting, extraction)
+        assert found == [] and set(repeats) == {"1", "2"}
+
+        # 다른 회의라면 같은 제안을 변경으로 받아들인다
+        with pool.connection() as conn:
+            sql = "UPDATE meetings SET transcript = transcript || '!' WHERE meeting_id = %s"
+            conn.execute(sql, (meeting.meeting_id,))
+        found, repeats, _ = changes.find_changes(pool, other, meeting, extraction)
+        assert [change.new_owner for change in found] == [wrong[0]] and repeats == {}
 
 
 def test_changed_names_are_not_approved(
