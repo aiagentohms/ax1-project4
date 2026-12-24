@@ -8,7 +8,7 @@ from hyeongu.core.audit import write_log
 from hyeongu.core.db import Pool, open_pool
 from hyeongu.core.external_items import get_item, list_items, mark_item, plan_item
 from hyeongu.core.http import ChangedError, ExternalError
-from hyeongu.core.meetings import get_upload
+from hyeongu.core.meetings import get_upload, project_name
 from hyeongu.core.tasks import (
     CANCELED,
     Task,
@@ -65,7 +65,7 @@ def send(
         # 전에 보내다가 꺼졌으면 갔는지 알 수 없다. 두 번 보내지 않는다
         return item.status == "생성됨"
 
-    text, blocks = draw(title, tasks, user_id)
+    text, blocks = draw(pool, run_id, title, tasks, user_id)
 
     try:
         channel, ts = slack.post_message(pool, run_id, to, text, blocks)
@@ -85,7 +85,7 @@ def refresh(pool: Pool, run_id: UUID, user_id: str | None) -> None:
     if item is None or item.external_id is None:
         return
 
-    text, blocks = draw(item.payload["title"], list_tasks(pool, run_id), user_id)
+    text, blocks = draw(pool, run_id, item.payload["title"], list_tasks(pool, run_id), user_id)
 
     try:
         slack.update_message(
@@ -99,13 +99,15 @@ def message_key(run_id: UUID, user_id: str | None) -> str:
     return f"{run_id}:board" if user_id is None else f"{run_id}:todo:{user_id}"
 
 
-def draw(title: str, tasks: list[Task], user_id: str | None) -> tuple[str, list[dict[str, Any]]]:
+def draw(
+    pool: Pool, run_id: UUID, title: str, tasks: list[Task], user_id: str | None
+) -> tuple[str, list[dict[str, Any]]]:
     if user_id is None:
         return f"업무 현황: {title}", board_blocks(title, tasks)
 
     mine = [task for task in tasks if task.user_id == user_id]
 
-    return f"내 업무 {len(mine)}개: {title}", todo_blocks(title, mine)
+    return f"내 업무 {len(mine)}개: {title}", todo_blocks(title, mine, project_name(pool, run_id))
 
 
 def choose_status(

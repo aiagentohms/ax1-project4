@@ -148,6 +148,22 @@ def end_project(pool: Pool, project_id: UUID, user_id: str) -> str | None:
     return None
 
 
+def project_name(pool: Pool, run_id: UUID) -> str | None:
+    """이 회의의 프로젝트 이름. 프로젝트 없이 올렸으면 None."""
+    with pool.connection() as conn:
+        row = conn.execute(
+            """
+            SELECT p.name FROM runs r
+            JOIN meetings m USING (meeting_id)
+            JOIN projects p USING (project_id)
+            WHERE r.run_id = %s
+            """,
+            (run_id,),
+        ).fetchone()
+
+    return row["name"] if row else None
+
+
 def get_members(pool: Pool, project_id: UUID) -> list[Person]:
     with pool.connection() as conn:
         rows = conn.execute(

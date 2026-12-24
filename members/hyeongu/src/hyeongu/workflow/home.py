@@ -37,11 +37,12 @@ def list_waiting(pool: Pool, user_id: str) -> list[WaitingMeeting]:
     with pool.connection() as conn:
         rows = conn.execute(
             """
-            SELECT coalesce(m.title, r.meeting_id) AS title, m.held_on,
+            SELECT coalesce(m.title, r.meeting_id) AS title, p.name AS project, m.held_on,
                    i.external_id AS ts, i.payload->>'channel' AS channel
             FROM runs r
             JOIN external_items i ON i.service = %s AND i.item_key = r.run_id || ':approval'
             LEFT JOIN meetings m USING (meeting_id)
+            LEFT JOIN projects p USING (project_id)
             WHERE r.approver_id = %s AND r.status = 'WAITING_APPROVAL'
               AND i.external_id IS NOT NULL
             ORDER BY r.created_at DESC
@@ -52,6 +53,7 @@ def list_waiting(pool: Pool, user_id: str) -> list[WaitingMeeting]:
     return [
         WaitingMeeting(
             row["title"],
+            row["project"],
             row["held_on"],
             link_to(pool, row["channel"], row["ts"]) if number < MAX_WAITING else None,
         )
@@ -66,8 +68,8 @@ def link_to(pool: Pool, channel: str, ts: str) -> str | None:
         return None  # 사람이 메시지를 지웠다
 
 
-def list_my_tasks(pool: Pool, user_id: str) -> list[tuple[Task, str]]:
-    """이 사람이 맡았고 아직 끝나지 않은 업무와 회의 이름. 기한이 가까운 것부터.
+def list_my_tasks(pool: Pool, user_id: str) -> list[tuple[Task, str | None, str]]:
+    """이 사람이 맡았고 아직 끝나지 않은 업무, 프로젝트 이름, 회의 이름. 기한이 가까운 것부터.
 
     종료한 프로젝트의 업무는 뺀다. 프로젝트 없이 올린 회의의 업무는 넣는다.
     """
@@ -76,7 +78,7 @@ def list_my_tasks(pool: Pool, user_id: str) -> list[tuple[Task, str]]:
             """
             SELECT t.run_id, t.number, t.title, t.owner, t.user_id, t.due,
                    t.status, t.version, t.changed_by, t.warning, t.changed_run,
-                   coalesce(m.title, r.meeting_id) AS meeting
+                   p.name AS project, coalesce(m.title, r.meeting_id) AS meeting
             FROM tasks t
             JOIN runs r USING (run_id)
             LEFT JOIN meetings m USING (meeting_id)
@@ -87,7 +89,13 @@ def list_my_tasks(pool: Pool, user_id: str) -> list[tuple[Task, str]]:
             (user_id, list(OPEN)),
         ).fetchall()
 
-    return [(Task(**{k: v for k, v in row.items() if k != "meeting"}), row["meeting"]) for row in rows]
+    found = []
+
+    for row in rows:
+        project, meeting = row.pop("project"), row.pop("meeting")
+        found.append((Task(**row), project, meeting))
+
+    return found
 
 
 def list_users(pool: Pool) -> list[str]:

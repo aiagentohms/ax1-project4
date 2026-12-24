@@ -14,6 +14,7 @@ from hyeongu.integrations.slack_blocks import (
     header,
     plain,
     section,
+    source,
     with_note,
 )
 
@@ -27,20 +28,20 @@ def board_blocks(title: str, tasks: list[Task]) -> list[Block]:
     """채널에 보내는 현황. Slack에 연결하지 않은 담당자의 할 일만 여기서 바꾼다."""
     guide = "선택 칸이 있는 업무는 여기서, 나머지는 담당자가 DM에서 바꿉니다."
 
-    return task_blocks("업무 현황", title, guide, tasks, False)
+    return task_blocks("업무 현황", escape(title), guide, tasks, False)
 
 
-def todo_blocks(title: str, tasks: list[Task]) -> list[Block]:
+def todo_blocks(title: str, tasks: list[Task], project: str | None = None) -> list[Block]:
     """담당자 한 명에게 보내는 DM."""
     guide = "상태를 바꾸면 Notion에도 반영됩니다. 취소하면 Calendar 일정도 지웁니다."
 
-    return task_blocks("내 업무", title, guide, tasks, True)
+    return task_blocks("내 업무", source(project, title), guide, tasks, True)
 
 
-def task_blocks(name: str, title: str, guide: str, tasks: list[Task], is_dm: bool) -> list[Block]:
+def task_blocks(name: str, about: str, guide: str, tasks: list[Task], is_dm: bool) -> list[Block]:
     top = [
         header(f"📋 {name} {len(tasks)}개"),
-        context(f"*{escape(title)}* · {guide}"),
+        context(f"*{about}* · {guide}"),
         divider(),
     ]
     shown = tasks[:MAX_TASKS]

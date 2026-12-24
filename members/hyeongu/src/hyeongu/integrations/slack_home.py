@@ -14,6 +14,7 @@ from hyeongu.integrations.slack_blocks import (
     header,
     plain,
     section,
+    source,
 )
 from hyeongu.integrations.slack_tasks import describe, status_menu
 
@@ -24,17 +25,18 @@ MAX_TASKS = 40  # 홈 탭은 블록 100개까지다. 업무 하나에 두 개를
 @dataclass(frozen=True)
 class WaitingMeeting:
     title: str
+    project: str | None
     held_on: date | None
     link: str | None  # 승인 메시지 주소
 
 
 def home_blocks(
     waiting: Sequence[WaitingMeeting],
-    tasks: Sequence[tuple[Task, str]],
+    tasks: Sequence[tuple[Task, str | None, str]],
     notice: str | None = None,
     drawn: str = "",
 ) -> list[Block]:
-    """tasks는 업무와 회의 이름. drawn은 그릴 때마다 다른 값이다.
+    """tasks는 업무, 프로젝트 이름, 회의 이름. drawn은 그릴 때마다 다른 값이다.
 
     block_id가 같으면 Slack이 반영하지 못한 선택을 그대로 보여 주므로 drawn을 넣어 바꾼다.
     """
@@ -51,8 +53,8 @@ def home_blocks(
     guide = "모든 회의에서 맡은 업무입니다. 완료하거나 취소한 업무는 여기서 빠지고, 회의별 DM에는 남습니다."
     blocks.append(context(guide if tasks else "아직 끝나지 않은 업무가 없습니다."))
 
-    for task, meeting in tasks[:MAX_TASKS]:
-        text = f"{describe(task, True)}   🗂️ {escape(meeting)}"
+    for task, project, meeting in tasks[:MAX_TASKS]:
+        text = f"{describe(task, True)}   🗂️ {source(project, meeting)}"
         block_id = f"home:{task.run_id}:{task.number}:{drawn}"
         blocks.append(section(text[:MAX_TEXT]) | status_menu(task) | {"block_id": block_id})
         if task.warning:
@@ -65,7 +67,9 @@ def home_blocks(
 
 
 def waiting_block(number: int, meeting: WaitingMeeting) -> Block:
-    block = section(f"*{escape(meeting.title)}*\n📅 {meeting.held_on or '날짜 없음'}")
+    block = section(
+        f"*{source(meeting.project, meeting.title)}*\n📅 {meeting.held_on or '날짜 없음'}"
+    )
 
     if meeting.link:
         block["accessory"] = {

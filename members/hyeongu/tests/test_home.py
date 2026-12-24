@@ -90,7 +90,9 @@ def test_home_collects_every_meeting(
 ) -> None:
     extract(llm, ("늦은 업무", "홍나래", date(2027, 3, 9)), ("남의 업무", "서정우", None))
     first = register(project, member, "1차 <회의>")
-    assert "승인할 회의 1개" in home_of(services, member) and "1차 &lt;회의&gt;" in home_of(services, member)
+    name = query("SELECT name FROM projects WHERE project_id = %s", project)[0]["name"]
+    assert "승인할 회의 1개" in home_of(services, member)
+    assert f"{name} › 1차 &lt;회의&gt;" in home_of(services, member)
     assert "https://test.slack.com/archives/D/p1" in home_of(services, member)
     boss.press(first, "approve", user_id=member)
     assert "승인할 회의" not in home_of(services, member)
@@ -100,6 +102,7 @@ def test_home_collects_every_meeting(
     second = register(project, member, "2차 회의")
     boss.press(second, "approve", user_id=member)
     shown = home_of(services, member)
+    assert f"🗂️ {name} › 2차 회의" in shown
     assert "내 업무 2개" in shown and shown.index("빠른 업무") < shown.index("늦은 업무")
 
     pick(boss, services, member, "빠른 업무", "완료")
@@ -107,7 +110,8 @@ def test_home_collects_every_meeting(
     rows = query("SELECT status FROM tasks WHERE run_id = %s", second)
     assert [row["status"] for row in rows] == ["완료"]
     todo = services.messages[message_ts(second, f"todo:{member}")]
-    assert "✅" in json.dumps(todo, ensure_ascii=False)  # DM도 함께 바뀐다
+    todo = json.dumps(todo, ensure_ascii=False)
+    assert "✅" in todo and f"*{name} › 2차 회의*" in todo  # DM도 함께 바뀐다
 
 
 def test_rejected_meeting_leaves_home(
@@ -139,7 +143,7 @@ def test_ended_project_leaves_home(
         assert end_project(pool, project, member) is None
     channels.close_channel(project, member)
     shown = home_of(services, member)
-    assert "내 업무 1개" in shown and "남는 업무" in shown and "끝난 프로젝트" not in shown
+    assert "내 업무 1개" in shown and "🗂️ 프로젝트 없는 회의" in shown and "끝난 프로젝트" not in shown
 
 
 def test_refusal_is_shown_on_home(
