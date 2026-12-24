@@ -6,6 +6,7 @@ LLM은 제안만 한다. 맞는 제안인지는 check_changes가 보고, 반영�
 from collections.abc import Sequence
 
 from hyeongu.core.tasks import Task
+from hyeongu.extraction.grounding import is_quoted, locate
 from hyeongu.extraction.llm import build_input, request
 from hyeongu.models import Meeting, ProposedChange, ProposedChanges, ProposedRepeat, TaskChange
 from shared.schemas.result import ActionItem, UsageItem
@@ -89,6 +90,10 @@ def check_changes(
     seen: set[int] = set()
 
     for change in proposed:
+        if meeting.recorded:
+            evidence = locate(change.evidence, meeting.utterances)
+            change = change.model_copy(update={"evidence": evidence})
+
         number = change.task_number
 
         if not 1 <= number <= len(tasks):
@@ -149,7 +154,7 @@ def check_repeats(
 
 
 def problem(change: ProposedChange, task: Task, meeting: Meeting) -> str | None:
-    if not change.evidence or not any(change.evidence in u.text for u in meeting.utterances):
+    if not change.evidence or not is_quoted(change.evidence, meeting):
         return f"evidence가 대본에 없음: {change.evidence!r}"
     if change.cancel:
         return None

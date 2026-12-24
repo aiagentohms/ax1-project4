@@ -1,5 +1,6 @@
 """추출 결과를 대본·참석자·회의 날짜와 대조한다 (T3)."""
 
+from hyeongu.extraction.grounding import is_quoted
 from hyeongu.models import Extraction, Meeting
 
 
@@ -17,7 +18,7 @@ def verify(extraction: Extraction, meeting: Meeting) -> None:
 
     for group in ("action_items", "decisions", "open_items"):
         for i, item in enumerate(getattr(extraction, group)):
-            if not any(item.evidence in u.text for u in meeting.utterances):
+            if not is_quoted(item.evidence, meeting):
                 problems.append(
                     f"{group}[{i}]: evidence가 대본에 없음: {item.evidence!r}"
                 )

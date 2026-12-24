@@ -339,6 +339,7 @@ def read_meeting(pool: Pool, meeting_id: str) -> Meeting:
         date=row["held_on"],
         attendees=attendees,
         utterances=parse_transcript(row["transcript"], attendees),
+        recorded=bool(row["speakers"]),
     )
 
 

@@ -4,6 +4,8 @@ import json
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -14,7 +16,8 @@ import pytest
 from fakes import FakeServices, Killed
 from fastapi.testclient import TestClient
 from slack_limits import problem
-from support import EXTRACTION, LLM_CALL, NOTHING, REGISTERED, SlackUser, at_once, find_run, logs
+from support import EXTRACTION, LLM_CALL, NOTHING, REGISTERED, FakeLLM, SlackUser, at_once
+from support import find_run, logs
 from support import message_ts, new_view_id, query, status_of, statuses, submit_directly
 
 from hyeongu.evaluation import audio, loader
@@ -22,7 +25,10 @@ from hyeongu.evaluation.result import build_result
 from hyeongu.extraction import speakers
 from hyeongu.integrations import slack, speech
 from hyeongu.integrations.slack_views import approval_blocks
+from hyeongu.extraction.grounding import is_quoted, locate
+from hyeongu.models import Extraction, Meeting, Utterance
 from hyeongu.models import ProposedSpeaker, ProposedSpeakers, Segment, Speaker
+from shared.schemas.result import Note
 from hyeongu.transcript import TranscriptError, check_file, parse_transcript
 from hyeongu.workflow import renaming, runner
 
@@ -109,6 +115,60 @@ def transcript_of(run_id) -> str:
     sql = "SELECT transcript FROM meetings JOIN runs USING (meeting_id) WHERE run_id = %s"
 
     return query(sql, run_id)[0]["transcript"]
+
+
+# --- 근거 찾기 ---
+
+
+def split_talk(*texts: str) -> Meeting:
+    said = [Utterance("서정우" if n % 2 == 0 else "홍나래", t) for n, t in enumerate(texts)]
+
+    return Meeting("S-1", "회의", date(2027, 2, 3), PEOPLE, said, recorded=True)
+
+
+def test_t3_evidence_is_found_across_lines() -> None:
+    meeting = split_talk("그건 제가 금요일까지", "네", "정리해서 올릴게요. 다음은 예산입니다.", "네네 좋아요")
+    found = locate("그건 제가 금요일까지 정리해서 올릴게요", meeting.utterances)
+
+    assert found == "그건 제가 금요일까지 … 정리해서 올릴게요"  # 끼어든 말은 뺀다
+    assert is_quoted(found, meeting)
+    assert not is_quoted(found, replace(meeting, recorded=False))  # 대본은 전처럼 한 줄만 본다
+
+    # 한 줄 안의 작은 차이는 대본의 원문으로 돌린다
+    spaced = locate("정리 해서, 올릴게요 다음은 예산입니다", meeting.utterances)
+    assert spaced == "정리해서 올릴게요. 다음은 예산입니다"
+
+
+@pytest.mark.parametrize("made_up", ["그건 제가 화요일부터 준비해서 보낼게요", "월요일", "…", ""])
+def test_t3_made_up_evidence_is_not_found(made_up: str) -> None:
+    meeting = split_talk("그건 제가 금요일까지", "네", "정리해서 올릴게요.")
+
+    assert locate(made_up, meeting.utterances) == made_up
+
+
+def test_t3_unfound_items_are_dropped_last(
+    boss: SlackUser, recording: FakeServices, llm: FakeLLM
+) -> None:
+    """세 번째에도 근거가 없는 항목만 빼고, 승인자에게 이름을 보여 준다."""
+    fake = Note(text="지어낸 <!channel> 결정", evidence="아무도 하지 않은 말입니다")
+    llm.extraction = EXTRACTION.model_copy(update={"decisions": [*EXTRACTION.decisions, fake]})
+    run_id = boss.submit_meeting()
+
+    assert status_of(run_id) == "WAITING_APPROVAL"
+    assert llm.calls == 3
+    message = json.dumps(recording.messages[message_ts(run_id, "approval")], ensure_ascii=False)
+    assert "근거를 찾지 못해 뺀 항목 1개" in message and "지어낸 &lt;!channel&gt; 결정" in message
+    dropped = [log["detail"]["dropped"] for log in logs(run_id, "node") if "dropped" in log["detail"]]
+    assert dropped == [["결정: 지어낸 <!channel> 결정"]]
+
+
+def test_t3_nothing_left_still_fails(
+    boss: SlackUser, recording: FakeServices, llm: FakeLLM
+) -> None:
+    fake = Note(text="지어낸 결정", evidence="아무도 하지 않은 말입니다")
+    llm.extraction = Extraction(action_items=[], decisions=[fake], open_items=[])
+
+    assert status_of(boss.submit_meeting()) == "FAILED"
 
 
 # --- 접수부터 승인까지 ---
@@ -524,4 +584,4 @@ def test_evaluation_result(recording: FakeServices, tmp_path: Path) -> None:
     assert result.input_mode == "audio" and result.run.audio_split
     assert [m.step for m in result.run.models] == ["stt", "speaker_mapping", "extract"]
     assert result.run.metrics.llm_calls == 2 and result.run.metrics.stt_seconds is not None
-    assert loader.load_meeting("P2", heard.transcript) == loader.load_meeting("P2")
+    assert loader.load_meeting("P2", heard.transcript) == replace(loader.load_meeting("P2"), recorded=True)

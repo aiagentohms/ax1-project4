@@ -61,4 +61,5 @@ def load_meeting(meeting_id: str, transcript: str | None = None) -> Meeting:
         date=date.fromisoformat(info["date"]),
         attendees=attendees,
         utterances=utterances,
+        recorded=transcript is not None,
     )

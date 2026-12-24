@@ -67,7 +67,7 @@ def build_result(
             # 승인 전에 멈춘 실행은 끝난 상태가 아니므로 비워 둔다
             final_status=RunStatus.FAILED if failed else None,
             errors=[state["error"]] if failed and state["error"] else [],
-            notes=audio_notes(heard) if heard else "",
+            notes=audio_notes(heard, state.get("dropped", [])) if heard else "",
         ),
     )
 
@@ -102,12 +102,13 @@ def measure(calls: list[UsageItem], total_seconds: float, heard: Heard | None) -
     return metrics.model_copy(update={"stt_seconds": heard.seconds})
 
 
-def audio_notes(heard: Heard) -> str:
+def audio_notes(heard: Heard, dropped: list[str]) -> str:
     recording = heard.recording
+    removed = f" 근거를 찾지 못해 뺀 항목: {', '.join(dropped)}." if dropped else ""
 
     return (
         f"전사 장비: {recording.device}. 모델은 전사 서버를 켤 때 한 번 불러오며 "
-        f"{recording.load_seconds}초 걸렸고, 처리 시간에 넣지 않음."
+        f"{recording.load_seconds}초 걸렸고, 처리 시간에 넣지 않음.{removed}"
     )
 
 

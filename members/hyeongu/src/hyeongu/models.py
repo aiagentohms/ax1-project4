@@ -22,6 +22,7 @@ class Meeting:
     date: date
     attendees: dict[str, str]  # 이름 → 역할
     utterances: list[Utterance]
+    recorded: bool = False  # 녹음에서 만든 대본. 근거를 찾는 방법이 다르다
 
     @property
     def transcript(self) -> str:
