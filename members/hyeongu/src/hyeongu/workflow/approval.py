@@ -16,6 +16,7 @@ from hyeongu.integrations.slack_views import EVERYONE, RENAMED, ChangeView, appr
 from hyeongu.models import Extraction, Meeting, TaskChange
 from hyeongu.workflow.archive import archive_note
 from hyeongu.workflow.compensate import leftovers
+from hyeongu.workflow.home import refresh_home
 
 MAX_DROPPED = 10  # 이름을 보여 줄 뺀 항목 수
 
@@ -92,6 +93,7 @@ def send_approval(pool: Pool, run_id: UUID, state: dict[str, Any]) -> bool:
         return False
 
     mark_item(pool, item, "생성됨", ts, {"channel": channel})
+    refresh_home(pool, approver)
 
     return True
 
@@ -111,6 +113,10 @@ def refresh_approval(pool: Pool, run_id: UUID, state: dict[str, Any]) -> None:
         )
     except ExternalError as e:
         log_failure(pool, run_id, e)
+
+    run = get_run(pool, run_id)
+    assert run is not None
+    refresh_home(pool, run["approver_id"])
 
 
 def draw(pool: Pool, run_id: UUID, state: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:

@@ -27,6 +27,7 @@ from hyeongu.workflow.approval import (
 from hyeongu.workflow.archive import archive
 from hyeongu.workflow.changes import default_excluded
 from hyeongu.workflow.graph import build_graph
+from hyeongu.workflow.home import list_users, refresh_home
 from hyeongu.workflow.state import Context
 from hyeongu.workflow.todo import send_tasks
 
@@ -446,6 +447,10 @@ if __name__ == "__main__":
             print("처리함" if accepted else "처리하지 않음", status)
         case ["archive", run_id]:
             print("저장함" if archive_again(UUID(run_id)) else "저장하지 않음")
+        case ["home"]:
+            with open_pool() as pool:
+                drawn = [refresh_home(pool, user_id) for user_id in list_users(pool)]
+            print(f"{len(drawn)}명 중 {sum(drawn)}명의 홈 탭을 그림")
         case ["voices"]:
             show_voices()
         case ["voice", project, name, ("on" | "off") as switch]:
@@ -460,6 +465,7 @@ if __name__ == "__main__":
             print("        notify <run_id>")
             print("        continue <run_id>")
             print("        archive <run_id>")
+            print("        home")
             print("        voices")
             print("        voice <프로젝트 이름> <사람> <on|off>")
             print("        log <run_id>")

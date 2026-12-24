@@ -21,6 +21,7 @@ from hyeongu.core.tasks import (
 from hyeongu.integrations import calendar, notion, notion_pages, slack
 from hyeongu.integrations.slack_tasks import board_blocks, todo_blocks
 from hyeongu.workflow.channels import channel_for
+from hyeongu.workflow.home import refresh_home
 from shared.schemas.result import ActionItem
 
 logger = logging.getLogger("uvicorn.error")
@@ -40,6 +41,9 @@ def send_tasks(pool: Pool, run_id: UUID, title: str, again: bool = False) -> boo
     users = dict.fromkeys(task.user_id for task in tasks if task.user_id)
     targets = [(None, channel_for(pool, run_id)), *((user, user) for user in users)]
     sent = [send(pool, run_id, title, tasks, user, to, again) for user, to in targets]
+
+    for user_id in users:
+        refresh_home(pool, user_id)
 
     return all(sent)
 
@@ -115,8 +119,11 @@ def choose_status(
         logger.exception("할 일 상태를 바꾸지 못함: %s:%s", run_id, number)
         reason = "처리하다가 오류가 났습니다. 다시 골라 주세요."
 
-    if reason:
+    if reason and response_url:
         slack.reply_privately(response_url, reason)
+    elif reason:  # 홈 탭에서 골랐다. 답을 보낼 주소가 없어 홈 탭 맨 위에 보여 준다
+        with open_pool() as pool:
+            refresh_home(pool, user_id, reason)
 
 
 def update_status(
@@ -142,6 +149,7 @@ def update_status(
 
     if task.user_id:
         refresh(pool, run_id, task.user_id)
+        refresh_home(pool, task.user_id)
 
     return None
 
@@ -239,6 +247,10 @@ def announce(pool: Pool, run_id: UUID, number: int) -> None:
     if task and task.user_id and task.user_id not in users and meeting:
         user_id = task.user_id
         send(pool, run_id, meeting.title, list_tasks(pool, run_id), user_id, user_id, False)
+        users.append(user_id)
+
+    for user_id in users:
+        refresh_home(pool, user_id)
 
 
 def log(

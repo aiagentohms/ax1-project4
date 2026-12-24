@@ -64,6 +64,23 @@ def update_message(
     slack(pool, run_id, "chat.update", body)
 
 
+def delete_message(pool: Pool, run_id: UUID, channel: str, ts: str) -> None:
+    slack(pool, run_id, "chat.delete", {"channel": channel, "ts": ts})
+
+
+def message_link(pool: Pool, channel: str, ts: str) -> str:
+    """누르면 그 메시지로 가는 주소."""
+    params = {"channel": channel, "message_ts": ts}
+
+    return get(pool, None, "chat.getPermalink", params)["permalink"]
+
+
+def publish_home(pool: Pool, user_id: str, blocks: list[dict[str, Any]]) -> None:
+    """이 사람의 홈 탭을 통째로 바꾼다."""
+    view = {"type": "home", "blocks": blocks}
+    slack(pool, None, "views.publish", {"user_id": user_id, "view": view})
+
+
 def open_view(pool: Pool, trigger_id: str, view: dict[str, Any]) -> None:
     """입력창을 연다. trigger_id는 누른 뒤 3초 동안만 쓸 수 있다."""
     slack(pool, None, "views.open", {"trigger_id": trigger_id, "view": view})
