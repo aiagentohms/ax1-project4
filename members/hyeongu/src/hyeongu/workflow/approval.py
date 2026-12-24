@@ -10,7 +10,7 @@ from hyeongu.core.http import ExternalError
 from hyeongu.core.meetings import find_same_transcript, get_speakers, get_upload
 from hyeongu.core.runs import get_run
 from hyeongu.integrations import slack
-from hyeongu.integrations.slack_views import ChangeView, approval_blocks
+from hyeongu.integrations.slack_views import RENAMED, ChangeView, approval_blocks
 from hyeongu.models import Extraction, Meeting, TaskChange
 from hyeongu.workflow.compensate import leftovers
 
@@ -108,7 +108,7 @@ def draw(pool: Pool, run_id: UUID, state: dict[str, Any]) -> tuple[str, list[dic
     meeting: Meeting = state["meeting"]
     blocks = approval_blocks(
         run_id,
-        run["status"],
+        RENAMED if detail.get("renamed") else run["status"],
         run["approver_id"],
         meeting,
         apply_owners(state["extraction"], detail.get("owners", {})),

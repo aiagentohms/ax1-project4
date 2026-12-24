@@ -53,7 +53,7 @@ CREATE TABLE IF NOT EXISTS meetings (
     created_at  timestamptz NOT NULL DEFAULT now()
 );
 
--- 녹음에서 나눈 화자와 붙인 이름 [{label, name, quote}]. 대본을 올렸으면 비어 있다
+-- 녹음에서 나눈 화자와 붙인 이름 [{label, name, quote, lines}]. 대본을 올렸으면 비어 있다
 ALTER TABLE meetings ADD COLUMN IF NOT EXISTS speakers jsonb NOT NULL DEFAULT '[]';
 
 -- 일어난 일을 순서대로 쌓는다. 추가만 한다.

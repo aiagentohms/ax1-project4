@@ -115,7 +115,7 @@ uv run --project members/hyeongu pytest members/hyeongu/tests
 
 ## 흐름
 
-녹음을 올리면 그래프를 시작하기 전에 전사 서버가 글로 옮기고 화자를 나눈다. LLM이 대화와 역할을 보고 화자에 참석자 이름을 붙이며, 참석자가 아닌 이름은 코드가 뺀다. 그다음부터는 대본을 올렸을 때와 같다.
+녹음을 올리면 그래프를 시작하기 전에 전사 서버가 글로 옮기고 화자를 나눈다. LLM이 대화와 역할을 보고 화자에 참석자 이름을 붙이며, 참석자가 아닌 이름은 코드가 뺀다. 이름이 틀렸으면 승인 메시지에서 골라 바꾸고 `이름 고쳐서 다시 분석`을 누른다. 전사는 다시 하지 않고 업무만 다시 뽑는다. 그다음부터는 대본을 올렸을 때와 같다.
 
 ```
 load → extract → clean → verify → find_changes → wait_approval → execute → apply_changes → notify

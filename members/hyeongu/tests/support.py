@@ -76,9 +76,20 @@ class SlackUser:
 
         return find_run(view_id)
 
-    def press(self, run_id: UUID, action: str, user_id: str | None = None) -> None:
-        """승인 메시지의 `approve`나 `reject` 버튼을 누른다. 처리가 끝나면 돌아온다."""
-        assert self.send(button(run_id, action, user_id or self.user_id)).status_code == 200
+    def press(
+        self,
+        run_id: UUID,
+        action: str,
+        user_id: str | None = None,
+        names: dict[int, str] | None = None,
+    ) -> None:
+        """승인 메시지의 버튼을 누른다. names는 고른 화자 이름. 처리가 끝나면 돌아온다."""
+        payload = button(run_id, action, user_id or self.user_id)
+        payload["state"]["values"] = {
+            f"speaker:{number}": {"speaker": {"selected_option": {"value": name}}}
+            for number, name in (names or {}).items()
+        }
+        assert self.send(payload).status_code == 200
 
     def send(self, payload: dict[str, Any], secret: str | None = None) -> Any:
         assert settings.slack_signing_secret

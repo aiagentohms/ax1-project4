@@ -5,22 +5,24 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
 from fakes import FakeServices, Killed
 from fastapi.testclient import TestClient
-from support import LLM_CALL, REGISTERED, SlackUser, find_run, logs, message_ts, new_view_id
-from support import query, status_of, submit_directly
+from slack_limits import problem
+from support import EXTRACTION, LLM_CALL, NOTHING, REGISTERED, SlackUser, at_once, find_run, logs
+from support import message_ts, new_view_id, query, status_of, statuses, submit_directly
 
 from hyeongu.evaluation import audio, loader
 from hyeongu.evaluation.result import build_result
 from hyeongu.extraction import speakers
-from hyeongu.integrations import speech
-from hyeongu.models import ProposedSpeaker, ProposedSpeakers, Segment
+from hyeongu.integrations import slack, speech
+from hyeongu.integrations.slack_views import approval_blocks
+from hyeongu.models import ProposedSpeaker, ProposedSpeakers, Segment, Speaker
 from hyeongu.transcript import TranscriptError, check_file, parse_transcript
-from hyeongu.workflow import runner
+from hyeongu.workflow import renaming, runner
 
 PEOPLE = {"서정우": "팀장", "홍나래": "대리", "구본혁": "", "안소희": "강사"}
 
@@ -119,7 +121,7 @@ def test_t1_recording_to_approval(
     spoken = parse_transcript(transcript_of(run_id), PEOPLE)
     assert spoken == loader.load_meeting("P2").utterances  # 이름과 말이 원래 대본과 같다
     message = json.dumps(recording.messages[message_ts(run_id, "approval")], ensure_ascii=False)
-    assert "녹음에서 나눈 화자 4명" in message and "*홍나래* (화자" in message
+    assert "녹음에서 나눈 화자 4명" in message and "이름 고쳐서 다시 분석" in message
 
     boss.press(run_id, "approve")
 
@@ -192,6 +194,148 @@ def test_server_down_and_failed_job(
     failed = boss.submit_meeting()
     error = logs(failed, "error")[0]["error"]
     assert status_of(failed) == "FAILED" and "오류가 났습니다" in error and "비밀" not in error
+
+
+# --- 승인 메시지에서 이름 고치기 ---
+
+
+@pytest.fixture
+def replies(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """버튼을 누른 사람에게만 보이는 안내."""
+    sent: list[str] = []
+    monkeypatch.setattr(slack, "reply_privately", lambda url, text: sent.append(text))
+
+    return sent
+
+
+@pytest.fixture
+def swapped(boss: SlackUser, recording: FakeServices, names: list, replies: list) -> UUID:
+    """AI가 첫 두 사람의 이름을 서로 바꿔 붙인 회의."""
+    first, second, *rest = SPOKEN
+    names[:] = [propose(second, first, *rest)]
+
+    return boss.submit_meeting()
+
+
+SPOKEN = list(dict.fromkeys(u.speaker for u in loader.load_meeting("P2").utterances))
+RIGHT = dict(enumerate(SPOKEN, start=1))
+
+
+def next_run(run_id: UUID) -> UUID:
+    (run,) = query("SELECT run_id FROM runs WHERE event_id = %s", f"rename-{run_id}")
+
+    return run["run_id"]
+
+
+def test_t1_rename_and_approve(
+    boss: SlackUser, recording: FakeServices, engine: FakeEngine, swapped: UUID, replies: list
+) -> None:
+    assert parse_transcript(transcript_of(swapped), PEOPLE) != loader.load_meeting("P2").utterances
+    boss.press(swapped, "rename", names=RIGHT)
+
+    new = next_run(swapped)
+    assert (status_of(swapped), status_of(new)) == ("REJECTED", "WAITING_APPROVAL")
+    assert parse_transcript(transcript_of(new), PEOPLE) == loader.load_meeting("P2").utterances
+    assert engine.calls == 1 and recording.count("slack.download") == 1  # 전사는 다시 하지 않는다
+    old = json.dumps(recording.messages[message_ts(swapped, "approval")], ensure_ascii=False)
+    assert "이름을 고쳐 다시 분석" in old and "이름 고쳐서 다시 분석" not in old
+
+    boss.press(swapped, "approve", names=RIGHT)  # 끝난 메시지는 승인할 수 없다
+    assert "이미 처리한" in replies[-1]
+    boss.press(new, "approve", names=RIGHT)
+    assert status_of(new) == "SUCCEEDED" and recording.live() == REGISTERED
+
+
+def test_changed_names_are_not_approved(
+    boss: SlackUser, recording: FakeServices, swapped: UUID, replies: list
+) -> None:
+    """이름만 바꾸고 승인을 누르면, 고친 이름이 빠진 채 등록되지 않게 막는다."""
+    boss.press(swapped, "approve", names=RIGHT)
+
+    assert status_of(swapped) == "WAITING_APPROVAL" and recording.live() == NOTHING
+    assert "이름 고쳐서 다시 분석" in replies[-1]
+
+
+@pytest.mark.parametrize(
+    ("user", "chosen", "reason"),
+    [
+        ("U0OTHER", RIGHT, "승인자가 아닙니다"),
+        (None, {1: "외부인"}, "참석자가 아닌"),
+        (None, {9: SPOKEN[0]}, "없는 화자"),
+        (None, {}, "바꾼 이름이 없습니다"),
+    ],
+)
+def test_t3_t8_rename_refused(
+    boss: SlackUser, swapped: UUID, replies: list, user: str | None, chosen: dict, reason: str
+) -> None:
+    before = transcript_of(swapped)
+    boss.press(swapped, "rename", user, names=chosen)
+
+    assert reason in replies[-1] and logs(swapped, "rename_refused")
+    assert status_of(swapped) == "WAITING_APPROVAL" and transcript_of(swapped) == before
+    assert not query("SELECT 1 FROM runs WHERE event_id = %s", f"rename-{swapped}")
+
+
+def test_t5_rename_pressed_at_once(boss: SlackUser, engine: FakeEngine, swapped: UUID) -> None:
+    chosen = {str(number): name for number, name in RIGHT.items()}
+    at_once(3, lambda: renaming.reanalyze(swapped, boss.user_id, chosen))
+
+    assert status_of(next_run(swapped)) == "WAITING_APPROVAL"
+    assert statuses(swapped).count("REJECTED") == 1 and engine.calls == 1
+
+
+def test_t4_killed_while_renaming(
+    boss: SlackUser,
+    recording: FakeServices,
+    swapped: UUID,
+    replies: list,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """이름을 고친 직후 꺼지면, 승인은 막히고 다시 누르면 이어진다."""
+    chosen = {str(number): name for number, name in RIGHT.items()}
+
+    def killed(*args: object, **kwargs: object) -> None:
+        raise Killed()
+
+    with monkeypatch.context() as patch, pytest.raises(Killed):
+        patch.setattr(renaming, "resume", killed)
+        renaming.reanalyze(swapped, boss.user_id, chosen)
+
+    boss.press(swapped, "approve", names=RIGHT)
+    assert status_of(swapped) == "WAITING_APPROVAL" and recording.live() == NOTHING
+
+    boss.press(swapped, "rename", names=RIGHT)
+    assert status_of(swapped) == "REJECTED"
+    assert status_of(next_run(swapped)) == "WAITING_APPROVAL"
+
+
+def test_unknown_speaker_is_named(boss: SlackUser, recording: FakeServices, names: list) -> None:
+    names[:] = [propose(None, *SPOKEN[1:])]
+    run_id = boss.submit_meeting()
+    assert "화자A: " in transcript_of(run_id)
+
+    boss.press(run_id, "rename", names=RIGHT)
+    assert parse_transcript(transcript_of(run_id), PEOPLE) == loader.load_meeting("P2").utterances
+
+
+@pytest.mark.parametrize("count", [1, 10, 14])
+def test_message_limits_with_speakers(swapped: UUID, count: int) -> None:
+    """화자와 업무가 많고 글이 길어도 Slack이 받는 크기다."""
+    item = EXTRACTION.action_items[0]
+    items = [
+        item.model_copy(update={"task": "가" * 300, "status": status})
+        for status in ("확정", "확인 필요")
+        for _ in range(30)
+    ]
+    crowd = EXTRACTION.model_copy(update={"action_items": items})
+    people = [Speaker(f"화자{n}", None, "<!channel>" + "말" * 500, [n]) for n in range(count)]
+    meeting = loader.load_meeting("P2")
+
+    for extraction in (EXTRACTION, crowd):
+        blocks = approval_blocks(
+            swapped, "WAITING_APPROVAL", "U0BOSS", meeting, extraction, [], None, speakers=people
+        )
+        assert problem(blocks) is None
 
 
 # --- 이름 붙이기 ---
@@ -268,8 +412,6 @@ def test_server_deletes_audio(server: TestClient) -> None:
 
 def test_evaluation_result(recording: FakeServices, tmp_path: Path) -> None:
     from datetime import datetime
-
-    from support import EXTRACTION
 
     (tmp_path / "P2.m4a").write_bytes(b"audio")
     heard = audio.hear("P2", audio.find_recording(tmp_path, "P2"))

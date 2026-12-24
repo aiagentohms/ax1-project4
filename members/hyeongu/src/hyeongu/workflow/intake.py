@@ -18,6 +18,7 @@ from hyeongu.core.meetings import (
     end_project,
     get_members,
     get_project,
+    get_transcript,
     get_upload,
     link_members,
     list_endable_projects,
@@ -204,7 +205,8 @@ def continue_analysis(pool: Pool, run_id: UUID) -> Callable[[], object]:
 def analyze(pool: Pool, run_id: UUID, meeting: NewMeeting) -> str | None:
     """대본을 내려받아 승인 대기까지 실행한다. 실패하면 올린 사람에게 보여 줄 이유."""
     try:
-        if get_status(pool, run_id) == "RECEIVED":  # 이어서 할 때는 이미 읽었을 수 있다
+        # 이어서 하거나 화자 이름을 고쳐 다시 분석할 때는 대본이 이미 있다
+        if get_transcript(pool, meeting.meeting_id) is None:
             name, data = slack.download_file(pool, run_id, meeting.file_id, check_upload)
             if is_audio(name):
                 read_recording(pool, run_id, meeting, data)

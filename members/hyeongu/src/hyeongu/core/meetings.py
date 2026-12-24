@@ -310,6 +310,16 @@ def attendee_roles(attendees: Sequence[Person], decider: str | None) -> dict[str
     return {p.name: role_text(p.position, p.name == decider) for p in attendees}
 
 
+def get_transcript(pool: Pool, meeting_id: str) -> str | None:
+    """저장한 대본. 아직 파일을 읽지 않았으면 None."""
+    with pool.connection() as conn:
+        row = conn.execute(
+            "SELECT transcript FROM meetings WHERE meeting_id = %s", (meeting_id,)
+        ).fetchone()
+
+    return row["transcript"] if row else None
+
+
 def read_meeting(pool: Pool, meeting_id: str) -> Meeting:
     """추출에 쓰는 회의. 평가셋에서 읽은 것과 같은 모양이다."""
     with pool.connection() as conn:

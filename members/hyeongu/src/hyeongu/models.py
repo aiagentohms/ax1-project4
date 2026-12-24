@@ -43,6 +43,7 @@ class Speaker:
     label: str
     name: str | None  # 누구인지 모르면 None
     quote: str  # 승인자가 이름이 맞는지 볼 발언
+    lines: list[int]  # 대본에서 이 사람이 말한 줄. 이름을 고칠 때 쓴다
 
 
 class ProposedSpeaker(BaseModel):

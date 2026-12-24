@@ -77,7 +77,12 @@ def find_speakers(
 
     labels = dict.fromkeys(segment.label for segment in segments)
 
-    return [Speaker(label, names.get(label), quote(label, segments)) for label in labels], attempts
+    found = [
+        Speaker(label, names.get(label), quote(label, segments), lines(label, segments))
+        for label in labels
+    ]
+
+    return found, attempts
 
 
 def build_input(attendees: Mapping[str, str], segments: Sequence[Segment]) -> str:
@@ -127,11 +132,28 @@ def quote(label: str, segments: Sequence[Segment]) -> str:
     return text if len(text) <= MAX_QUOTE else f"{text[:MAX_QUOTE]}…"
 
 
+def lines(label: str, segments: Sequence[Segment]) -> list[int]:
+    return [number for number, segment in enumerate(segments) if segment.label == label]
+
+
 def write_transcript(segments: Sequence[Segment], speakers: Sequence[Speaker]) -> str:
     """팀 규약의 `[시작 시각] 이름: 내용`. 모르는 사람은 `화자C`로 둔다."""
     names = {speaker.label: speaker.name or speaker.label for speaker in speakers}
 
     return "\n".join(f"[{clock(s.start)}] {names[s.label]}: {s.text}" for s in segments)
+
+
+def rename(transcript: str, speakers: Sequence[Speaker]) -> str:
+    """write_transcript로 만든 대본의 이름을 speakers에 맞게 바꾼다. 말은 그대로다."""
+    rows = transcript.split("\n")
+
+    for speaker in speakers:
+        for number in speaker.lines:
+            time_and_name, text = rows[number].split(": ", 1)
+            start, _ = time_and_name.split(" ", 1)
+            rows[number] = f"{start} {speaker.name or speaker.label}: {text}"
+
+    return "\n".join(rows)
 
 
 def clock(seconds: float) -> str:
