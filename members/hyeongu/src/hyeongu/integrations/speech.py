@@ -1,6 +1,7 @@
 """전사 서버(speech/) 호출. 녹음을 맡기고 결과를 받을 때까지 기다린다."""
 
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
@@ -35,10 +36,20 @@ def require_settings() -> tuple[str, str]:
     return settings.speech_url.rstrip("/"), settings.speech_token.get_secret_value()
 
 
-def transcribe(pool: Pool | None, run_id: UUID | None, job_id: UUID, data: bytes) -> Recording:
-    """녹음을 글로 옮긴다. 전에 맡긴 작업이 있으면 다시 보내지 않고 그 결과를 쓴다 (T4, T6)."""
+def transcribe(
+    pool: Pool | None,
+    run_id: UUID | None,
+    job_id: UUID,
+    data: bytes,
+    on_sent: Callable[[], None] = lambda: None,
+) -> Recording:
+    """녹음을 글로 옮긴다. 전에 맡긴 작업이 있으면 다시 보내지 않고 그 결과를 쓴다 (T4, T6).
+
+    서버가 녹음을 다 받으면 on_sent를 한 번 부른다.
+    """
     deadline = time.monotonic() + settings.speech_timeout
     uploads = 0
+    sent = False
 
     try:
         while True:
@@ -50,6 +61,10 @@ def transcribe(pool: Pool | None, run_id: UUID | None, job_id: UUID, data: bytes
                 # 작업 ID가 같으면 서버가 한 번만 처리하므로, 다시 보내도 안전하다
                 job = upload(pool, run_id, job_id, data)
                 uploads += job["status"] != "receiving"
+
+            if not sent and job["status"] != "receiving":
+                sent = True
+                on_sent()
 
             if job["status"] == "done":
                 return read_recording(job)

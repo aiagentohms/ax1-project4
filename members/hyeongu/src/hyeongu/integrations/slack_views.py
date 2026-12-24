@@ -193,7 +193,10 @@ def speaker_blocks(
     run_id: UUID, speakers: Sequence[Speaker], names: list[str], compact: bool
 ) -> list[Block]:
     """녹음에서 나눈 화자와 AI가 붙인 이름. 틀리면 담당자도 틀리므로 맨 위에서 고치게 한다."""
-    guide = "AI가 붙인 이름입니다. 틀렸으면 고른 뒤 아래 버튼을 눌러 주세요. 업무를 다시 뽑습니다."
+    guide = (
+        "AI가 붙인 이름과, 그 사람이 한 말입니다. "
+        "이름이 틀렸으면 고른 뒤 아래 버튼을 눌러 주세요. 업무를 다시 뽑습니다."
+    )
     if len(speakers) > MAX_SPEAKERS:
         guide += f" 앞의 {MAX_SPEAKERS}명만 보여 줍니다."
     blocks = part(f"🎙️ 녹음에서 나눈 화자 {len(speakers)}명", guide, compact)
@@ -202,7 +205,8 @@ def speaker_blocks(
         options = [("누구인지 모름", NO_NAME), *((name, name) for name in names[:99])]
         options.sort(key=lambda option: option[1] != (speaker.name or NO_NAME))  # 지금 이름이 기본값
         block = choice("speaker", number, f"*{speaker.label}*", options)
-        blocks += with_note(block, quote(speaker.quote), compact)
+        said = "\n".join(f"💬 {line}" for line in escape(speaker.quote).split("\n"))
+        blocks += with_note(block, said, compact)
 
     again = button("이름 고쳐서 다시 분석", "rename", run_id)
 

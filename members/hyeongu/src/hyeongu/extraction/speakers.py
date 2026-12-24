@@ -3,6 +3,7 @@
 LLM은 짐작만 하고, 참석자가 아닌 이름은 코드가 거른다. 승인자는 승인 메시지에서 확인한다.
 """
 
+import re
 import time
 from collections import Counter
 from collections.abc import Mapping, Sequence
@@ -15,7 +16,9 @@ from hyeongu.models import ProposedSpeaker, ProposedSpeakers, Segment, Speaker
 from shared.schemas.result import UsageItem
 
 STEP = "speaker_mapping"
-MAX_QUOTE = 80
+MIN_QUOTE, MAX_QUOTE = 30, 120  # 승인 메시지에 보여 줄 발언의 글자 수
+ENDINGS = (".", "?", "!")
+SENTENCE = re.compile(r"\S.*?(?:[.?!](?=\s|$)|$)")
 
 INSTRUCTIONS = """회의 녹음을 옮긴 대본을 읽고, 화자A, 화자B 같은 표시가 참석자 중 누구인지 찾는다.
 
@@ -126,10 +129,43 @@ def repeated(
 
 
 def quote(label: str, segments: Sequence[Segment]) -> str:
-    """가장 긴 발언의 앞부분. 짧은 맞장구로는 누구인지 알 수 없다."""
-    text = max((s.text for s in segments if s.label == label), key=len)
+    """승인자가 누구인지 떠올릴 발언. 회의 앞쪽과 뒤쪽에서 온전한 문장을 하나씩 고른다."""
+    whole = sentences(label, segments)
+    middle = (len(whole) + 1) // 2
+    chosen = [max(half, key=lambda s: len(s[1])) for half in (whole[:middle], whole[middle:]) if half]
 
-    return text if len(text) <= MAX_QUOTE else f"{text[:MAX_QUOTE]}…"
+    if not chosen:  # 온전한 문장이 없으면 가장 긴 발언의 앞부분이라도 보여 준다
+        longest = max((s for s in segments if s.label == label), key=lambda s: len(s.text))
+        cut = longest.text[: MAX_QUOTE - 1] + "…" if len(longest.text) > MAX_QUOTE else longest.text
+        chosen = [(longest.start, cut)]
+
+    return "\n".join(f"{clock(start)} “{text}”" for start, text in chosen)
+
+
+def sentences(label: str, segments: Sequence[Segment]) -> list[tuple[float, str]]:
+    """이 화자가 처음부터 끝까지 말한, 너무 짧거나 길지 않은 문장과 시각.
+
+    대본은 화자가 바뀔 때마다 줄을 나눠서, 줄의 처음과 끝은 문장 중간일 수 있다.
+    """
+    found = []
+
+    for number, segment in enumerate(segments):
+        if segment.label != label:
+            continue
+
+        before = segments[number - 1].text if number else "."
+        after = segments[number + 1].start if number + 1 < len(segments) else segment.start
+
+        for match in SENTENCE.finditer(segment.text):
+            text = match.group()
+            if match.start() == 0 and not before.endswith(ENDINGS):
+                continue
+            if text.endswith(ENDINGS) and MIN_QUOTE <= len(text) <= MAX_QUOTE:
+                # 문장마다의 시각은 없으므로, 줄 안의 위치로 어림한다
+                passed = (after - segment.start) * match.start() / len(segment.text)
+                found.append((segment.start + passed, text))
+
+    return found
 
 
 def lines(label: str, segments: Sequence[Segment]) -> list[int]:

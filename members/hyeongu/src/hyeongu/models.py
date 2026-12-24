@@ -42,7 +42,7 @@ class Segment:
 class Speaker:
     label: str
     name: str | None  # 누구인지 모르면 None
-    quote: str  # 승인자가 이름이 맞는지 볼 발언
+    quote: str  # 누구 목소리인지 떠올릴 발언. 한 줄에 하나씩 `03:12 “…”`
     lines: list[int]  # 대본에서 이 사람이 말한 줄. 이름을 고칠 때 쓴다
 
 

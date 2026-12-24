@@ -133,6 +133,35 @@ def test_t1_recording_to_approval(
     assert recording.count("speech.DELETE") == 1  # 전사 서버에 내용을 남기지 않는다
 
 
+def test_progress_is_shown(
+    boss: SlackUser, recording: FakeServices, engine: FakeEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """단계가 바뀔 때마다 접수 DM 하나만 고친다."""
+    shown: list[str] = []
+    update = slack.update_message
+
+    def spy(pool, run_id, channel, ts, text, blocks):
+        shown.append(json.dumps(blocks, ensure_ascii=False))
+        return update(pool, run_id, channel, ts, text, blocks)
+
+    monkeypatch.setattr(slack, "update_message", spy)
+    boss.submit_meeting()
+    now = [text.split("⏳ ")[-1].split("\\n")[0].split('"')[0] for text in shown[:-1]]
+    assert now == ["녹음 보내기", "글로 옮기기", "화자 이름 붙이기", "업무 뽑기"]
+    assert "회의 분석 완료" in shown[-1]
+    assert len(recording.messages) == 2  # 접수 DM과 승인 메시지
+
+    engine.error = RuntimeError()
+    boss.submit_meeting()
+    assert "*글로 옮기기* 단계에서 멈췄습니다" in shown[-1]
+
+
+def test_progress_failure_does_not_stop(boss: SlackUser, recording: FakeServices) -> None:
+    recording.fail("slack.chat.update", httpx.Response(400), nth=None)
+
+    assert status_of(boss.submit_meeting()) == "WAITING_APPROVAL"
+
+
 def test_t3_wrong_file_is_not_downloaded(boss: SlackUser, services: FakeServices) -> None:
     services.file_name = "회의.pdf"
     run_id = boss.submit_meeting()
@@ -343,7 +372,8 @@ def test_message_limits_with_speakers(swapped: UUID, count: int) -> None:
         for _ in range(30)
     ]
     crowd = EXTRACTION.model_copy(update={"action_items": items})
-    people = [Speaker(f"화자{n}", None, "<!channel>" + "말" * 500, [n]) for n in range(count)]
+    said = "\n".join(["00:00 “<!channel>" + "말" * 110 + "”"] * 2)
+    people = [Speaker(f"화자{n}", None, said, [n]) for n in range(count)]
     meeting = loader.load_meeting("P2")
 
     for extraction in (EXTRACTION, crowd):
@@ -385,6 +415,23 @@ def test_same_name_twice_is_asked_again(names: list) -> None:
 
     found, attempts = speakers.find_speakers({"서정우": ""}, spoken)  # 화자가 참석자보다 많다
     assert [s.name for s in found] == ["서정우", "서정우"] and len(attempts) == 1
+
+
+def test_quotes_are_whole_sentences() -> None:
+    first = "첫 번째 문장은 처음부터 끝까지 이 사람이 말한 온전한 문장입니다."
+    last = "두 번째 문장도 회의가 끝날 때쯤에 이 사람이 끝까지 말한 문장입니다."
+    spoken = [
+        Segment(0, "화자A", f"{first} 그런데 여기서 다른 사람이 끼어들어서 말이 끊겼고 그래서"),
+        Segment(60, "화자B", "네"),
+        Segment(62, "화자A", f"앞에서 끊긴 말이 여기에서 이어지기 때문에 보여 주면 안 되는 문장입니다. {last}"),
+        Segment(100, "화자B", "말" * 300),
+    ]
+    one, two = speakers.quote("화자A", spoken).split("\n")
+    assert one == f"00:00 “{first}”"
+    assert two.endswith(f"“{last}”") and "01:02" < two[:5] < "01:40"
+
+    cut = speakers.quote("화자B", spoken)  # 온전한 문장이 없으면 잘라서라도 보여 준다
+    assert cut.startswith("01:40 “말") and cut.endswith("…”") and len(cut) < 140
 
 
 def test_clock_and_file_checks() -> None:
