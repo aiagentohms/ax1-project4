@@ -13,19 +13,52 @@ PYTHONPATH=src .venv/Scripts/python.exe -m jeonggi_workflow.server --port 8000
 
 다른 터미널에서 `curl --fail http://127.0.0.1:8000/health`로 `{"status":"ok"}` 응답을 확인합니다. 기본 모드는 `.env`를 읽거나 DB를 만들지 않습니다. 서버는 루프백 주소에서만 수신하며 `Ctrl+C`로 종료합니다.
 
-로컬 시험은 `members/jeonggi/`에서 `PYTHONPATH=src .venv/Scripts/python.exe -m unittest discover -s tests -v`로 실행합니다. 테스트는 합성 서명과 대체 Slack 클라이언트, 별도 임시 SQLite만 사용하며 실제 `.env`, Slack API, HTTPS 터널은 사용하지 않습니다.
+로컬 시험은 `members/jeonggi/`에서 `PYTHONPATH=src .venv/Scripts/python.exe -m unittest discover -s tests -v`로 실행합니다. 합성 서명·임시 SQLite·대체 API 전송을 사용하므로 실제 `.env`, 계정, HTTPS 터널은 사용하지 않습니다.
 
 ### Slack 테스트 접수 모드
 
 실제 Slack 연동은 별도 승인된 테스트 공간에서만 수행합니다. 기존 `.env`의 두 키는 그대로 두고 `.env.example`의 `SLACK_TEAM_ID`, `SLACK_APP_ID`, `SLACK_APPROVER_USER_ID`를 테스트 대상으로 지정합니다. 그 후에만 서버 명령에 `--slack-intake`를 붙입니다. 바로가기 Callback ID는 `meeting_intake`, 콜백 경로는 `/slack/interactions`입니다. [Slack 콜백 공식 안내](https://docs.slack.dev/interactivity/handling-user-interaction/)
 
-`회의 접수`를 누르면 SQLite에 `WAITING_APPROVAL`을 기록한 뒤 모달을 엽니다. 합성 파일과 회의 날짜를 제출하거나, `접수 거절`을 선택해 파일 없이 제출할 수 있습니다. 모달 닫기는 거절이 아닙니다. `APPROVED`는 이번 로컬 접수 정책에 대한 결정일 뿐 Drive 복사를 승인하거나 작업을 예약하지 않습니다.
+`회의 접수`를 누르면 SQLite에 `WAITING_APPROVAL`을 기록한 뒤 모달을 엽니다. 합성 파일과 회의 날짜를 제출하거나, `접수 거절`을 선택해 파일 없이 제출할 수 있습니다. 모달 닫기는 거절이 아닙니다. **`--slack-intake`만 켰을 때의 `APPROVED`**는 접수 결정 기록용이며 Drive 복사를 승인하거나 예약하지 않습니다.
 
 SQLite는 `.runtime/state.sqlite3`에 접수 참조와 감사 기록만 남깁니다. `.runtime/logs/`에는 아직 파일 로그를 생성하지 않습니다. 평가 결과는 저장소 루트의 `results/jeonggi/`에 둡니다. 공유할 DB·로그에는 합성 또는 마스킹한 테스트 기록만 두고, 실제 회의 원문·개인정보·비밀값은 담지 않습니다. 실제 `.env`는 루트 `.gitignore`로 제외됩니다.
 
+### Google Drive 테스트 접수 모드
+
+합성 녹음으로 승인된 테스트 계정·폴더에서만 사용합니다. Google Cloud에서 **Drive API가 활성화된 테스트 프로젝트**의 **Desktop OAuth 클라이언트 JSON**을 사용합니다. External/Testing 앱이면 Google 동의 화면의 Test users에 해당 계정을 먼저 추가합니다. Drive 전체 권한 대신 `drive.file`을 요청하므로 테스트 폴더는 이 앱으로 생성합니다. 이미 있는 폴더의 ID만 입력해도 앱에 접근 권한이 생기는 것은 아닙니다. [Google Drive Python 안내](https://developers.google.com/workspace/drive/api/quickstart/python) · [권한 범위](https://developers.google.com/workspace/drive/api/guides/api-specific-auth)
+
+1. `members/jeonggi/`에서 위 의존성 설치 명령을 다시 실행합니다. 아래 예시 경로를 자신의 로컬 경로로 바꾸고, 저장소 밖 개인 폴더를 먼저 만든 뒤 실행합니다.
+
+   ```bash
+   PYTHONPATH=src .venv/Scripts/python.exe -m jeonggi_workflow.drive_setup authorize --client-json "C:/path/to/desktop-client.json" --out-env "C:/path/to/private-drive/.env"
+   PYTHONPATH=src .venv/Scripts/python.exe -m jeonggi_workflow.drive_setup create-folder --auth-env "C:/path/to/private-drive/.env"
+   ```
+
+   `authorize`는 브라우저에서 테스트 계정의 동의를 받고, 읽기 호출을 확인한 뒤 새 인증 `.env`를 만듭니다. 기존 파일은 덮어쓰지 않습니다. OAuth JSON과 생성된 `.env`를 공유하거나 커밋하지 않습니다. `create-folder`는 비공개 테스트 폴더 한 개를 실제로 생성·재조회하고 폴더 ID만 출력합니다. 두 명령은 운영자가 직접 실행합니다.
+
+2. `members/jeonggi/.env`에 `DRIVE_OAUTH_ENV`(저장소 밖 인증 `.env` 절대 경로)와 `DRIVE_SANDBOX_FOLDER_ID`(방금 생성한 폴더 ID)를 추가합니다. 기존 Slack 설정은 그대로 두고 서버에 두 옵션을 모두 붙입니다.
+
+   ```bash
+   PYTHONPATH=src .venv/Scripts/python.exe -m jeonggi_workflow.server --port 8000 --slack-intake --drive-intake
+   ```
+
+3. 테스트용 ngrok이 같은 로컬 포트로 연결되어 있고 공개 `/health`가 정상인지 확인합니다. Slack과 Drive는 HTTPS 호스트를 공유하되 Slack Request URL은 `/slack/interactions`, Drive는 `/drive/notifications`입니다. ngrok 주소를 Google OAuth 리디렉션 URI에 넣지 않습니다. 아래 구독 명령은 서버가 시작된 뒤 별도 터미널에서 같은 프로젝트 폴더를 기준으로 실행합니다.
+
+   ```bash
+   PYTHONPATH=src .venv/Scripts/python.exe -m jeonggi_workflow.drive_setup watch --callback "https://YOUR_NGROK_HOST/drive/notifications"
+   ```
+
+4. **새** Slack 모달에서 합성 녹음과 날짜를 넣고 `Drive에 저장 승인`을 선택해 제출합니다. 해당 폴더의 파일이 한 개 늘고 `.runtime/state.sqlite3`의 `drive_copy_jobs`에서 `drive_file_id`가 실제 파일과 일치하고 상태가 `CONFIRMED`인지 확인합니다. 같은 `run_id`의 `slack_intake_events`에는 `DRIVE_STORED`와 `DRIVE_CHANGE_CONFIRMED`가 각 한 번 남아야 합니다. `sync`나 업로드 성공만으로는 변경 검증이 아닙니다. 다른 실행은 `접수 거절`로 제출하여 `REJECTED`, 복사 작업 없음, 실제 폴더 변화 없음을 확인합니다.
+
+   멱등성은 승인 재전송과 **별도 실행의 동일 Slack 파일 ID**를 구분해 확인합니다. 전자는 같은 실행의 예약이 한 건, 후자는 `drive_duplicate_submissions`에 원래 `run_id`가 연결되고 추가 복사 작업이 없어야 합니다. 재업로드로 새 Slack 파일 ID가 발급된 경우나 합성 콜백만 사용한 경우는 실제 동일 이벤트 재수신 증빙과 구분합니다.
+
+5. 시험이 끝나면 `PYTHONPATH=src .venv/Scripts/python.exe -m jeonggi_workflow.drive_setup stop-watch`로 구독을 중지합니다. 채널은 최대 1시간 요청하며 마지막 처리 위치는 보존합니다. 만료되거나 URL이 바뀌면 새 구독을 등록합니다. 쓰기 응답이 불확실하면 같은 ID를 재조회하며, 확인할 수 없는 경우 `MANUAL_REQUIRED`로 남깁니다. 서버 재시작 뒤 자동 복사 재전송과 알림 누락의 주기적 회수는 없습니다.
+
+Git Bash가 필수는 아닙니다. PowerShell에서는 `members/jeonggi/`로 이동하고 `$env:PYTHONPATH = "src"`를 한 번 설정한 뒤 각 명령의 `PYTHONPATH=src` 부분 없이 실행합니다.
+
 ## 도구와 기술
 
-- 현재: Python(`http.server`, `sqlite3`, `unittest`), Slack 공식 Python SDK, `python-dotenv`.
+- 현재: Python(`http.server`, `sqlite3`, `unittest`), Slack·Google Drive 공식 Python SDK, Google OAuth Desktop 인증, `python-dotenv`.
 - 설계: LangGraph로 승인·재개, SQLite로 감사 이력, Slack·Google Drive·Notion·Google Calendar는 공식 API·SDK, Langfuse는 허용된 지표 전송에 사용합니다. 전사·화자 분리 및 추출 모델은 아직 선택하지 않았습니다.
 
 ## 워크플로우
@@ -38,4 +71,4 @@ SQLite는 `.runtime/state.sqlite3`에 접수 참조와 감사 기록만 남깁�
 
 ## 아직 안 되는 것
 
-실제 Slack 워크스페이스에서 모달 왕복을 검증하지 않았습니다. 파일 검사는 Slack 메타데이터까지만 수행하며 다운로드와 음성 본문 검사는 하지 않습니다. Drive 연동, LangGraph 실행·재개, 게시·모델 호출 및 평가 CLI는 아직 구현하지 않았습니다.
+Slack 전용 모드의 모달 제출·거절은 테스트 워크스페이스에서 별도로 확인했습니다. Drive 경로는 로컬 자동 테스트에서 확인했으며, 실제 Slack→Drive 저장·변경 알림 왕복은 아직 검증하지 않았습니다. 파일 검사는 메타데이터와 받은 바이트 길이까지입니다. 전사·LangGraph 실행/재개·게시·평가 CLI는 이번 모드에서 실행하지 않습니다.

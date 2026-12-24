@@ -9,9 +9,12 @@ from pathlib import Path
 from socket import socket
 from socketserver import BaseServer
 
-from .config import LOOPBACK, Settings, SlackSettings
+from .config import DRIVE_NOTIFICATION_PATH, LOOPBACK, DriveSettings, Settings, SlackSettings
+from .integrations.drive import DriveOAuth, GoogleDriveAPI
 from .integrations.slack import SlackWebAPI
+from .storage.drive_intake import DriveStore
 from .storage.slack_intake import IntakeStore
+from .workflow.drive_intake import DRIVE_HEADERS, DriveFeed, DriveIntake
 from .workflow.slack_intake import SlackIntake
 
 _MAX_CALLBACK_BYTES = 128 * 1024
@@ -20,9 +23,10 @@ _MAX_CALLBACK_BYTES = 128 * 1024
 class _Handler(BaseHTTPRequestHandler):
     def __init__(
         self, request: socket, client_address: tuple[str, int], server: BaseServer,
-        *, intake: SlackIntake | None,
+        *, intake: SlackIntake | None, drive_feed: DriveFeed | None,
     ) -> None:
         self._intake = intake
+        self._drive_feed = drive_feed
         super().__init__(request, client_address, server)
 
     def do_GET(self) -> None:
@@ -38,6 +42,9 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self) -> None:
+        if self.path == DRIVE_NOTIFICATION_PATH and self._drive_feed is not None:
+            self._drive_callback(self._drive_feed)
+            return
         if self.path != "/slack/interactions" or self._intake is None:
             self.send_error(HTTPStatus.NOT_FOUND)
             return
@@ -83,13 +90,28 @@ class _Handler(BaseHTTPRequestHandler):
         if result.after_ack:
             result.after_ack()
 
+    def _drive_callback(self, feed: DriveFeed) -> None:
+        headers: dict[str, str] = {}
+        for name in DRIVE_HEADERS:
+            values = self.headers.get_all(name, [])
+            if len(values) != 1:
+                self.send_error(HTTPStatus.UNAUTHORIZED)
+                return
+            headers[name] = values[0]
+        # 알림의 본문은 입력으로 받지 않고 HTTP/1.0 응답 뒤 연결을 닫는다.
+        self.send_response(feed.notify(headers))
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
     def log_message(self, format: str, *args: object) -> None:
         # 요청 경로·쿼리를 로컬 로그에 그대로 남기지 않는다.
         return
 
 
-def create_server(settings: Settings, intake: SlackIntake | None = None) -> ThreadingHTTPServer:
-    return ThreadingHTTPServer((LOOPBACK, settings.port), partial(_Handler, intake=intake))
+def create_server(
+    settings: Settings, intake: SlackIntake | None = None, *, drive_feed: DriveFeed | None = None,
+) -> ThreadingHTTPServer:
+    return ThreadingHTTPServer((LOOPBACK, settings.port), partial(_Handler, intake=intake, drive_feed=drive_feed))
 
 
 def main() -> None:
@@ -97,19 +119,33 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="팀원용 로컬 상태 확인 서버")
     parser.add_argument("--port", type=int, default=defaults.port, help="로컬 포트 (0은 자동 할당)")
     parser.add_argument("--slack-intake", action="store_true", help=".env를 읽어 Slack 접수 콜백 활성화")
+    parser.add_argument("--drive-intake", action="store_true", help="승인된 Drive 테스트 복사와 변경 알림 활성화")
     args = parser.parse_args()
     if not 0 <= args.port <= 65535:
         parser.error("--port는 0~65535 사이여야 합니다.")
+    if args.drive_intake and not args.slack_intake:
+        parser.error("--drive-intake에는 --slack-intake가 필요합니다.")
 
     settings = Settings(project_dir=defaults.project_dir, port=args.port)
     intake = None
+    drive_feed = None
     if args.slack_intake:
+        env = settings.project_dir / ".env"
         try:
-            slack = SlackSettings.from_dotenv(settings.project_dir / ".env")
+            slack = SlackSettings.from_dotenv(env)
+            drive_settings = DriveSettings.from_dotenv(env) if args.drive_intake else None
+            drive_api = GoogleDriveAPI(DriveOAuth.from_dotenv(drive_settings.auth_env)) if drive_settings else None
         except ValueError as error:
             parser.error(str(error))
-        intake = SlackIntake(slack, IntakeStore(settings.sqlite_path), SlackWebAPI(slack.bot_token))
-    with create_server(settings, intake) as server:
+        slack_api = SlackWebAPI(slack.bot_token)
+        if drive_settings is not None and drive_api is not None:
+            store = DriveStore(settings.sqlite_path)
+            drive_feed = DriveFeed(store, drive_api, drive_settings.folder_id)
+            intake = SlackIntake(slack, store, slack_api,
+                                 drive=DriveIntake(store, slack_api, drive_api, drive_settings.folder_id))
+        else:
+            intake = SlackIntake(slack, IntakeStore(settings.sqlite_path), slack_api)
+    with create_server(settings, intake, drive_feed=drive_feed) as server:
         print(f"로컬 상태 확인: http://{LOOPBACK}:{server.server_port}/health", flush=True)
         try:
             server.serve_forever()

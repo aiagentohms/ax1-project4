@@ -9,6 +9,11 @@ description = "회의 녹음 접수와 승인된 업무 배정을 위한 개인 
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
+    "google-api-python-client>=2,<3",
+    "google-auth>=2,<3",
+    "google-auth-httplib2>=0.2,<1",
+    "google-auth-oauthlib>=1.2,<2",
+    "httplib2>=0.22,<1",
     "python-dotenv>=1,<2",
     "slack-sdk>=3.27,<4",
 ]

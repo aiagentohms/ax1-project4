@@ -119,15 +119,21 @@ class IntakeStore:
         file_id: str | None = None, meeting_date: str | None = None,
     ) -> bool:
         # 결정과 감사 이력을 한 트랜잭션에 남겨 재전송에도 한 번만 확정한다.
-        now = time()
         with self._connect() as db:
-            changed = db.execute(
-                """UPDATE slack_intake_runs SET status = ?, file_id = ?, meeting_date = ?
-                   WHERE run_id = ? AND team_id = ? AND user_id = ? AND policy_version = ?
-                   AND view_id = ? AND status = 'WAITING_APPROVAL' AND expires_at > ?""",
-                (decision, file_id, meeting_date, run.run_id, run.team_id, run.user_id,
-                 run.policy_version, run.view_id, now),
-            ).rowcount
-            if changed:
-                self._event(db, run.run_id, decision, now)
+            return self._decide(db, run, decision, file_id, meeting_date)
+
+    def _decide(
+        self, db: sqlite3.Connection, run: IntakeRun, decision: IntakeDecision,
+        file_id: str | None, meeting_date: str | None,
+    ) -> bool:
+        now = time()
+        changed = db.execute(
+            """UPDATE slack_intake_runs SET status = ?, file_id = ?, meeting_date = ?
+               WHERE run_id = ? AND team_id = ? AND user_id = ? AND policy_version = ?
+               AND view_id = ? AND status = 'WAITING_APPROVAL' AND expires_at > ?""",
+            (decision, file_id, meeting_date, run.run_id, run.team_id, run.user_id,
+             run.policy_version, run.view_id, now),
+        ).rowcount
+        if changed:
+            self._event(db, run.run_id, decision, now)
         return bool(changed)

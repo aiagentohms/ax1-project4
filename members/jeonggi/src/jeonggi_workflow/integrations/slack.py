@@ -1,7 +1,10 @@
-"""Slack 접수 모달과 읽기 전용 파일 메타데이터 어댑터."""
+"""Slack 접수 모달과 승인된 파일의 읽기 어댑터."""
 
-from dataclasses import dataclass
+from contextlib import closing
+from dataclasses import dataclass, field
+from http.client import HTTPException, HTTPSConnection
 from typing import Final, Protocol
+from urllib.parse import urlsplit
 
 from slack_sdk import WebClient
 from slack_sdk.errors import SlackClientError
@@ -12,6 +15,11 @@ DECISION_BLOCK: Final = "intake_decision"
 DATE_BLOCK: Final = "meeting_date"
 FILE_BLOCK: Final = "audio_file"
 ACTION_ID: Final = "value"
+MAX_AUDIO_BYTES: Final = 100_000_000
+AUDIO_TYPES: Final = frozenset({
+    "audio/mpeg", "audio/mp4", "audio/m4a", "audio/x-m4a",
+    "audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave",
+})
 
 
 class SlackRequestError(RuntimeError):
@@ -25,18 +33,24 @@ class SlackFile:
     mime_type: str
     size: int
     hosted: bool
+    download_url: str | None = field(default=None, repr=False)
 
 
 class SlackIntakeAPI(Protocol):
     def open_modal(self, trigger_id: str, view: dict[str, object]) -> str: ...
-
     def file_info(self, file_id: str) -> SlackFile: ...
+
+
+class SlackAudioSource(Protocol):
+    def file_info(self, file_id: str) -> SlackFile: ...
+    def download_audio(self, file: SlackFile) -> bytes: ...
 
 
 class SlackWebAPI:
     def __init__(self, bot_token: str) -> None:
         # 단기 trigger_id와 Slack ACK 기한 안에서만 호출하고 자동 재전송하지 않는다.
         self._client = WebClient(token=bot_token, timeout=1, retry_handlers=[])
+        self._bot_token = bot_token
 
     def open_modal(self, trigger_id: str, view: dict[str, object]) -> str:
         # https://docs.slack.dev/reference/methods/views.open/
@@ -61,22 +75,58 @@ class SlackWebAPI:
         user_id, mime_type, size = result.get("user"), result.get("mimetype"), result.get("size")
         if not isinstance(user_id, str) or not isinstance(mime_type, str) or type(size) is not int:
             raise SlackRequestError("Slack 파일의 필수 메타데이터가 없습니다.")
+        url = result.get("url_private_download") or result.get("url_private")
         return SlackFile(
             file_id, user_id, mime_type, size,
             hosted=result.get("mode") == "hosted" and result.get("is_external") is False,
+            download_url=url if isinstance(url, str) else None,
         )
+
+    def download_audio(self, file: SlackFile) -> bytes:
+        # https://docs.slack.dev/reference/objects/file-object/#authentication
+        if not file.hosted or file.mime_type not in AUDIO_TYPES or not 0 < file.size <= MAX_AUDIO_BYTES:
+            raise SlackRequestError("Slack 파일이 다운로드 조건을 충족하지 않습니다.")
+        try:
+            url = urlsplit(file.download_url or "")
+            if (url.scheme != "https" or url.netloc != "files.slack.com"
+                    or not url.path.startswith("/files-pri/") or url.fragment):
+                raise SlackRequestError("Slack의 비공개 파일 주소가 아닙니다.")
+            resource = url.path + (f"?{url.query}" if url.query else "")
+            # 리디렉션을 따라가지 않아 봇 토큰이 다른 호스트로 전달되지 않는다.
+            with closing(HTTPSConnection("files.slack.com", timeout=10)) as connection:
+                connection.request("GET", resource, headers={"Authorization": f"Bearer {self._bot_token}"})
+                with connection.getresponse() as response:
+                    if response.status != 200:
+                        raise SlackRequestError("Slack에서 파일을 내려받지 못했습니다.")
+                    audio = response.read(file.size + 1)
+            if len(audio) != file.size:
+                raise SlackRequestError("받은 파일의 길이가 승인한 파일과 일치하지 않습니다.")
+        except (OSError, HTTPException, ValueError):
+            raise SlackRequestError("Slack에서 파일을 내려받지 못했습니다.") from None
+        return audio
 
 
 def _text(text: str) -> dict[str, str]:
     return {"type": "plain_text", "text": text}
 
 
-def intake_modal(run_id: str) -> dict[str, object]:
+def intake_modal(run_id: str, *, drive_folder_id: str | None = None) -> dict[str, object]:
     # https://docs.slack.dev/surfaces/modals/
     # https://docs.slack.dev/reference/block-kit/block-elements/file-input-element/
     # https://docs.slack.dev/reference/block-kit/block-elements/radio-button-group-element/
-    accept = {"text": _text("녹음 접수"), "value": "accept"}
+    accept = {"text": _text("Drive에 저장 승인" if drive_folder_id else "녹음 접수"), "value": "accept"}
     reject = {"text": _text("접수 거절"), "value": "reject"}
+    choice: dict[str, object] = {"type": "radio_buttons", "action_id": ACTION_ID, "options": [accept, reject]}
+    if not drive_folder_id:
+        choice["initial_option"] = accept
+    scope = (
+        f"합성 녹음만 첨부하세요. 승인해 제출하면 비공개 Drive 테스트 폴더({drive_folder_id})에 "
+        "이 녹음 한 파일을 복사하고 변경을 확인합니다. 전사·게시·알림은 하지 않습니다. "
+        "거절하면 복사하지 않습니다. 닫기는 접수 거절이 아닙니다."
+        if drive_folder_id else
+        "합성 녹음만 첨부하세요. 파일 참조와 접수 결정만 로컬에 기록합니다. "
+        "다운로드·Drive 저장·전사·알림은 하지 않습니다. 닫기는 접수 거절이 아닙니다."
+    )
     return {
         "type": "modal",
         "callback_id": MODAL_ID,
@@ -85,13 +135,8 @@ def intake_modal(run_id: str) -> dict[str, object]:
         "submit": _text("제출"),
         "close": _text("닫기"),
         "blocks": [
-            {"type": "section", "text": _text(
-                "합성 녹음만 첨부하세요. 파일 참조와 접수 결정만 로컬에 기록합니다. "
-                "다운로드·Drive 저장·전사·알림은 하지 않습니다. 닫기는 접수 거절이 아닙니다."
-            )},
-            {"type": "input", "block_id": DECISION_BLOCK, "label": _text("접수 결정"),
-             "element": {"type": "radio_buttons", "action_id": ACTION_ID,
-                         "options": [accept, reject], "initial_option": accept}},
+            {"type": "section", "text": _text(scope)},
+            {"type": "input", "block_id": DECISION_BLOCK, "label": _text("접수 결정"), "element": choice},
             {"type": "input", "block_id": DATE_BLOCK, "label": _text("회의 날짜"),
              "optional": True, "element": {"type": "datepicker", "action_id": ACTION_ID}},
             {"type": "input", "block_id": FILE_BLOCK,

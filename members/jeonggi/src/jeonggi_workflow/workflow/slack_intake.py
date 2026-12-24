@@ -1,4 +1,4 @@
-"""Slack 상호작용을 접수 대기·승인·거절에 연결한다. Drive 작업은 예약하지 않는다."""
+"""Slack 상호작용을 접수 결정과 명시적으로 승인한 복사 예약에 연결한다."""
 
 import json
 import logging
@@ -16,17 +16,14 @@ from slack_sdk.signature import SignatureVerifier
 
 from ..config import SlackSettings
 from ..integrations.slack import (
-    ACTION_ID, DATE_BLOCK, DECISION_BLOCK, FILE_BLOCK, MODAL_ID, SHORTCUT_ID,
+    ACTION_ID, AUDIO_TYPES, DATE_BLOCK, DECISION_BLOCK, FILE_BLOCK, MODAL_ID, SHORTCUT_ID,
     SlackIntakeAPI, SlackRequestError, intake_modal,
 )
+from ..integrations.slack import MAX_AUDIO_BYTES as MAX_AUDIO_BYTES
 from ..storage.slack_intake import IntakeDecision, IntakeStore
+from .drive_intake import DriveIntake
 
 POLICY_VERSION: Final = "slack-local-only-v1"
-MAX_AUDIO_BYTES: Final = 100_000_000
-AUDIO_TYPES: Final = frozenset({
-    "audio/mpeg", "audio/mp4", "audio/m4a", "audio/x-m4a",
-    "audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave",
-})
 _LOG = logging.getLogger(__name__)
 
 
@@ -52,10 +49,16 @@ def _error(block: str, message: str) -> CallbackResult:
 
 
 class SlackIntake:
-    def __init__(self, settings: SlackSettings, store: IntakeStore, api: SlackIntakeAPI) -> None:
+    def __init__(
+        self, settings: SlackSettings, store: IntakeStore, api: SlackIntakeAPI, *, drive: DriveIntake | None = None,
+    ) -> None:
+        if drive and drive.store.path.resolve() != store.path.resolve():
+            raise ValueError("Slack 접수와 Drive 예약은 같은 SQLite에 있어야 합니다.")
         self._settings = settings
         self._store = store
         self._api = api
+        self._drive = drive
+        self._policy = drive.policy if drive else POLICY_VERSION
         # https://docs.slack.dev/authentication/verifying-requests-from-slack/
         self._verifier = SignatureVerifier(settings.signing_secret)
 
@@ -109,7 +112,7 @@ class SlackIntake:
             return CallbackResult(HTTPStatus.BAD_REQUEST)
         run_id = self._store.begin(
             sha256(trigger.encode("utf-8")).hexdigest(), self._settings.team_id,
-            self._settings.approver_user_id, POLICY_VERSION,
+            self._settings.approver_user_id, self._policy,
         )
         if run_id is None:
             return CallbackResult()
@@ -118,7 +121,8 @@ class SlackIntake:
     def _open_modal(self, run_id: str, trigger: str) -> None:
         # 대기 기록은 이미 커밋됐다. ACK 뒤 단기 trigger를 한 번만 사용한다.
         try:
-            view_id = self._api.open_modal(trigger, intake_modal(run_id))
+            folder_id = self._drive.folder_id if self._drive else None
+            view_id = self._api.open_modal(trigger, intake_modal(run_id, drive_folder_id=folder_id))
             self._store.record_view(run_id, view_id)
         except (SlackRequestError, sqlite3.Error):
             _LOG.warning("Slack 접수 모달이 열린 것을 확인하지 못했습니다.")
@@ -139,7 +143,7 @@ class SlackIntake:
             return CallbackResult(HTTPStatus.BAD_REQUEST)
         run = self._store.get(run_id)
         if not run or (run.team_id, run.user_id, run.policy_version) != (
-            self._settings.team_id, self._settings.approver_user_id, POLICY_VERSION,
+            self._settings.team_id, self._settings.approver_user_id, self._policy,
         ):
             return CallbackResult(HTTPStatus.FORBIDDEN)
         if run.view_id != view_id:
@@ -151,12 +155,14 @@ class SlackIntake:
             return _error(DECISION_BLOCK, "접수 또는 접수 거절을 선택해 주세요.")
         decision: IntakeDecision = "APPROVED" if choice == "accept" else "REJECTED"
         if run.status == decision:
-            return CallbackResult()
+            return self._after_decision(run_id, decision)
         if run.status != "WAITING_APPROVAL" or run.expires_at <= time():
             return _error(DECISION_BLOCK, "이미 처리됐거나 시간이 지난 접수입니다.")
 
         file_id = meeting_date = None
         if decision == "APPROVED":
+            if self._drive and not self._drive.ready():
+                return _error(DECISION_BLOCK, "Drive 변경 알림 구독을 확인한 뒤 다시 제출해 주세요.")
             # https://github.com/slackapi/bolt-js/blob/main/src/types/view/index.ts
             files = _value(values, FILE_BLOCK, "file_input").get("files")
             selected_id = _object(files[0]).get("id") if isinstance(files, list) and len(files) == 1 else None
@@ -179,6 +185,13 @@ class SlackIntake:
             ):
                 return _error(FILE_BLOCK, "본인이 올린 100 MB 이하의 지원 오디오 파일이 필요합니다.")
             file_id, meeting_date = selected_id, selected_date
+            if self._drive:
+                if self._drive.approve(run, uploaded, meeting_date):
+                    return self._after_decision(run_id, decision)
+                current = self._store.get(run_id)
+                if current and current.status == decision:
+                    return self._after_decision(run_id, decision)
+                return _error(DECISION_BLOCK, "이미 접수된 파일인지 또는 Drive 구독이 유효한지 확인해 주세요.")
 
         if self._store.decide(run, decision, file_id=file_id, meeting_date=meeting_date):
             return CallbackResult()
@@ -186,3 +199,9 @@ class SlackIntake:
         if current and current.status == decision:
             return CallbackResult()
         return _error(DECISION_BLOCK, "이미 처리됐거나 시간이 지난 접수입니다.")
+
+    def _after_decision(self, run_id: str, decision: IntakeDecision) -> CallbackResult:
+        drive = self._drive
+        if drive and decision == "APPROVED":
+            return CallbackResult(after_ack=lambda: drive.copy(run_id))
+        return CallbackResult()
