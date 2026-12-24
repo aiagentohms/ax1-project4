@@ -24,7 +24,7 @@ from hyeongu.integrations.slack_views import (
     chosen_speakers,
 )
 from hyeongu.workflow.intake import open_form, submit, switch_project
-from hyeongu.workflow.renaming import has_new_names, reanalyze
+from hyeongu.workflow.renaming import blocks_approval, reanalyze
 from hyeongu.workflow.runner import refusal_reason, require_settings, resume
 from hyeongu.workflow.todo import choose_status
 
@@ -125,7 +125,7 @@ async def interactions(form: SignedForm, tasks: BackgroundTasks) -> Response:
 def decide(run_id: UUID, decision: str, user_id: str, payload: dict[str, Any]) -> None:
     approved = decision == "approve"
 
-    if approved and has_new_names(run_id, chosen_speakers(payload)):
+    if approved and blocks_approval(run_id, user_id, chosen_speakers(payload)):
         # 이대로 승인하면 고친 이름이 담당자에 반영되지 않는다
         reason = "화자 이름을 바꿨습니다. `이름 고쳐서 다시 분석`을 누르거나 원래 이름으로 되돌려 주세요."
         slack.reply_privately(payload.get("response_url", ""), reason)

@@ -14,8 +14,8 @@ from hyeongu.workflow.intake import process_meeting
 from hyeongu.workflow.runner import refuse, resume
 
 
-def has_new_names(run_id: UUID, chosen: dict[str, str]) -> bool:
-    """이대로 승인하면 안 되는가. 이름을 바꿔 두었거나, 전에 고치다가 꺼진 실행이다."""
+def blocks_approval(run_id: UUID, actor: str, chosen: dict[str, str]) -> bool:
+    """이름을 바꿔 두었거나 전에 고치다가 꺼진 실행이면, 승인을 막고 기록한다."""
     if not chosen:
         return False
 
@@ -25,7 +25,12 @@ def has_new_names(run_id: UUID, chosen: dict[str, str]) -> bool:
 
         speakers = read_speakers(pool, run_id)
 
-        return apply_names(speakers, chosen) != speakers or find_next(pool, run_id) is not None
+        if apply_names(speakers, chosen) == speakers and find_next(pool, run_id) is None:
+            return False
+
+        refuse(pool, run_id, "approval", actor, "화자 이름을 바꾸고 다시 분석하지 않았습니다.")
+
+        return True
 
 
 def reanalyze(run_id: UUID, actor: str, chosen: dict[str, str]) -> str | None:

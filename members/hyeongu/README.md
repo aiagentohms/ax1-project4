@@ -137,4 +137,4 @@ load → extract → clean → verify → find_changes → wait_approval → exe
 
 ## 아직 안 되는 것
 
-- 녹음 파일 입력(audio 방식)은 가상 회의 P1의 합성 음성 1개로만 전사부터 추출까지 확인했다. 사람이 녹음한 음성과 Slack에서 녹음을 올리는 것은 아직 확인하지 않았다.
+- 녹음 파일 입력(audio 방식)은 가상 회의 P1의 합성 음성 1개로만 확인했다. Slack에 올려 이름을 고치고 Notion과 Calendar에 등록하는 것까지 했다. 사람이 녹음한 음성은 아직 확인하지 않았다.

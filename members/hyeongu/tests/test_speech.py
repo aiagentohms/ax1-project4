@@ -253,7 +253,7 @@ def test_changed_names_are_not_approved(
     boss.press(swapped, "approve", names=RIGHT)
 
     assert status_of(swapped) == "WAITING_APPROVAL" and recording.live() == NOTHING
-    assert "이름 고쳐서 다시 분석" in replies[-1]
+    assert "이름 고쳐서 다시 분석" in replies[-1] and logs(swapped, "approval_refused")
 
 
 @pytest.mark.parametrize(
