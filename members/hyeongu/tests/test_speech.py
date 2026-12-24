@@ -1,7 +1,9 @@
 """녹음에서 대본 만들기. 전사 서버는 진짜 코드에 가짜 전사 결과를 넣어 쓴다. GPU는 쓰지 않는다."""
 
 import json
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -176,6 +178,19 @@ def test_t6_upload_answer_lost(
     boss: SlackUser, recording: FakeServices, engine: FakeEngine
 ) -> None:
     recording.fail("speech.PUT", httpx.ReadTimeout("[주입]"), processed=True)
+    run_id = boss.submit_meeting()
+
+    assert status_of(run_id) == "WAITING_APPROVAL"
+    assert engine.calls == 1
+
+
+def test_t6_server_is_still_receiving(
+    boss: SlackUser, recording: FakeServices, engine: FakeEngine
+) -> None:
+    """큰 녹음을 보내다 응답이 끊기고, 다시 보내면 서버가 아직 받는 중(409)이다."""
+    recording.fail("speech.PUT", httpx.ReadTimeout("[주입]"))
+    for nth in range(2, 7):  # 다시 맡기는 횟수(3번)보다 오래 걸려도 기다린다
+        recording.fail("speech.PUT", httpx.Response(409), nth=nth)
     run_id = boss.submit_meeting()
 
     assert status_of(run_id) == "WAITING_APPROVAL"
@@ -392,6 +407,46 @@ def test_server_token_and_unknown_job(server: TestClient, engine: FakeEngine) ->
     assert server.put(url, headers=good, content=b"").status_code == 400
     assert engine.calls == 0
     assert not list(server.app.state.folder.iterdir())  # 받다가 만 파일도 남기지 않는다
+
+
+def test_server_shows_receiving(engine: FakeEngine) -> None:
+    """실제 HTTP로 천천히 보내는 동안 조회하면 `receiving`이고, 처리는 한 번만 한다."""
+    import uvicorn
+    from server import create_app
+
+    config = uvicorn.Config(create_app(lambda: engine, "t"), port=0, log_level="error")
+    web = uvicorn.Server(config)
+    thread = threading.Thread(target=web.run)
+    thread.start()
+    go_on = threading.Event()
+
+    def slowly():
+        yield b"first"
+        assert go_on.wait(10)
+        yield b"last"
+
+    try:
+        while not web.started:
+            time.sleep(0.01)
+        port = web.servers[0].sockets[0].getsockname()[1]
+        url = f"http://127.0.0.1:{port}/jobs/{uuid4()}"
+        good = {"Authorization": "Bearer t"}
+        with ThreadPoolExecutor(1) as executor:
+            first = executor.submit(httpx.put, url, headers=good, content=slowly())
+            until = time.monotonic() + 5
+            while httpx.get(url, headers=good).status_code == 404 and time.monotonic() < until:
+                time.sleep(0.01)
+            seen = httpx.get(url, headers=good).json()["status"]
+            again = httpx.put(url, headers=good, content=b"x").status_code
+            go_on.set()
+            assert (seen, again, first.result().status_code) == ("receiving", 409, 200)
+        while httpx.get(url, headers=good).json()["status"] != "done":
+            time.sleep(0.01)
+        assert engine.calls == 1
+    finally:
+        go_on.set()
+        web.should_exit = True
+        thread.join(10)
 
 
 def test_server_deletes_audio(server: TestClient) -> None:

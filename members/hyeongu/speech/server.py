@@ -38,7 +38,7 @@ class Transcriber(Protocol):
 
 @dataclass
 class Job:
-    status: str = "waiting"  # waiting, running, done, failed
+    status: str = "waiting"  # receiving, waiting, running, done, failed
     utterances: list[dict[str, Any]] = field(default_factory=list)
     seconds: float | None = None
     error: str | None = None
@@ -70,6 +70,8 @@ def create_app(load: Callable[[], Transcriber], token: str) -> FastAPI:
     )
 
     def find(job_id: UUID) -> Job:
+        if job_id in receiving:
+            return Job("receiving")
         if job_id not in jobs:
             raise HTTPException(404, "없는 작업입니다.")
         return jobs[job_id]
@@ -125,7 +127,7 @@ def create_app(load: Callable[[], Transcriber], token: str) -> FastAPI:
 
     @app.delete("/jobs/{job_id}")
     def delete_job(job_id: UUID) -> dict[str, Any]:
-        if find(job_id).status in ("waiting", "running"):
+        if find(job_id).status in ("receiving", "waiting", "running"):
             raise HTTPException(409, "아직 처리하는 중입니다.")
         del jobs[job_id]
         return {}

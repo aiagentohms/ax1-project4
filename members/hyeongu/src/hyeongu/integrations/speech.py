@@ -15,6 +15,8 @@ from hyeongu.models import Segment
 from hyeongu.transcript import TranscriptError
 
 POLL_SECONDS = 3.0
+# 다 보낸 뒤에도 전사 서버가 느린 회선으로 받는 동안은 응답이 없다
+UPLOAD_TIMEOUT = httpx.Timeout(settings.external_timeout, write=60, read=600)
 MAX_UPLOADS = 3  # 전사 서버가 꺼져 작업이 사라지면 다시 맡기는 횟수
 
 
@@ -45,9 +47,9 @@ def transcribe(pool: Pool | None, run_id: UUID | None, job_id: UUID, data: bytes
             if job is None:
                 if uploads == MAX_UPLOADS:
                     raise TranscriptError("전사 서버가 작업을 끝내지 못했습니다.")
-                uploads += 1
                 # 작업 ID가 같으면 서버가 한 번만 처리하므로, 다시 보내도 안전하다
-                job = call(pool, run_id, "PUT", job_id, data)
+                job = upload(pool, run_id, job_id, data)
+                uploads += job["status"] != "receiving"
 
             if job["status"] == "done":
                 return read_recording(job)
@@ -61,6 +63,16 @@ def transcribe(pool: Pool | None, run_id: UUID | None, job_id: UUID, data: bytes
         if e.status is None:
             raise TranscriptError("전사 서버에 연결하지 못했습니다. 켜져 있는지 확인해 주세요.") from e
         raise TranscriptError(f"전사 서버가 요청을 받지 않았습니다. (HTTP {e.status})") from e
+
+
+def upload(pool: Pool | None, run_id: UUID | None, job_id: UUID, data: bytes) -> dict[str, Any]:
+    """녹음을 맡긴다. 전에 보낸 것을 서버가 아직 받는 중이면 실패가 아니라 기다린다."""
+    try:
+        return call(pool, run_id, "PUT", job_id, data)
+    except ExternalError as e:
+        if e.status == 409:
+            return {"status": "receiving"}
+        raise
 
 
 def find_job(pool: Pool | None, run_id: UUID | None, job_id: UUID) -> dict[str, Any] | None:
@@ -93,6 +105,7 @@ def call(
         f"{url}/jobs/{job_id}",
         headers=headers,
         content=data,
+        timeout=UPLOAD_TIMEOUT if data else None,
         write=False,  # 모든 요청이 여러 번 보내도 결과가 같다
         read=read_answer,
     )
