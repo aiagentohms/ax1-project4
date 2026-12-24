@@ -29,6 +29,33 @@ class Meeting:
         return "\n".join(f"{u.speaker}: {u.text}" for u in self.utterances)
 
 
+@dataclass(frozen=True)
+class Segment:
+    """녹음에서 한 사람이 이어 말한 부분. 아직 이름을 모른다."""
+
+    start: float  # 초
+    label: str  # 화자A, 화자B … 먼저 말한 순서
+    text: str
+
+
+@dataclass(frozen=True)
+class Speaker:
+    label: str
+    name: str | None  # 누구인지 모르면 None
+    quote: str  # 승인자가 이름이 맞는지 볼 발언
+
+
+class ProposedSpeaker(BaseModel):
+    """LLM이 짐작한 화자 한 명. 아직 검사하지 않았다."""
+
+    label: str
+    name: str | None
+
+
+class ProposedSpeakers(BaseModel):
+    speakers: list[ProposedSpeaker]
+
+
 class Extraction(BaseModel):
     action_items: list[ActionItem]
     decisions: list[Note]

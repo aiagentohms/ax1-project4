@@ -1,0 +1,122 @@
+"""녹음에서 나눈 화자가 참석자 중 누구인지 짐작한다.
+
+LLM은 짐작만 하고, 참석자가 아닌 이름은 코드가 거른다. 승인자는 승인 메시지에서 확인한다.
+"""
+
+import time
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+
+from hyeongu.core.config import settings
+from hyeongu.extraction.llm import ExtractionError, request
+from hyeongu.models import ProposedSpeaker, ProposedSpeakers, Segment, Speaker
+from shared.schemas.result import UsageItem
+
+STEP = "speaker_mapping"
+MAX_QUOTE = 80
+
+INSTRUCTIONS = """회의 녹음을 옮긴 대본을 읽고, 화자A, 화자B 같은 표시가 참석자 중 누구인지 찾는다.
+
+- 대본에 나온 모든 화자를 한 번씩 적는다. label은 대본의 표시와 똑같이 적는다.
+- name은 참석자 명단의 이름과 똑같이 적는다.
+- 자기소개, 이름을 부른 말과 그 말에 답한 사람, 맡은 일과 역할을 근거로 찾는다.
+- "수현 님, 이거 해 주실 수 있어요?"라고 말한 사람은 수현이 아니다. 바로 답한 사람이 수현일 때가 많다.
+- 녹음을 글로 옮기며 이름이 조금 틀릴 수 있다. 소리가 비슷한 참석자 이름이면 그 사람으로 본다.
+- 한 사람이 두 화자로 나뉘었을 수 있다. 근거가 있을 때만 같은 이름을 두 번 적는다.
+- 나머지를 모두 찾아 한 화자와 한 참석자만 남았으면 그 사람으로 적는다.
+- 근거가 없으면 추측하지 않고 name을 null로 둔다.
+"""
+
+type Ask = Callable[[str, int], tuple[ProposedSpeakers, UsageItem]]
+
+
+@dataclass(frozen=True)
+class Attempt:
+    """LLM 요청 한 번의 기록."""
+
+    call: UsageItem
+    error: str | None = None
+    dropped: tuple[str, ...] = ()
+
+
+def ask_llm(text: str, attempt: int) -> tuple[ProposedSpeakers, UsageItem]:
+    return request(STEP, INSTRUCTIONS, text, ProposedSpeakers, attempt)
+
+
+def find_speakers(
+    attendees: Mapping[str, str], segments: Sequence[Segment]
+) -> tuple[list[Speaker], list[Attempt]]:
+    """화자마다 이름과 발언 한 줄. LLM이 실패하면 이름을 모르는 채로 계속한다."""
+    text = build_input(attendees, segments)
+    attempts: list[Attempt] = []
+    names: dict[str, str] = {}
+
+    for number in range(1, settings.max_attempts + 1):
+        if number > 1:
+            time.sleep(2 ** (number - 1))  # 2초, 4초
+
+        try:
+            proposed, call = ask_llm(text, number)
+        except ExtractionError as e:
+            attempts.append(Attempt(e.call, error=str(e)))
+            if e.retryable:
+                continue
+            break
+
+        names, dropped = check_names(proposed.speakers, attendees, segments)
+        attempts.append(Attempt(call, dropped=tuple(dropped)))
+        break
+
+    labels = dict.fromkeys(segment.label for segment in segments)
+
+    return [Speaker(label, names.get(label), quote(label, segments)) for label in labels], attempts
+
+
+def build_input(attendees: Mapping[str, str], segments: Sequence[Segment]) -> str:
+    people = [f"- {name}: {role or '역할 없음'}" for name, role in attendees.items()]
+    lines = [f"{segment.label}: {segment.text}" for segment in segments]
+
+    return "\n".join(["참석자와 역할:", *people, "", "대본:", *lines])
+
+
+def check_names(
+    proposed: Sequence[ProposedSpeaker],
+    attendees: Mapping[str, str],
+    segments: Sequence[Segment],
+) -> tuple[dict[str, str], list[str]]:
+    """맞는 이름과, 뺀 이유. 하나가 틀려도 나머지는 쓴다."""
+    labels = {segment.label for segment in segments}
+    names: dict[str, str] = {}
+    dropped = []
+
+    for speaker in proposed:
+        if speaker.name is None:
+            continue
+        if speaker.label not in labels:
+            dropped.append(f"없는 화자: {speaker.label}")
+        elif speaker.name not in attendees:
+            dropped.append(f"{speaker.label}: 참석자가 아닌 이름 {speaker.name}")
+        elif names.setdefault(speaker.label, speaker.name) != speaker.name:
+            dropped.append(f"{speaker.label}: 이름을 두 개 적음")
+
+    return names, dropped
+
+
+def quote(label: str, segments: Sequence[Segment]) -> str:
+    """가장 긴 발언의 앞부분. 짧은 맞장구로는 누구인지 알 수 없다."""
+    text = max((s.text for s in segments if s.label == label), key=len)
+
+    return text if len(text) <= MAX_QUOTE else f"{text[:MAX_QUOTE]}…"
+
+
+def write_transcript(segments: Sequence[Segment], speakers: Sequence[Speaker]) -> str:
+    """팀 규약의 `[시작 시각] 이름: 내용`. 모르는 사람은 `화자C`로 둔다."""
+    names = {speaker.label: speaker.name or speaker.label for speaker in speakers}
+
+    return "\n".join(f"[{clock(s.start)}] {names[s.label]}: {s.text}" for s in segments)
+
+
+def clock(seconds: float) -> str:
+    minutes, rest = divmod(int(seconds), 60)
+
+    return f"{minutes:02}:{rest:02}"

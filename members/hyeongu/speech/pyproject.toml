@@ -1,0 +1,26 @@
+[project]
+name = "speech-server"
+version = "0.1.0"
+description = "회의 녹음을 글로 옮기고 말한 사람을 나누는 서버"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "accelerate>=1.0",
+    "fastapi>=0.115",
+    "torch==2.11.0",
+    "torchaudio==2.11.0",
+    "transformers[audio]==5.27.1",
+    "uvicorn>=0.34",
+]
+
+[tool.uv]
+package = false
+
+# RTX 50 시리즈는 CUDA 12.8 이상으로 만든 PyTorch가 필요하다
+[tool.uv.sources]
+torch = { index = "pytorch-cu128" }
+torchaudio = { index = "pytorch-cu128" }
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true

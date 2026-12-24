@@ -1,6 +1,6 @@
 """Slack 승인 메시지의 모양. DB의 지금 상태로 메시지 전체를 다시 그린다."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import TYPE_CHECKING, Any
@@ -21,7 +21,7 @@ from hyeongu.integrations.slack_blocks import (
     section,
     with_note,
 )
-from hyeongu.models import Extraction, Meeting, TaskChange
+from hyeongu.models import Extraction, Meeting, Speaker, TaskChange
 from shared.schemas.result import ActionItem, Note
 
 if TYPE_CHECKING:  # compensate.py가 slack을 쓰므로 타입으로만 가져온다
@@ -68,6 +68,7 @@ def approval_blocks(
     warning: str | None = None,
     left: "list[Leftover] | None" = None,
     view: ChangeView | None = None,
+    speakers: Sequence[Speaker] = (),
 ) -> list[Block]:
     """승인 대기면 선택 칸과 버튼이 있고, 처리했으면 결과가 있다."""
     view = view or ChangeView([])
@@ -75,7 +76,7 @@ def approval_blocks(
     if status == "WAITING_APPROVAL":
         return fit(
             lambda compact: waiting_blocks(
-                run_id, approver_id, meeting, extraction, warning, view, compact
+                run_id, approver_id, meeting, extraction, warning, view, speakers, compact
             )
         )
 
@@ -111,11 +112,15 @@ def waiting_blocks(
     extraction: Extraction,
     warning: str | None,
     view: ChangeView,
+    speakers: Sequence[Speaker],
     compact: bool,
 ) -> list[Block]:
     deciders = [name for name, role in meeting.attendees.items() if DECIDER in role]
     people = f"승인자 <@{approver_id}> · 결정권자 {escape(', '.join(deciders) or '없음')}"
     blocks = [header("📝 승인 필요"), context(f"{meeting_line(meeting)} · {people}")]
+
+    if speakers:
+        blocks += speaker_blocks(speakers, compact)
 
     if view.note:
         blocks.append(section(f"⚠️ {view.note}"))
@@ -175,6 +180,17 @@ def waiting_blocks(
     ]
 
     return [*blocks, {"type": "actions", "elements": buttons}]
+
+
+def speaker_blocks(speakers: Sequence[Speaker], compact: bool) -> list[Block]:
+    """녹음에서 나눈 화자와 AI가 붙인 이름. 틀리면 담당자도 틀리므로 맨 위에 보여 준다."""
+    guide = "AI가 붙인 이름입니다. 틀렸으면 거절하고, 이름을 고친 대본을 다시 올려 주세요."
+    lines = [
+        f"*{escape(s.name or '누구인지 모름')}* ({s.label})\n{quote(s.quote)}" for s in speakers
+    ]
+    title = f"🎙️ 녹음에서 나눈 화자 {len(speakers)}명"
+
+    return [*part(title, guide, compact), section("\n".join(lines)[:MAX_TEXT])]
 
 
 def part(title: str, guide: str | None, compact: bool) -> list[Block]:

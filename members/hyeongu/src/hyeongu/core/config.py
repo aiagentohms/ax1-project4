@@ -30,6 +30,9 @@ class Settings(BaseSettings):
     slack_bot_token: SecretStr | None = None
     slack_signing_secret: SecretStr | None = None
     slack_channel_id: str | None = None
+    speech_url: str | None = None  # 전사 서버 주소. 없으면 녹음은 받지 않는다
+    speech_token: SecretStr | None = None
+    speech_timeout: float = 1800  # 녹음 하나를 기다리는 시간(초). 앞에 밀린 작업이 있을 수 있다
     slack_user_id: str | None = None  # 명령으로 시작할 때의 승인자. 입력창에서는 고른다
 
 

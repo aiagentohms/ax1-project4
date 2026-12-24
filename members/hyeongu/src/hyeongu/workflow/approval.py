@@ -7,7 +7,7 @@ from hyeongu.core.audit import write_log
 from hyeongu.core.db import Pool
 from hyeongu.core.external_items import get_item, mark_item, plan_item
 from hyeongu.core.http import ExternalError
-from hyeongu.core.meetings import find_same_transcript, get_upload
+from hyeongu.core.meetings import find_same_transcript, get_speakers, get_upload
 from hyeongu.core.runs import get_run
 from hyeongu.integrations import slack
 from hyeongu.integrations.slack_views import ChangeView, approval_blocks
@@ -124,6 +124,7 @@ def draw(pool: Pool, run_id: UUID, state: dict[str, Any]) -> tuple[str, list[dic
             state.get("repeats", {}),
             sources(pool, state.get("changes", [])),
         ),
+        get_speakers(pool, meeting.meeting_id) if run["status"] == "WAITING_APPROVAL" else [],
     )
 
     return f"회의 업무 승인: {meeting.title}", blocks

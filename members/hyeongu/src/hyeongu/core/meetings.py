@@ -1,6 +1,7 @@
 """Slack 입력창으로 받은 프로젝트와 회의."""
 
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass
 from datetime import date
 from typing import Any
 from uuid import UUID, uuid4
@@ -9,7 +10,7 @@ from psycopg.types.json import Jsonb
 
 from hyeongu.core.audit import write_log
 from hyeongu.core.db import Pool
-from hyeongu.models import Meeting
+from hyeongu.models import Meeting, Speaker
 from hyeongu.transcript import parse_transcript
 
 DECIDER = "결정권자"  # 추출 프롬프트가 이 말로 결정권자를 찾는다
@@ -284,11 +285,29 @@ def get_upload(pool: Pool, run_id: UUID) -> NewMeeting | None:
     )
 
 
-def save_transcript(pool: Pool, meeting_id: str, transcript: str) -> None:
+def save_transcript(
+    pool: Pool, meeting_id: str, transcript: str, speakers: Sequence[Speaker] = ()
+) -> None:
+    """대본과, 녹음이면 화자에 붙인 이름을 저장한다."""
     with pool.connection() as conn:
         conn.execute(
-            "UPDATE meetings SET transcript = %s WHERE meeting_id = %s", (transcript, meeting_id)
+            "UPDATE meetings SET transcript = %s, speakers = %s WHERE meeting_id = %s",
+            (transcript, Jsonb([asdict(speaker) for speaker in speakers]), meeting_id),
         )
+
+
+def get_speakers(pool: Pool, meeting_id: str) -> list[Speaker]:
+    """녹음에서 나눈 화자. 대본을 올린 회의와 평가셋 회의는 비어 있다."""
+    with pool.connection() as conn:
+        row = conn.execute(
+            "SELECT speakers FROM meetings WHERE meeting_id = %s", (meeting_id,)
+        ).fetchone()
+
+    return [Speaker(**speaker) for speaker in row["speakers"]] if row else []
+
+
+def attendee_roles(attendees: Sequence[Person], decider: str | None) -> dict[str, str]:
+    return {p.name: role_text(p.position, p.name == decider) for p in attendees}
 
 
 def read_meeting(pool: Pool, meeting_id: str) -> Meeting:
@@ -301,10 +320,8 @@ def read_meeting(pool: Pool, meeting_id: str) -> Meeting:
     if row is None or row["transcript"] is None:
         raise ValueError(f"대본이 저장된 회의가 아닙니다: {meeting_id}")
 
-    attendees = {
-        person["name"]: role_text(person["position"], person["name"] == row["decider"])
-        for person in row["attendees"]
-    }
+    people = [Person(person["name"], person["position"]) for person in row["attendees"]]
+    attendees = attendee_roles(people, row["decider"])
 
     return Meeting(
         meeting_id=meeting_id,

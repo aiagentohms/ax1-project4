@@ -134,17 +134,22 @@ def invite_users(
     }
 
 
-def download_file(pool: Pool, run_id: UUID, file_id: str) -> tuple[str, bytes]:
-    """입력창에 올린 파일의 이름과 내용."""
+def download_file(
+    pool: Pool, run_id: UUID, file_id: str, check: Callable[[str, int], None]
+) -> tuple[str, bytes]:
+    """입력창에 올린 파일의 이름과 내용. 이름과 크기를 check로 본 뒤에 내려받는다."""
     token, _, _ = require_settings()
     headers = {"Authorization": f"Bearer {token}"}
     file = get(pool, run_id, "files.info", {"file": file_id})["file"]
+    check(file["name"], file.get("size", 0))
     link = file["url_private_download"]
 
     if httpx.URL(link).host != FILE_HOST:  # 다른 곳에 봇 토큰을 보내지 않는다
         raise ExternalError("Slack이 준 파일 주소가 아닙니다.")
 
     data = http.call(pool, run_id, "GET", link, headers=headers, write=False, read=read_file)
+
+    check(file["name"], len(data))
 
     return file["name"], data
 

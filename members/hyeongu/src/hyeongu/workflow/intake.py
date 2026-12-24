@@ -13,6 +13,7 @@ from hyeongu.core.external_items import get_item, mark_item, plan_item
 from hyeongu.core.http import ExternalError
 from hyeongu.core.meetings import (
     NewMeeting,
+    attendee_roles,
     create_project,
     end_project,
     get_members,
@@ -26,7 +27,8 @@ from hyeongu.core.meetings import (
     save_transcript,
 )
 from hyeongu.core.runs import change_status, create_run, get_status, run_lock
-from hyeongu.integrations import slack
+from hyeongu.extraction.speakers import find_speakers, write_transcript
+from hyeongu.integrations import slack, speech
 from hyeongu.integrations.slack_forms import (
     MAX_PROJECTS,
     FormError,
@@ -43,7 +45,13 @@ from hyeongu.integrations.slack_forms import (
     read_project,
 )
 from hyeongu.integrations.slack_blocks import Block, context, escape, header, section
-from hyeongu.transcript import TranscriptError, decode, parse_transcript
+from hyeongu.transcript import (
+    TranscriptError,
+    check_file,
+    decode,
+    is_audio,
+    parse_transcript,
+)
 from hyeongu.workflow.channels import close_channel, ensure_channel, invite, open_channel
 from hyeongu.workflow.runner import run_analysis, send_if_waiting
 
@@ -197,10 +205,13 @@ def analyze(pool: Pool, run_id: UUID, meeting: NewMeeting) -> str | None:
     """대본을 내려받아 승인 대기까지 실행한다. 실패하면 올린 사람에게 보여 줄 이유."""
     try:
         if get_status(pool, run_id) == "RECEIVED":  # 이어서 할 때는 이미 읽었을 수 있다
-            name, data = slack.download_file(pool, run_id, meeting.file_id)
-            text = decode(name, data)
-            parse_transcript(text, {person.name for person in meeting.attendees})
-            save_transcript(pool, meeting.meeting_id, text)
+            name, data = slack.download_file(pool, run_id, meeting.file_id, check_file)
+            if is_audio(name):
+                read_recording(pool, run_id, meeting, data)
+            else:
+                text = decode(data)
+                parse_transcript(text, {person.name for person in meeting.attendees})
+                save_transcript(pool, meeting.meeting_id, text)
 
         run_analysis(pool, run_id)
     except TranscriptError as e:
@@ -216,6 +227,33 @@ def analyze(pool: Pool, run_id: UUID, meeting: NewMeeting) -> str | None:
         return "업무를 뽑지 못했습니다."
 
     return None
+
+
+def read_recording(pool: Pool, run_id: UUID, meeting: NewMeeting, data: bytes) -> None:
+    """녹음을 글로 옮기고 화자에 이름을 붙여 대본으로 저장한다.
+
+    작업 ID로 실행 ID를 쓰므로, 도중에 꺼졌다가 이어서 해도 전사는 한 번만 한다 (T4, T6).
+    """
+    recording = speech.transcribe(pool, run_id, run_id, data)
+    attendees = attendee_roles(meeting.attendees, meeting.decider)
+    speakers, attempts = find_speakers(attendees, recording.segments)
+
+    with pool.connection() as conn:
+        for number, attempt in enumerate(attempts, start=1):
+            detail = {"llm": attempt.call.model_dump(mode="json"), "dropped": attempt.dropped}
+            write_log(
+                conn,
+                "speaker_mapping",
+                run_id=run_id,
+                attempt=number,
+                error=attempt.error,
+                detail=detail,
+            )
+
+    save_transcript(
+        pool, meeting.meeting_id, write_transcript(recording.segments, speakers), speakers
+    )
+    speech.forget(pool, run_id, run_id)
 
 
 def report(pool: Pool, run_id: UUID, meeting: NewMeeting, failure: str | None) -> None:
