@@ -2,7 +2,7 @@
 
 회의 전사본에서 할 일·결정·미결을 뽑고, 사람 승인 후 Notion·Calendar·Slack에 반영하는 LangGraph 워크플로우.
 
-> 2026-12-23 기준 추출·검증·승인 대기, DB 저장, Slack 입력창으로 회의 올리기, 버튼 승인, Notion과 Calendar 쓰기까지 동작한다. 등록하다 실패하면 만든 것을 되돌리고, 등록한 업무는 Slack에서 상태를 바꿀 수 있다. 최종용 전사본 27회 결과는 `results/hyeongu/`에, T1~T8 시험 결과는 [tests/scenarios/README.md](tests/scenarios/README.md)에 있다.
+> 2026-12-24 기준 추출·검증·승인 대기, DB 저장, Slack 입력창으로 회의 올리기, 버튼 승인, Notion과 Calendar 쓰기까지 동작한다. 등록하다 실패하면 만든 것을 되돌리고, 등록한 업무는 Slack에서 상태를 바꿀 수 있다. 같은 프로젝트의 다음 회의에서 나온 기한·담당자 변경과 취소도 승인받아 반영한다. 최종용 전사본 27회 결과는 `results/hyeongu/`에, T1~T8 시험 결과는 [tests/scenarios/README.md](tests/scenarios/README.md)에 있다.
 
 ## 실행 방법
 

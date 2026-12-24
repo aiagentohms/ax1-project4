@@ -11,6 +11,7 @@ from hyeongu.core.runs import get_run
 from hyeongu.core.tasks import Task, edit_task, get_task, list_open_tasks, task_lock
 from hyeongu.extraction.changes import check_changes, check_repeats, find_changes_with_llm
 from hyeongu.extraction.llm import ExtractionError
+from hyeongu.integrations.slack_views import APPLIED
 from hyeongu.models import Extraction, Meeting, TaskChange
 from hyeongu.workflow.todo import announce, reflect
 from shared.schemas.result import UsageItem
@@ -18,7 +19,6 @@ from shared.schemas.result import UsageItem
 NOT_CHECKED = "이전 업무 변경을 확인하지 못했습니다. 바뀐 업무가 있으면 직접 고쳐 주세요."
 SKIPPED = "반영하지 않기로 했습니다."
 MOVED = "그사이 업무가 바뀌어 반영하지 않았습니다."
-APPLIED = "반영했습니다."
 
 
 def find_changes(

@@ -6,7 +6,7 @@ from typing import Any
 from uuid import UUID
 
 from hyeongu.core.meetings import ID_PREFIX, NewMeeting, Person
-from hyeongu.integrations.slack_views import plain, section
+from hyeongu.integrations.slack_blocks import plain, section
 
 NO_PROJECT = "none"
 MAX_PROJECTS = 99  # 선택 메뉴는 100개까지. 하나는 `없음`이다

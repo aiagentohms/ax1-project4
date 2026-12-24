@@ -14,6 +14,7 @@ from typing import Any
 from urllib.parse import unquote
 
 import httpx
+from slack_limits import problem
 
 TASK_DB, MEETING_DB = "task-db", "meeting-db"
 CALENDAR_ID = "test@group.calendar.google.com"
@@ -242,6 +243,9 @@ class FakeServices:
     # --- Slack ---
 
     def slack(self, method: str, body: dict[str, Any]) -> httpx.Response:
+        if reason := problem(body.get("blocks", [])):
+            raise AssertionError(f"Slack이 거절할 메시지: {reason}")
+
         match method:
             case "chat.postMessage":
                 ts = f"1700000000.{len(self.messages) + 1:06}"
