@@ -23,6 +23,15 @@ uv run --project members/hyeongu hyeongu P1 --trial 1
 $env:PYTHONIOENCODING='utf-8'; uv run --project members/hyeongu python -m hyeongu.evaluation.final
 ```
 
+녹음부터 실행하려면 [전사 서버](speech/README.md)를 켜고 녹음 파일을 넘긴다. 최종용은 이름이 회의 ID인 녹음 11개(`M1.m4a` 등)를 한 폴더에 두고 33회를 돌린다. 만든 대본은 결과 파일 옆에 `.transcript.txt`로 저장된다.
+
+```powershell
+uv run --project members/hyeongu hyeongu P1 --trial 1 --audio C:/recordings/P1.m4a
+```
+```powershell
+$env:PYTHONIOENCODING='utf-8'; uv run --project members/hyeongu python -m hyeongu.evaluation.final --audio C:/recordings
+```
+
 3. 결과 파일을 검사한다.
 
 ```powershell
@@ -60,7 +69,7 @@ tailscale funnel 8000
 
 Slack에서 회의를 올리려면 Slack 앱의 Slash Commands에 `/회의등록`, `/프로젝트등록`, `/프로젝트종료`를 만들고 모두 Request URL에 `/slack/commands`를 등록한 뒤 앱을 다시 설치한다. 프로젝트 채널에서 `/회의등록`을 치면 그 프로젝트가 골라져 있다. 봇에 `files:read` 권한도 필요하다.
 
-- 명령 → [회의 등록]: 프로젝트(없어도 됨), 참석자, 결정권자(선택), 승인자, 대본 파일(`.txt`, `.md`)을 받는다.
+- 명령 → [회의 등록]: 프로젝트(없어도 됨), 참석자, 결정권자(선택), 승인자, 대본 파일(`.txt`, `.md`)이나 녹음 파일(`.m4a`, `.mp3`, `.wav` 등)을 받는다. 녹음은 [전사 서버](speech/README.md)를 켜고 `.env`에 `SPEECH_URL`과 `SPEECH_TOKEN`을 넣어야 처리한다.
 - 프로젝트를 만들면 Slack 채널(`dispatch-…`)이 생기고 참여자를 초대한다. 등록한 할 일의 현황이 여기로 간다. 봇에 `channels:manage`(생성, 초대)와 `channels:read`(이름으로 찾기) 권한이 필요하다. 권한이 없거나 단발성 회의면 `SLACK_CHANNEL_ID`를 쓴다.
 - `/프로젝트종료`는 프로젝트를 회의 등록 목록에서 빼고 채널을 보관한다. 만든 사람과 연결된 참여자만 할 수 있다. Slack에서 채널만 보관하면 목록에는 남는다.
 - 등록이 끝나면 Slack에 연결한 담당자는 DM을 받고, 상태를 `시작 전`, `진행 중`, `완료`, `보류`, `취소`로 바꿀 수 있다. 연결하지 않은 담당자의 할 일은 채널 현황에서 누구나 바꾼다. 바꾸면 Notion의 `상태`도 바뀌고, `취소`면 Calendar 일정을 지운다. 메시지가 가지 않았으면 `notify <run_id>`로 다시 보낸다.
@@ -106,6 +115,8 @@ uv run --project members/hyeongu pytest members/hyeongu/tests
 
 ## 흐름
 
+녹음을 올리면 그래프를 시작하기 전에 전사 서버가 글로 옮기고 화자를 나눈다. LLM이 대화와 역할을 보고 화자에 참석자 이름을 붙이며, 참석자가 아닌 이름은 코드가 뺀다. 이름이 틀렸으면 승인 메시지에서 골라 바꾸고 `이름 고쳐서 다시 분석`을 누른다. 전사는 다시 하지 않고 업무만 다시 뽑는다. 그다음부터는 대본을 올렸을 때와 같다.
+
 ```
 load → extract → clean → verify → find_changes → wait_approval → execute → apply_changes → notify
           └ 재시도할 수 있는 오류면                      │             └ 실패하면 compensate
@@ -114,7 +125,7 @@ load → extract → clean → verify → find_changes → wait_approval → exe
 
 - **extract:** LLM이 할 일·결정·미결을 뽑는다. 요청마다 횟수, 토큰, 비용을 기록한다.
 - **clean:** 할 일과 근거가 같은 결정·미결을 빼고, 명단에 없는 담당자를 비운다. 비운 담당자의 원래 이름은 감사로그의 `cleared_owners`에 남긴다.
-- **verify:** 근거가 대본에 있는지, 담당자가 참석자인지, 기한이 회의 날짜보다 빠르지 않은지 검사한다.
+- **verify:** 근거가 대본에 있는지, 담당자가 참석자인지, 기한이 회의 날짜보다 빠르지 않은지 검사한다. 녹음으로 만든 대본은 문장이 여러 줄로 쪼개지므로, 근거와 거의 같은 말을 가까운 줄에서 찾아 원문으로 바꾼 뒤 검사한다. 마지막 시도에도 근거를 찾지 못한 항목은 빼고 승인 메시지에 보여 준다.
 - **find_changes:** 같은 프로젝트의 끝나지 않은 업무 중에서 이번 회의에서 기한이나 담당자가 바뀌거나 취소된 것, 그대로 다시 말한 것을 LLM이 찾는다. 코드가 업무 번호, 근거, 담당자, 기한을 검사해 틀린 제안은 뺀다. 프로젝트가 없는 회의와 평가 실행에서는 LLM을 부르지 않는다.
 - **wait_approval:** `interrupt()`로 멈춘다. Slack 메시지에서 할 일, 결정, 미결을 보고 지정된 승인자가 승인하거나 거절한다. `확인 필요` 할 일은 담당자를 고른 것만 등록한다. 평가 실행은 여기서 멈춘 결과를 저장하고 끝난다.
 - **execute:** Notion에 회의 페이지(결정, 미결, 확인이 필요한 업무)와 `확정` 할 일을 쓰고, Calendar에 마감 일정을 만든 뒤 다시 읽어 비교한다. 만든 것은 `external_items` 테이블에 적는다. 결과를 모르는 쓰기는 먼저 조회한다. 없으면 Notion은 `MANUAL_REQUIRED`로 넘기고, Calendar는 같은 ID로 다시 보낸다.
@@ -126,4 +137,5 @@ load → extract → clean → verify → find_changes → wait_approval → exe
 
 ## 아직 안 되는 것
 
-- 녹음 파일 입력(audio 방식)
+- 녹음의 화자 이름은 자주 틀릴 수 있다. 80분짜리 실제 회의(화자 4명)에서 AI가 붙인 이름은 2명만 맞았다. 승인 메시지에서 고친 뒤 뽑은 업무는 모두 맞았고, Notion과 Calendar에 등록했다. 한 문장만 다른 사람에게 붙은 것은 고칠 수 없다.
+- 최종용 녹음 33회는 아직 돌리지 않았다.

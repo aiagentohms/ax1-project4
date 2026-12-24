@@ -22,11 +22,40 @@ class Meeting:
     date: date
     attendees: dict[str, str]  # 이름 → 역할
     utterances: list[Utterance]
+    recorded: bool = False  # 녹음에서 만든 대본. 근거를 찾는 방법이 다르다
 
     @property
     def transcript(self) -> str:
         """LLM에 넣는 전사본. U-번호 없이 '이름: 발언'만 (CONVENTION C3)."""
         return "\n".join(f"{u.speaker}: {u.text}" for u in self.utterances)
+
+
+@dataclass(frozen=True)
+class Segment:
+    """녹음에서 한 사람이 이어 말한 부분. 아직 이름을 모른다."""
+
+    start: float  # 초
+    label: str  # 화자A, 화자B … 먼저 말한 순서
+    text: str
+
+
+@dataclass(frozen=True)
+class Speaker:
+    label: str
+    name: str | None  # 누구인지 모르면 None
+    quote: str  # 누구 목소리인지 떠올릴 발언. 한 줄에 하나씩 `03:12 “…”`
+    lines: list[int]  # 대본에서 이 사람이 말한 줄. 이름을 고칠 때 쓴다
+
+
+class ProposedSpeaker(BaseModel):
+    """LLM이 짐작한 화자 한 명. 아직 검사하지 않았다."""
+
+    label: str
+    name: str | None
+
+
+class ProposedSpeakers(BaseModel):
+    speakers: list[ProposedSpeaker]
 
 
 class Extraction(BaseModel):

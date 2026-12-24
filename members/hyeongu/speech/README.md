@@ -1,0 +1,42 @@
+# 전사 서버
+
+회의 녹음을 글로 옮기고 말한 사람을 나눈다. GPU가 있는 PC에서 따로 켠다. 이름은 붙이지 않고 화자 번호로 돌려주므로, 다른 구현에서도 HTTP로 불러 쓸 수 있다.
+
+| 단계 | 모델 | 라이선스 |
+|---|---|---|
+| 전사 | `CohereLabs/cohere-transcribe-2.0` (2B) | Apache 2.0 |
+| 화자 분리 | `nvidia/Nemotron-3-Diarization` (99.2M) | OpenMDW 1.1 |
+
+> 2026-12-24 RTX 5080에서 이 서버로 86초짜리 합성 음성 1개를 처리했다. 같은 모델과 처리 순서를 쓴 비교 스크립트는 RTX 5080에서 58분 녹음을 30초, GPU 메모리 최대 5.7GB로 끝냈다.
+
+## 켜기
+
+NVIDIA GPU, uv, ffmpeg가 필요하다. 처음 켤 때 모델 약 5GB를 내려받는다. 이 폴더를 PC에 복사한 뒤 폴더 안에서 실행한다.
+
+```powershell
+uv sync
+```
+```powershell
+$env:SPEECH_TOKEN='직접 정한 긴 값'; $env:SPEECH_HOST='이 PC의 Tailscale IP'; uv run python server.py
+```
+
+- `SPEECH_HOST`를 빼면 이 PC에서만 부를 수 있다. 녹음이 오가므로 `0.0.0.0`, 포트 포워딩, 공개 터널은 쓰지 않는다.
+- 포트는 8100이다. `SPEECH_PORT`로 바꾼다.
+- 회의 서버의 `.env`에 `SPEECH_URL`(`http://주소:8100`)과 같은 `SPEECH_TOKEN`을 넣는다.
+
+## API
+
+모든 요청에 `Authorization: Bearer <SPEECH_TOKEN>`이 필요하다.
+
+| 요청 | 하는 일 |
+|---|---|
+| `PUT /jobs/{UUID}` | 본문에 녹음 파일을 그대로 넣어 맡긴다. 같은 ID를 다시 보내도 한 번만 처리한다 |
+| `GET /jobs/{UUID}` | 상태(`waiting`, `running`, `done`, `failed`)와 결과. 없는 작업이면 404 |
+| `DELETE /jobs/{UUID}` | 끝난 작업의 결과를 지운다 |
+| `GET /health` | 모델과 GPU 이름 |
+
+끝나면 `utterances`에 `{"start": 14.2, "end": 19.8, "speaker": 1, "text": "식당 예약은 제가…"}`가 순서대로 들어 있다.
+
+- 녹음은 하나씩 처리한다. 500MB, 3시간까지 받는다.
+- 녹음 파일은 전사가 끝나면 지우고, 전사 내용은 메모리에만 둔다. 서버를 끄면 작업이 사라진다.
+- 화자 분리는 녹음 전체를 한 번에 넣는다. 짧게 자르면 말이 적은 사람을 놓친다.

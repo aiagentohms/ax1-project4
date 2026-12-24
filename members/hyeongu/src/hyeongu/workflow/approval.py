@@ -7,12 +7,15 @@ from hyeongu.core.audit import write_log
 from hyeongu.core.db import Pool
 from hyeongu.core.external_items import get_item, mark_item, plan_item
 from hyeongu.core.http import ExternalError
-from hyeongu.core.meetings import find_same_transcript, get_upload
+from hyeongu.core.meetings import find_same_transcript, get_speakers, get_upload
 from hyeongu.core.runs import get_run
 from hyeongu.integrations import slack
-from hyeongu.integrations.slack_views import ChangeView, approval_blocks
+from hyeongu.integrations.slack_blocks import escape
+from hyeongu.integrations.slack_views import RENAMED, ChangeView, approval_blocks
 from hyeongu.models import Extraction, Meeting, TaskChange
 from hyeongu.workflow.compensate import leftovers
+
+MAX_DROPPED = 10  # 이름을 보여 줄 뺀 항목 수
 
 
 def apply_owners(extraction: Extraction, owners: dict[str, str]) -> Extraction:
@@ -108,13 +111,13 @@ def draw(pool: Pool, run_id: UUID, state: dict[str, Any]) -> tuple[str, list[dic
     meeting: Meeting = state["meeting"]
     blocks = approval_blocks(
         run_id,
-        run["status"],
+        RENAMED if detail.get("renamed") else run["status"],
         run["approver_id"],
         meeting,
         apply_owners(state["extraction"], detail.get("owners", {})),
         detail.get("excluded", []),
         approval["created_at"] if approval else None,
-        duplicate_warning(pool, run_id) if run["status"] == "WAITING_APPROVAL" else None,
+        warnings(pool, run_id, state) if run["status"] == "WAITING_APPROVAL" else None,
         leftovers(pool, run_id) if run["status"] == "MANUAL_REQUIRED" else [],
         ChangeView(
             state.get("changes", []),
@@ -124,6 +127,7 @@ def draw(pool: Pool, run_id: UUID, state: dict[str, Any]) -> tuple[str, list[dic
             state.get("repeats", {}),
             sources(pool, state.get("changes", [])),
         ),
+        get_speakers(pool, meeting.meeting_id) if run["status"] == "WAITING_APPROVAL" else [],
     )
 
     return f"회의 업무 승인: {meeting.title}", blocks
@@ -138,6 +142,25 @@ def sources(pool: Pool, changes: list[TaskChange]) -> dict[UUID, str]:
             found[run_id] = f"{meeting.title} ({meeting.date.month}/{meeting.date.day})"
 
     return found
+
+
+def warnings(pool: Pool, run_id: UUID, state: dict[str, Any]) -> str | None:
+    """승인 버튼 위에 보여 줄 경고."""
+    found = [duplicate_warning(pool, run_id), dropped_warning(state.get("dropped", []))]
+
+    return "\n\n".join(text for text in found if text) or None
+
+
+def dropped_warning(dropped: list[str]) -> str | None:
+    if not dropped:
+        return None
+
+    names = [f"• {escape(name[:100])}" for name in dropped[:MAX_DROPPED]]
+    if len(dropped) > MAX_DROPPED:
+        names.append(f"외 {len(dropped) - MAX_DROPPED}개")
+    title = f"녹음에서 근거를 찾지 못해 뺀 항목 {len(dropped)}개. 필요하면 직접 등록해 주세요."
+
+    return "\n".join([title, *names])
 
 
 def duplicate_warning(pool: Pool, run_id: UUID) -> str | None:

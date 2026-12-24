@@ -21,8 +21,10 @@ from hyeongu.integrations.slack_views import (
     chosen_excluded,
     chosen_owners,
     chosen_skipped_changes,
+    chosen_speakers,
 )
 from hyeongu.workflow.intake import open_form, submit, switch_project
+from hyeongu.workflow.renaming import blocks_approval, reanalyze
 from hyeongu.workflow.runner import refusal_reason, require_settings, resume
 from hyeongu.workflow.todo import choose_status
 
@@ -102,6 +104,8 @@ async def interactions(form: SignedForm, tasks: BackgroundTasks) -> Response:
             case "approve" | "reject" as decision:
                 run_id = UUID(action["value"])
                 tasks.add_task(decide, run_id, decision, user_id, payload)
+            case "rename":
+                tasks.add_task(change_names, UUID(action["value"]), user_id, payload)
             case "task_status":
                 choice = read_choice(action)
                 url = payload.get("response_url", "")
@@ -120,6 +124,13 @@ async def interactions(form: SignedForm, tasks: BackgroundTasks) -> Response:
 
 def decide(run_id: UUID, decision: str, user_id: str, payload: dict[str, Any]) -> None:
     approved = decision == "approve"
+
+    if approved and blocks_approval(run_id, user_id, chosen_speakers(payload)):
+        # 이대로 승인하면 고친 이름이 담당자에 반영되지 않는다
+        reason = "화자 이름을 바꿨습니다. `이름 고쳐서 다시 분석`을 누르거나 원래 이름으로 되돌려 주세요."
+        slack.reply_privately(payload.get("response_url", ""), reason)
+        return
+
     owners = chosen_owners(payload) if approved else {}
     excluded = chosen_excluded(payload) if approved else []
     skipped = chosen_skipped_changes(payload) if approved else []
@@ -133,3 +144,15 @@ def decide(run_id: UUID, decision: str, user_id: str, payload: dict[str, Any]) -
 
     if not accepted:
         slack.reply_privately(payload.get("response_url", ""), refusal_reason(run_id, user_id))
+
+
+def change_names(run_id: UUID, user_id: str, payload: dict[str, Any]) -> None:
+    """화자 이름을 고쳐 다시 분석한다."""
+    try:
+        reason = reanalyze(run_id, user_id, chosen_speakers(payload))
+    except Exception:
+        logger.exception("이름을 고쳐 다시 분석하지 못함: %s", run_id)
+        reason = "처리하다가 오류가 났습니다. 다시 눌러 주세요."
+
+    if reason:
+        slack.reply_privately(payload.get("response_url", ""), reason)

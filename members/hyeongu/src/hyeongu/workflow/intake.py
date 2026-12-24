@@ -13,10 +13,12 @@ from hyeongu.core.external_items import get_item, mark_item, plan_item
 from hyeongu.core.http import ExternalError
 from hyeongu.core.meetings import (
     NewMeeting,
+    attendee_roles,
     create_project,
     end_project,
     get_members,
     get_project,
+    get_transcript,
     get_upload,
     link_members,
     list_endable_projects,
@@ -26,7 +28,8 @@ from hyeongu.core.meetings import (
     save_transcript,
 )
 from hyeongu.core.runs import change_status, create_run, get_status, run_lock
-from hyeongu.integrations import slack
+from hyeongu.extraction.speakers import find_speakers, write_transcript
+from hyeongu.integrations import slack, speech
 from hyeongu.integrations.slack_forms import (
     MAX_PROJECTS,
     FormError,
@@ -43,7 +46,13 @@ from hyeongu.integrations.slack_forms import (
     read_project,
 )
 from hyeongu.integrations.slack_blocks import Block, context, escape, header, section
-from hyeongu.transcript import TranscriptError, decode, parse_transcript
+from hyeongu.transcript import (
+    TranscriptError,
+    check_file,
+    decode,
+    is_audio,
+    parse_transcript,
+)
 from hyeongu.workflow.channels import close_channel, ensure_channel, invite, open_channel
 from hyeongu.workflow.runner import run_analysis, send_if_waiting
 
@@ -195,27 +204,107 @@ def continue_analysis(pool: Pool, run_id: UUID) -> Callable[[], object]:
 
 def analyze(pool: Pool, run_id: UUID, meeting: NewMeeting) -> str | None:
     """대본을 내려받아 승인 대기까지 실행한다. 실패하면 올린 사람에게 보여 줄 이유."""
+    progress = Progress(pool, run_id, meeting)
+
     try:
-        if get_status(pool, run_id) == "RECEIVED":  # 이어서 할 때는 이미 읽었을 수 있다
-            name, data = slack.download_file(pool, run_id, meeting.file_id)
-            text = decode(name, data)
-            parse_transcript(text, {person.name for person in meeting.attendees})
-            save_transcript(pool, meeting.meeting_id, text)
+        # 이어서 하거나 화자 이름을 고쳐 다시 분석할 때는 대본이 이미 있다
+        if get_transcript(pool, meeting.meeting_id) is None:
+            check = partial(check_upload, progress)
+            name, data = slack.download_file(pool, run_id, meeting.file_id, check)
+            if is_audio(name):
+                read_recording(pool, run_id, meeting, data, progress)
+            else:
+                text = decode(data)
+                parse_transcript(text, {person.name for person in meeting.attendees})
+                save_transcript(pool, meeting.meeting_id, text)
 
         run_analysis(pool, run_id)
     except TranscriptError as e:
         change_status(pool, run_id, "FAILED", "error", error=str(e))
-        return escape(str(e))
+        return progress.stopped() + escape(str(e))
     except Exception as e:
         logger.exception("회의 처리 실패: %s", run_id)
         if get_status(pool, run_id) != "FAILED":
             change_status(pool, run_id, "FAILED", "error", error=f"{type(e).__name__}: {e}")
-        return "처리하다가 오류가 났습니다."
+        return progress.stopped() + "처리하다가 오류가 났습니다."
 
     if get_status(pool, run_id) == "FAILED":
-        return "업무를 뽑지 못했습니다."
+        return progress.stopped() + "업무를 뽑지 못했습니다."
 
     return None
+
+
+class Progress:
+    """접수 DM에 보여 줄 분석 단계. 단계가 바뀔 때만 DM을 고친다.
+
+    녹음만 단계가 여럿이다. 대본이면 시작하지 않으므로 DM은 처음 모양 그대로다.
+    """
+
+    STEPS = ("녹음 보내기", "글로 옮기기", "화자 이름 붙이기", "업무 뽑기")
+
+    def __init__(self, pool: Pool, run_id: UUID, meeting: NewMeeting) -> None:
+        self.pool, self.run_id, self.meeting = pool, run_id, meeting
+        self.step: int | None = None
+
+    def start(self) -> None:
+        if self.step is None:
+            self.step = 0
+            self.show()
+
+    def next(self) -> None:
+        if self.step is not None:
+            self.step += 1
+            self.show()
+
+    def show(self) -> None:
+        assert self.step is not None
+        marks = ["✅"] * self.step + ["⏳"] + ["▫️"] * len(self.STEPS)
+        steps = "\n".join(f"{mark} {name}" for mark, name in zip(marks, self.STEPS))
+        update_receipt(self.pool, self.run_id, self.meeting, [ANALYZING[0], section(steps)])
+
+    def stopped(self) -> str:
+        """실패한 이유 앞에 붙일 말."""
+        return "" if self.step is None else f"*{self.STEPS[self.step]}* 단계에서 멈췄습니다.\n"
+
+
+def check_upload(progress: Progress, name: str, size: int) -> None:
+    """내려받기 전에 형식과 크기, 전사 서버 설정을 본다."""
+    check_file(name, size)
+
+    if is_audio(name):
+        speech.require_settings()
+        progress.start()
+
+
+def read_recording(
+    pool: Pool, run_id: UUID, meeting: NewMeeting, data: bytes, progress: Progress
+) -> None:
+    """녹음을 글로 옮기고 화자에 이름을 붙여 대본으로 저장한다.
+
+    작업 ID로 실행 ID를 쓰므로, 도중에 꺼졌다가 이어서 해도 전사는 한 번만 한다 (T4, T6).
+    """
+    recording = speech.transcribe(pool, run_id, run_id, data, on_sent=progress.next)
+    progress.next()
+    attendees = attendee_roles(meeting.attendees, meeting.decider)
+    speakers, attempts = find_speakers(attendees, recording.segments)
+
+    with pool.connection() as conn:
+        for number, attempt in enumerate(attempts, start=1):
+            detail = {"llm": attempt.call.model_dump(mode="json"), "dropped": attempt.dropped}
+            write_log(
+                conn,
+                "speaker_mapping",
+                run_id=run_id,
+                attempt=number,
+                error=attempt.error,
+                detail=detail,
+            )
+
+    save_transcript(
+        pool, meeting.meeting_id, write_transcript(recording.segments, speakers), speakers
+    )
+    speech.forget(pool, run_id, run_id)
+    progress.next()
 
 
 def report(pool: Pool, run_id: UUID, meeting: NewMeeting, failure: str | None) -> None:

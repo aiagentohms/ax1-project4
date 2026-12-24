@@ -38,7 +38,8 @@ class FakeServices:
         self.pages: dict[str, dict[str, Any]] = {}
         self.events: dict[str, dict[str, Any]] = {}
         self.messages: dict[str, list[dict[str, Any]]] = {}  # ts → blocks
-        self.file = b""  # 입력창에 올린 대본
+        self.file, self.file_name = b"", "회의.txt"  # 입력창에 올린 파일
+        self.speech: Any = None  # 전사 서버의 TestClient. 녹음을 올리는 시험에서만 넣는다
         self.calls: list[str] = []  # 받은 요청 종류. `notion.create`, `slack.chat.update` 등
         self.faults: list[Fault] = []
         self.client = httpx.Client(transport=httpx.MockTransport(self.handle))
@@ -82,7 +83,8 @@ class FakeServices:
     # --- 요청 처리 ---
 
     def handle(self, request: httpx.Request) -> httpx.Response:
-        body = json.loads(request.content) if request.content else {}
+        is_json = request.headers.get("Content-Type") == "application/json"
+        body = json.loads(request.content) if is_json else {}
         kind, answer = self.route(request, body)
         self.calls.append(kind)
         fault = next((f for f in self.faults if self.matches(f, kind)), None)
@@ -117,10 +119,23 @@ class FakeServices:
                 return f"slack.{name}", lambda: self.slack(name, body)
             case "files.slack.com":
                 return "slack.download", lambda: httpx.Response(200, content=self.file)
+            case "speech.test":
+                return f"speech.{method}", lambda: self.to_speech(request)
             case "hooks.slack.com":
                 return "slack.reply", lambda: httpx.Response(200)
 
         raise AssertionError(f"모르는 주소: {request.url}")
+
+    def to_speech(self, request: httpx.Request) -> httpx.Response:
+        """전사 서버의 실제 코드에 넘긴다."""
+        answer = self.speech.request(
+            request.method,
+            request.url.path,
+            content=request.content,
+            headers={"Authorization": request.headers["Authorization"]},
+        )
+
+        return httpx.Response(answer.status_code, content=answer.content)
 
     # --- Notion ---
 
@@ -258,7 +273,7 @@ class FakeServices:
                 answer = {}
             case "files.info":
                 url = "https://files.slack.com/files-pri/T-F/download/script.txt"
-                answer = {"file": {"name": "회의.txt", "url_private_download": url}}
+                answer = {"file": {"name": self.file_name, "size": len(self.file), "url_private_download": url}}
             case _:
                 raise AssertionError(f"모르는 Slack 요청: {method}")
 

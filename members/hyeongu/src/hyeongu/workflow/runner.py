@@ -55,6 +55,8 @@ def log_node(
         log["detail"] = {"llm": calls[-1].model_dump(mode="json")}
     if cleared := update.get("cleared_owners"):
         log["detail"] = {"cleared_owners": cleared}
+    if dropped := update.get("dropped"):
+        log["detail"] = {"dropped": dropped}
     if update.get("changes") or update.get("repeats"):
         log["detail"] = {
             "changes": [change.model_dump(mode="json") for change in update["changes"]],
@@ -199,12 +201,14 @@ def resume(
     owners: dict[str, str] | None = None,
     excluded: list[str] | None = None,
     skipped_changes: list[str] | None = None,
+    renamed: bool = False,
 ) -> tuple[bool, str | None]:
     """승인이나 거절을 반영하고 이어서 끝낸다. 받아들일 수 없으면 False.
 
     actor는 승인자의 Slack 사용자 ID, owners는 지정한 담당자(할 일 번호 → 이름),
     excluded는 등록하지 않을 확정 할 일의 번호. None이면 승인 메시지의 기본값을 쓴다.
     skipped_changes는 반영하지 않을 이전 업무 변경의 번호.
+    renamed면 화자 이름을 고쳐 다시 분석하려고 이 분석을 거절하는 것이다.
     """
     status = "EXECUTING" if decision == "approve" else "REJECTED"
 
@@ -247,7 +251,7 @@ def resume(
             status,
             "approval",
             actor=actor,
-            detail=answer,
+            detail=answer | ({"renamed": True} if renamed else {}),
         )
 
         if accepted:

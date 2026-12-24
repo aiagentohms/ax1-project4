@@ -12,6 +12,7 @@ from hyeongu.core.tasks import save_tasks
 from hyeongu.core.usage import as_invalid
 from hyeongu.evaluation.loader import load_meeting
 from hyeongu.extraction.cleaner import clean
+from hyeongu.extraction.grounding import drop_unquoted, ground
 from hyeongu.extraction.llm import ExtractionError, extract_with_llm
 from hyeongu.extraction.verifier import VerificationError, verify
 from hyeongu.integrations import calendar, notion, notion_pages
@@ -30,7 +31,7 @@ def load_node(state: State, runtime: Runtime[Context]) -> dict:
     if meeting_id.startswith(ID_PREFIX):
         meeting = read_meeting(runtime.context.pool, meeting_id)
     else:
-        meeting = load_meeting(meeting_id)
+        meeting = load_meeting(meeting_id, state.get("transcript"))
 
     return {"meeting": meeting}
 
@@ -62,8 +63,15 @@ def extract_node(state: State) -> dict:
 
 # 추출 형식 검증
 def verify_node(state: State) -> dict:
+    extraction, meeting = state["extraction"], state["meeting"]
+    dropped: list[str] = []
+
+    if meeting.recorded and state["attempts"] >= settings.max_attempts:
+        # 다시 뽑을 기회가 없으면, 근거 하나 때문에 회의 전체를 실패로 두지 않는다
+        extraction, dropped = drop_unquoted(extraction, meeting)
+
     try:
-        verify(state["extraction"], state["meeting"])
+        verify(extraction, meeting)
     except VerificationError as e:
         *previous, last = state["calls"]
         return {
@@ -72,7 +80,7 @@ def verify_node(state: State) -> dict:
             "calls": [*previous, as_invalid(last)],
         }
 
-    return {"error": None}
+    return {"error": None, "extraction": extraction, "dropped": dropped}
 
 
 # 이전 회의 업무 중에서 이번 회의에서 바뀐 것 찾기
@@ -224,6 +232,8 @@ def route_extract(state: State) -> str:
 # LLM이 놓친 항목 직접 거르기
 def clean_node(state: State) -> dict:
     before = state["extraction"]
+    if state["meeting"].recorded:
+        before = ground(before, state["meeting"])
     after = clean(before, state["meeting"])
 
     # clean은 할 일을 빼거나 순서를 바꾸지 않는다

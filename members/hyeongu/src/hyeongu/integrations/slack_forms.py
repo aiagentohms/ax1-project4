@@ -178,9 +178,9 @@ def meeting_view(
             ),
             field(
                 "file",
-                "대본 파일",
+                "대본이나 녹음 파일",
                 {"type": "file_input", "max_files": 1},
-                ".txt나 .md 파일. 한 줄에 '이름: 내용' 하나씩.",
+                "대본(.txt, .md)은 한 줄에 '이름: 내용' 하나씩. 녹음은 .m4a, .mp3, .wav 등.",
             ),
         ],
     )
@@ -251,7 +251,7 @@ def read_meeting_form(view: View, members: list[Person], user_id: str) -> NewMee
     if decider and decider not in {person.name for person in attendees}:
         errors[decide] = "참석자에 없는 이름입니다."
     if not (files := values["file"]["input"].get("files")):
-        errors["file"] = "대본 파일을 올려 주세요."
+        errors["file"] = "대본이나 녹음 파일을 올려 주세요."
     if not (approver_id := values["approver"]["input"].get("selected_user")):
         errors["approver"] = "승인자를 골라 주세요."
     if not (held_on := values["date"]["input"].get("selected_date")):

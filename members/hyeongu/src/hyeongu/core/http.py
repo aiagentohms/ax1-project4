@@ -40,23 +40,28 @@ def read_json(response: httpx.Response) -> Any:
 
 
 def call(
-    pool: Pool,
+    pool: Pool | None,
     run_id: UUID | None,
     method: str,
     url: str,
     *,
     headers: dict[str, str],
     json: dict[str, Any] | None = None,
+    content: bytes | None = None,
+    timeout: httpx.Timeout | None = None,
     write: bool,
     read: Callable[[httpx.Response], Any] = read_json,
 ) -> Any:
     """요청을 보내고 응답 JSON을 돌려준다. 시도할 때마다 감사로그를 남긴다.
 
-    파일처럼 JSON이 아닌 응답은 read로 읽는 방법을 바꾼다.
+    파일처럼 JSON이 아닌 응답은 read로 읽는 방법을 바꾸고, 파일을 보낼 때는 content에 넣는다.
+    큰 파일처럼 오래 걸리는 요청만 timeout을 따로 준다.
+    DB를 쓰지 않는 평가 실행은 pool이 None이고, 감사로그를 남기지 않는다.
 
     write=True면 처리되지 않은 것이 확실할 때(429, 연결 실패)만 다시 보낸다.
     """
     request = f"{method} {httpx.URL(url).path}"
+    options: dict[str, Any] = {"timeout": timeout} if timeout else {}
 
     for attempt in range(1, settings.external_max_attempts + 1):
         began = time.perf_counter()
@@ -67,7 +72,9 @@ def call(
         wait = 2.0 ** (attempt - 1)  # 1초, 2초
 
         try:
-            response = client.request(method, url, headers=headers, json=json)
+            response = client.request(
+                method, url, headers=headers, json=json, content=content, **options
+            )
             status = response.status_code
             if status == 429:
                 not_sent = True
@@ -83,16 +90,17 @@ def call(
         except ValueError:
             error = f"HTTP {status}: 응답을 읽을 수 없습니다."
 
-        with pool.connection() as conn:
-            write_log(
-                conn,
-                "external_call",
-                run_id=run_id,
-                attempt=attempt,
-                duration_ms=round((time.perf_counter() - began) * 1000),
-                error=error,
-                detail={"request": request, "http_status": status, "write": write},
-            )
+        if pool:
+            with pool.connection() as conn:
+                write_log(
+                    conn,
+                    "external_call",
+                    run_id=run_id,
+                    attempt=attempt,
+                    duration_ms=round((time.perf_counter() - began) * 1000),
+                    error=error,
+                    detail={"request": request, "http_status": status, "write": write},
+                )
 
         if error is None:
             return body

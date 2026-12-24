@@ -1,6 +1,6 @@
 """Slack 승인 메시지의 모양. DB의 지금 상태로 메시지 전체를 다시 그린다."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import TYPE_CHECKING, Any
@@ -21,23 +21,30 @@ from hyeongu.integrations.slack_blocks import (
     section,
     with_note,
 )
-from hyeongu.models import Extraction, Meeting, TaskChange
+from hyeongu.models import Extraction, Meeting, Speaker, TaskChange
 from shared.schemas.result import ActionItem, Note
 
 if TYPE_CHECKING:  # compensate.py가 slack을 쓰므로 타입으로만 가져온다
     from hyeongu.workflow.compensate import Leftover
 
 MAX_CHOICES = 35  # 메시지 하나는 블록 50개까지라, 선택 칸을 붙이는 할 일 수를 제한한다
+MAX_SPEAKERS = 10  # 이름을 고칠 수 있는 화자 수
 MAX_LEFT = 30  # 되돌리지 못한 것을 하나씩 보여 주는 수
 REGISTER, APPLY, SKIP = "register", "apply", "skip"
 NO_OWNER = "-"  # 담당자 칸의 `미등록`. 이름과 헷갈리지 않는 값이다
+NO_NAME = "-"  # 화자 칸의 `누구인지 모름`
 APPLIED = "반영했습니다."
+RENAMED = "RENAMED"  # 실행은 REJECTED이지만, 화자 이름을 고쳐 다시 분석하려고 끝낸 것이다
 
 # 처리한 뒤의 제목과 설명
 RESULTS = {
     "EXECUTING": ("⏳ 등록 중", "승인한 내용을 등록하고 있습니다."),
     "SUCCEEDED": ("✅ 등록 완료", None),
     "REJECTED": ("🚫 거절함", "아무것도 등록하지 않았습니다."),
+    RENAMED: (
+        "🔁 이름을 고쳐 다시 분석",
+        "분석이 끝나면 새 승인 메시지를 보냅니다. 이 분석으로는 아무것도 등록하지 않았습니다.",
+    ),
     "FAILED": ("❌ 실패", "아무것도 등록하지 않았습니다."),
     "COMPENSATING": ("⏳ 되돌리는 중", "등록하지 못해 만든 것을 지우고 있습니다."),
     "COMPENSATED": ("↩️ 등록 실패", "만든 것은 모두 지웠습니다. 회의를 다시 올려 주세요."),
@@ -68,6 +75,7 @@ def approval_blocks(
     warning: str | None = None,
     left: "list[Leftover] | None" = None,
     view: ChangeView | None = None,
+    speakers: Sequence[Speaker] = (),
 ) -> list[Block]:
     """승인 대기면 선택 칸과 버튼이 있고, 처리했으면 결과가 있다."""
     view = view or ChangeView([])
@@ -75,11 +83,11 @@ def approval_blocks(
     if status == "WAITING_APPROVAL":
         return fit(
             lambda compact: waiting_blocks(
-                run_id, approver_id, meeting, extraction, warning, view, compact
+                run_id, approver_id, meeting, extraction, warning, view, speakers, compact
             )
         )
 
-    who = "거절" if status == "REJECTED" else "승인"
+    who = {"REJECTED": "거절", RENAMED: "이름 고침"}.get(status, "승인")
     at = f" {decided_at.astimezone():%m-%d %H:%M}" if decided_at else ""
     about = f"{meeting_line(meeting)} · {who} <@{approver_id}>{at}"
 
@@ -111,11 +119,15 @@ def waiting_blocks(
     extraction: Extraction,
     warning: str | None,
     view: ChangeView,
+    speakers: Sequence[Speaker],
     compact: bool,
 ) -> list[Block]:
     deciders = [name for name, role in meeting.attendees.items() if DECIDER in role]
     people = f"승인자 <@{approver_id}> · 결정권자 {escape(', '.join(deciders) or '없음')}"
     blocks = [header("📝 승인 필요"), context(f"{meeting_line(meeting)} · {people}")]
+
+    if speakers:
+        blocks += speaker_blocks(run_id, speakers, list(meeting.attendees), compact)
 
     if view.note:
         blocks.append(section(f"⚠️ {view.note}"))
@@ -135,7 +147,7 @@ def waiting_blocks(
     unclear = [(number, item) for number, item in items if item.status != "확정"]
     needed = sum(number in same for number, _ in confirmed)
     # 그다음 담당자 칸을 채우고, 남는 만큼 나머지 등록 칸을 붙인다
-    left_room = MAX_CHOICES - len(view.changes) - needed
+    left_room = max(MAX_CHOICES - min(len(speakers), MAX_SPEAKERS) - len(view.changes) - needed, 0)
     owner_room = min(len(unclear), left_room)
     room = needed + left_room - owner_room
     selectable, fixed = sorted(confirmed[:room]), [item for _, item in confirmed[room:]]
@@ -175,6 +187,30 @@ def waiting_blocks(
     ]
 
     return [*blocks, {"type": "actions", "elements": buttons}]
+
+
+def speaker_blocks(
+    run_id: UUID, speakers: Sequence[Speaker], names: list[str], compact: bool
+) -> list[Block]:
+    """녹음에서 나눈 화자와 AI가 붙인 이름. 틀리면 담당자도 틀리므로 맨 위에서 고치게 한다."""
+    guide = (
+        "AI가 붙인 이름과, 그 사람이 한 말입니다. "
+        "이름이 틀렸으면 고른 뒤 아래 버튼을 눌러 주세요. 업무를 다시 뽑습니다."
+    )
+    if len(speakers) > MAX_SPEAKERS:
+        guide += f" 앞의 {MAX_SPEAKERS}명만 보여 줍니다."
+    blocks = part(f"🎙️ 녹음에서 나눈 화자 {len(speakers)}명", guide, compact)
+
+    for number, speaker in enumerate(speakers[:MAX_SPEAKERS], start=1):
+        options = [("누구인지 모름", NO_NAME), *((name, name) for name in names[:99])]
+        options.sort(key=lambda option: option[1] != (speaker.name or NO_NAME))  # 지금 이름이 기본값
+        block = choice("speaker", number, f"*{speaker.label}*", options)
+        said = "\n".join(f"💬 {line}" for line in escape(speaker.quote).split("\n"))
+        blocks += with_note(block, said, compact)
+
+    again = button("이름 고쳐서 다시 분석", "rename", run_id)
+
+    return [*blocks, {"type": "actions", "elements": [again]}]
 
 
 def part(title: str, guide: str | None, compact: bool) -> list[Block]:
@@ -444,6 +480,11 @@ def chosen_owners(payload: dict[str, Any]) -> dict[str, str]:
     return {number: name for number, name in chosen.items() if name != NO_OWNER}
 
 
+def chosen_speakers(payload: dict[str, Any]) -> dict[str, str]:
+    """화자 칸에 골라져 있는 이름. 화자 번호(1부터) → 이름이나 NO_NAME."""
+    return chosen_values(payload, "speaker")
+
+
 def chosen_excluded(payload: dict[str, Any]) -> list[str]:
     """`미등록`으로 바꾼 확정 할 일의 번호."""
     chosen = chosen_values(payload, "register")
@@ -471,11 +512,11 @@ def chosen_values(payload: dict[str, Any], kind: str) -> dict[str, str]:
     return values
 
 
-def button(label: str, action: str, run_id: UUID, style: str) -> dict[str, Any]:
+def button(label: str, action: str, run_id: UUID, style: str | None = None) -> dict[str, Any]:
     return {
         "type": "button",
         "text": plain(label),
         "action_id": action,
         "value": str(run_id),
-        "style": style,
+        **({"style": style} if style else {}),
     }
