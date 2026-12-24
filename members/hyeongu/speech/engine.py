@@ -1,5 +1,6 @@
 """녹음 파일을 `시작 시각, 화자 번호, 내용` 목록으로 바꾼다. GPU가 필요하다."""
 
+import logging
 import os
 import subprocess
 import tempfile
@@ -10,6 +11,7 @@ from typing import Any
 os.environ.setdefault("USE_HUB_KERNELS", "0")  # 모델 말고 다른 코드를 더 내려받지 않게 한다
 os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
 
+import numpy as np  # noqa: E402
 import torch  # noqa: E402
 from huggingface_hub import snapshot_download  # noqa: E402
 from transformers import (  # noqa: E402
@@ -18,6 +20,8 @@ from transformers import (  # noqa: E402
     AutoProcessor,
 )
 from transformers.audio_utils import load_audio  # noqa: E402
+
+from voices import Embed, describe_voices, load_embedder  # noqa: E402
 
 RATE = 16_000
 BATCH = 8  # 35초 이하 조각을 이만큼씩 전사한다. 메모리가 모자라면 줄인다
@@ -42,6 +46,7 @@ class Engine:
         self.diar = AutoModelForAudioFrameClassification.from_pretrained(
             diarization, device_map="cuda"
         )
+        self.embed: Embed | None = None  # 목소리 특징을 처음 달라고 할 때 불러온다
         self.info = {
             "models": [
                 describe("stt", STT),
@@ -52,7 +57,8 @@ class Engine:
         }
 
     @torch.inference_mode()
-    def transcribe(self, path: Path) -> list[dict[str, Any]]:
+    def transcribe(self, path: Path, voices: bool) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        """발언 목록과, 원하면 화자마다의 목소리 특징."""
         audio = read_audio(path)
         turns = self.find_turns(audio)
         torch.cuda.empty_cache()
@@ -62,7 +68,20 @@ class Engine:
         if not words:
             raise AudioError("녹음에서 말소리를 찾지 못했습니다.")
 
-        return join(words, turns)
+        return join(words, turns), self.find_voices(audio, turns) if voices else {}
+
+    def find_voices(self, audio: Any, turns: list[dict[str, float]]) -> dict[str, Any]:
+        """만들지 못해도 전사 결과는 돌려준다."""
+        plain = [
+            {"start": float(t["Start"]), "end": float(t["End"]), "speaker": int(t["Speaker"])}
+            for t in turns
+        ]
+        try:
+            self.embed = self.embed or load_embedder()
+            return describe_voices(np.asarray(audio), plain, self.embed)
+        except Exception as e:
+            logging.getLogger("uvicorn.error").error("목소리 특징 실패: %s", type(e).__name__)
+            return {}
 
     def find_turns(self, audio: Any) -> list[dict[str, float]]:
         """누가 언제 말했는지. 화자는 0부터 번호로 나온다."""

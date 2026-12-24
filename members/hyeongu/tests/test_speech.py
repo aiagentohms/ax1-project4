@@ -53,8 +53,11 @@ class FakeEngine:
     def __init__(self) -> None:
         self.calls = 0
         self.error: Exception | None = None
+        self.voices: dict[str, Any] = {}  # 목소리 특징을 달라고 하면 돌려줄 것
+        self.asked: list[bool] = []
 
-    def transcribe(self, path: Path) -> list[dict[str, Any]]:
+    def transcribe(self, path: Path, voices: bool) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        self.asked.append(voices)
         assert path.read_bytes()
         self.calls += 1
         if self.error:
@@ -66,7 +69,7 @@ class FakeEngine:
             number = numbers.setdefault(u.speaker, 3 - len(numbers))  # 번호는 말한 순서와 다르다
             spoken.append({"start": i * 5.0, "end": i * 5.0 + 4, "speaker": number, "text": u.text})
 
-        return spoken
+        return spoken, self.voices if voices else {}
 
 
 @pytest.fixture
@@ -210,10 +213,10 @@ def test_progress_is_shown(
 
     monkeypatch.setattr(slack, "update_message", spy)
     boss.submit_meeting()
-    now = [text.split("⏳ ")[-1].split("\\n")[0].split('"')[0] for text in shown[:-1]]
+    now = [text.split("⏳ ")[-1].split("\\n")[0].split('"')[0] for text in shown]
     assert now == ["녹음 보내기", "글로 옮기기", "화자 이름 붙이기", "업무 뽑기"]
-    assert "회의 분석 완료" in shown[-1]
-    assert len(recording.messages) == 2  # 접수 DM과 승인 메시지
+    assert recording.count("slack.chat.postMessage") == 2  # 접수 DM과 승인 메시지
+    assert len(recording.messages) == 1  # 올린 사람이 승인자라 접수 DM은 지운다
 
     engine.error = RuntimeError()
     boss.submit_meeting()

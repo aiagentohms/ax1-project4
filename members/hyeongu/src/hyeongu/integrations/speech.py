@@ -12,6 +12,7 @@ from hyeongu.core import http
 from hyeongu.core.config import settings
 from hyeongu.core.db import Pool
 from hyeongu.core.http import ExternalError
+from hyeongu.core.voices import Voices, unit
 from hyeongu.models import Segment
 from hyeongu.transcript import TranscriptError
 
@@ -27,6 +28,7 @@ class Recording:
     models: list[dict[str, str]]  # step, provider, model, version, params
     device: str
     load_seconds: float  # 전사 서버를 켤 때 모델을 불러온 시간
+    voices: Voices | None = None  # 달라고 했을 때만 있다
 
 
 def require_settings() -> tuple[str, str]:
@@ -42,6 +44,7 @@ def transcribe(
     job_id: UUID,
     data: bytes,
     on_sent: Callable[[], None] = lambda: None,
+    voices: bool = False,
 ) -> Recording:
     """녹음을 글로 옮긴다. 전에 맡긴 작업이 있으면 다시 보내지 않고 그 결과를 쓴다 (T4, T6).
 
@@ -59,7 +62,7 @@ def transcribe(
                 if uploads == MAX_UPLOADS:
                     raise TranscriptError("전사 서버가 작업을 끝내지 못했습니다.")
                 # 작업 ID가 같으면 서버가 한 번만 처리하므로, 다시 보내도 안전하다
-                job = upload(pool, run_id, job_id, data)
+                job = upload(pool, run_id, job_id, data, voices)
                 uploads += job["status"] != "receiving"
 
             if not sent and job["status"] != "receiving":
@@ -80,10 +83,12 @@ def transcribe(
         raise TranscriptError(f"전사 서버가 요청을 받지 않았습니다. (HTTP {e.status})") from e
 
 
-def upload(pool: Pool | None, run_id: UUID | None, job_id: UUID, data: bytes) -> dict[str, Any]:
+def upload(
+    pool: Pool | None, run_id: UUID | None, job_id: UUID, data: bytes, voices: bool
+) -> dict[str, Any]:
     """녹음을 맡긴다. 전에 보낸 것을 서버가 아직 받는 중이면 실패가 아니라 기다린다."""
     try:
-        return call(pool, run_id, "PUT", job_id, data)
+        return call(pool, run_id, "PUT", job_id, data, "?voices=true" if voices else "")
     except ExternalError as e:
         if e.status == 409:
             return {"status": "receiving"}
@@ -108,7 +113,12 @@ def forget(pool: Pool | None, run_id: UUID | None, job_id: UUID) -> None:
 
 
 def call(
-    pool: Pool | None, run_id: UUID | None, method: str, job_id: UUID, data: bytes | None = None
+    pool: Pool | None,
+    run_id: UUID | None,
+    method: str,
+    job_id: UUID,
+    data: bytes | None = None,
+    query: str = "",
 ) -> dict[str, Any]:
     url, token = require_settings()
     headers = {"Authorization": f"Bearer {token}"}
@@ -117,7 +127,7 @@ def call(
         pool,
         run_id,
         method,
-        f"{url}/jobs/{job_id}",
+        f"{url}/jobs/{job_id}{query}",
         headers=headers,
         content=data,
         timeout=UPLOAD_TIMEOUT if data else None,
@@ -147,7 +157,21 @@ def read_recording(job: dict[str, Any]) -> Recording:
     if not segments:
         raise TranscriptError("녹음에서 말소리를 찾지 못했습니다.")
 
-    return Recording(segments, job["models"], job["device"], job["load_seconds"])
+    return Recording(segments, job["models"], job["device"], job["load_seconds"], read_voices(job, labels))
+
+
+def read_voices(job: dict[str, Any], labels: dict[int, str]) -> Voices | None:
+    """목소리 특징. 없거나 모양이 다르면 None이고, 이름은 대화로 짐작한다."""
+    try:
+        given = job["voices"]
+        by_label = {
+            labels[int(speaker)]: unit([float(value) for value in vector])
+            for speaker, vector in given["speakers"].items()
+            if int(speaker) in labels  # 말로 옮긴 것이 없는 화자는 대본에도 없다
+        }
+        return Voices(str(given["model"]), by_label) if by_label else None
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return None
 
 
 def label_of(order: int) -> str:

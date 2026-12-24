@@ -15,6 +15,7 @@ from hyeongu.core.meetings import (
 )
 from hyeongu.integrations import slack
 from hyeongu.integrations.slack_blocks import escape, section
+from hyeongu.workflow.home import refresh_home
 
 logger = logging.getLogger("uvicorn.error")
 PREFIX = "dispatch-"
@@ -58,11 +59,17 @@ def ensure_channel(pool: Pool, project_id: UUID) -> str | None:
 
 
 def close_channel(project_id: UUID, user_id: str) -> None:
-    """종료한 프로젝트의 채널을 보관한다. 못 하면 종료한 사람에게 DM으로 알린다."""
+    """종료한 프로젝트의 업무를 홈 탭에서 빼고 채널을 보관한다.
+
+    보관하지 못하면 종료한 사람에게 DM으로 알린다.
+    """
     with open_pool() as pool:
         # 채널을 만드는 중이면 끝날 때까지 기다렸다가 보관한다
         with wait_lock(pool, "project_channels"):
             project = get_project(pool, project_id)
+
+        for member in project.user_ids:
+            refresh_home(pool, member)
 
         if project.channel_id is None:
             return

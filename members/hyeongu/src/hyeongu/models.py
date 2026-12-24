@@ -45,6 +45,7 @@ class Speaker:
     name: str | None  # 누구인지 모르면 None
     quote: str  # 누구 목소리인지 떠올릴 발언. 한 줄에 하나씩 `03:12 “…”`
     lines: list[int]  # 대본에서 이 사람이 말한 줄. 이름을 고칠 때 쓴다
+    source: str | None = None  # 이름을 붙인 방법: 목소리, 대화, 승인자
 
 
 class ProposedSpeaker(BaseModel):

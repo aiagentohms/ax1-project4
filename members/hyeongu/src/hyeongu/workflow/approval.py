@@ -9,24 +9,35 @@ from hyeongu.core.external_items import get_item, mark_item, plan_item
 from hyeongu.core.http import ExternalError
 from hyeongu.core.meetings import find_same_meetings, get_speakers, get_upload
 from hyeongu.core.runs import get_run
+from hyeongu.core.voices import has_unnamed
 from hyeongu.integrations import slack
 from hyeongu.integrations.slack_blocks import escape
-from hyeongu.integrations.slack_views import RENAMED, ChangeView, approval_blocks
+from hyeongu.integrations.slack_views import EVERYONE, RENAMED, ChangeView, approval_blocks
 from hyeongu.models import Extraction, Meeting, TaskChange
 from hyeongu.workflow.archive import archive_note
 from hyeongu.workflow.compensate import leftovers
+from hyeongu.workflow.home import refresh_home
 
 MAX_DROPPED = 10  # 이름을 보여 줄 뺀 항목 수
 
 
-def apply_owners(extraction: Extraction, owners: dict[str, str]) -> Extraction:
-    """승인자가 담당자를 고른 할 일을 `확정`으로 바꾼 사본. 원본은 AI 결과로 남긴다 (D4)."""
-    items = [
-        item.model_copy(update={"owner": owners[str(number)], "status": "확정"})
-        if str(number) in owners
-        else item
-        for number, item in enumerate(extraction.action_items, start=1)
-    ]
+def apply_owners(extraction: Extraction, owners: dict[str, str], meeting: Meeting) -> Extraction:
+    """승인자가 담당자를 고른 할 일을 `확정`으로 바꾼 사본. 원본은 AI 결과로 남긴다 (D4).
+
+    `전체`를 고르면 참석자마다 하나씩 만든다 (D39). 두 번째 사람부터는 맨 뒤에 붙여,
+    번호가 외부 서비스의 키인 다른 할 일의 번호가 밀리지 않게 한다.
+    """
+    items = list(extraction.action_items)
+
+    for index, item in enumerate(extraction.action_items):
+        chosen = owners.get(str(index + 1))
+        if chosen is None:
+            continue
+
+        names = list(meeting.attendees) if chosen == EVERYONE else [chosen]
+        mine, *others = [item.model_copy(update={"owner": n, "status": "확정"}) for n in names]
+        items[index] = mine
+        items += others
 
     return extraction.model_copy(update={"action_items": items})
 
@@ -46,7 +57,7 @@ def choice_error(
     for number, name in owners.items():
         if number not in unclear:
             return f"담당자를 지정할 수 없는 할 일입니다: {number}"
-        if name not in meeting.attendees:
+        if name != EVERYONE and name not in meeting.attendees:
             return f"참석자가 아닌 담당자입니다: {number}"
 
     confirmed = {str(n) for n in range(1, len(extraction.action_items) + 1)} - unclear
@@ -82,6 +93,7 @@ def send_approval(pool: Pool, run_id: UUID, state: dict[str, Any]) -> bool:
         return False
 
     mark_item(pool, item, "생성됨", ts, {"channel": channel})
+    refresh_home(pool, approver)
 
     return True
 
@@ -102,6 +114,10 @@ def refresh_approval(pool: Pool, run_id: UUID, state: dict[str, Any]) -> None:
     except ExternalError as e:
         log_failure(pool, run_id, e)
 
+    run = get_run(pool, run_id)
+    assert run is not None
+    refresh_home(pool, run["approver_id"])
+
 
 def draw(pool: Pool, run_id: UUID, state: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
     """알림에 쓰는 짧은 글과 메시지 본문."""
@@ -115,7 +131,7 @@ def draw(pool: Pool, run_id: UUID, state: dict[str, Any]) -> tuple[str, list[dic
         RENAMED if detail.get("renamed") else run["status"],
         run["approver_id"],
         meeting,
-        apply_owners(state["extraction"], detail.get("owners", {})),
+        apply_owners(state["extraction"], detail.get("owners", {}), meeting),
         detail.get("excluded", []),
         approval["created_at"] if approval else None,
         warnings(pool, run_id, state) if run["status"] == "WAITING_APPROVAL" else None,
@@ -129,6 +145,7 @@ def draw(pool: Pool, run_id: UUID, state: dict[str, Any]) -> tuple[str, list[dic
             sources(pool, state.get("changes", [])),
         ),
         get_speakers(pool, meeting.meeting_id) if run["status"] == "WAITING_APPROVAL" else [],
+        has_unnamed(pool, run_id),
         archive_note(pool, run_id) if run["status"] == "SUCCEEDED" else None,
     )
 
@@ -175,11 +192,12 @@ def duplicate_warning(pool: Pool, run_id: UUID) -> str | None:
     same = found[0]
     kind = "녹음" if same["recorded"] else "대본"
     at = f"{same['created_at'].astimezone():%m-%d %H:%M}"
+    where = f"'{escape(same['project'])}' 프로젝트에서 " if same["project"] else ""
 
     if same["status"] == "WAITING_APPROVAL":
-        return f"같은 {kind}이 이미 승인을 기다리고 있습니다. ({at}에 올림) 둘 다 승인하면 업무가 중복됩니다."
+        return f"같은 {kind}이 {where}이미 승인을 기다리고 있습니다. ({at}에 올림) 둘 다 승인하면 업무가 중복됩니다."
 
-    return f"같은 {kind}을 이미 승인했습니다. ({at}에 올림) 승인하면 업무가 중복됩니다."
+    return f"같은 {kind}을 {where}이미 승인했습니다. ({at}에 올림) 승인하면 업무가 중복됩니다."
 
 
 def find_approval(pool: Pool, run_id: UUID) -> dict[str, Any] | None:

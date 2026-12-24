@@ -39,9 +39,12 @@ class FakeServices:
         self.pages: dict[str, dict[str, Any]] = {}
         self.events: dict[str, dict[str, Any]] = {}
         self.messages: dict[str, list[dict[str, Any]]] = {}  # ts → blocks
+        self.homes: dict[str, list[dict[str, Any]]] = {}  # 사용자 → 홈 탭의 blocks
+        self.home_enabled = True
         self.file, self.file_name = b"", "회의.txt"  # 입력창에 올린 파일
         self.drive: dict[str, dict[str, Any]] = {}  # 파일 ID → 이름, 폴더, 내용
         self.speech: Any = None  # 전사 서버의 TestClient. 녹음을 올리는 시험에서만 넣는다
+        self.sent = 0
         self.calls: list[str] = []  # 받은 요청 종류. `notion.create`, `slack.chat.update` 등
         self.faults: list[Fault] = []
         self.client = httpx.Client(transport=httpx.MockTransport(self.handle))
@@ -134,7 +137,7 @@ class FakeServices:
         """전사 서버의 실제 코드에 넘긴다."""
         answer = self.speech.request(
             request.method,
-            request.url.path,
+            request.url.raw_path.decode(),
             content=request.content,
             headers={"Authorization": request.headers["Authorization"]},
         )
@@ -339,13 +342,27 @@ class FakeServices:
 
         match method:
             case "chat.postMessage":
-                ts = f"1700000000.{len(self.messages) + 1:06}"
+                self.sent += 1  # 지운 메시지의 번호를 다시 쓰지 않는다
+                ts = f"1700000000.{self.sent:06}"
                 self.messages[ts] = body["blocks"]
                 # 사용자 ID로 보내면 DM 채널 ID를 돌려준다
                 channel = body["channel"].replace("U", "D", 1)
                 answer = {"channel": channel, "ts": ts}
             case "chat.update":
                 self.messages[body["ts"]] = body["blocks"]
+                answer = {}
+            case "chat.delete":
+                del self.messages[body["ts"]]
+                answer = {}
+            case "chat.getPermalink":
+                answer = {"permalink": "https://test.slack.com/archives/D/p1"}
+            case "views.publish" if not self.home_enabled:
+                return httpx.Response(200, json={"ok": False, "error": "not_enabled"})
+            case "views.publish":
+                blocks = body["view"]["blocks"]
+                ids = [block["block_id"] for block in blocks if "block_id" in block]
+                assert len(blocks) <= 100 and len(ids) == len(set(ids))
+                self.homes[body["user_id"]] = blocks
                 answer = {}
             case "files.info":
                 url = "https://files.slack.com/files-pri/T-F/download/script.txt"

@@ -149,7 +149,7 @@ def test_t4_same_submission_at_once(boss: SlackUser, services: FakeServices, llm
 
     assert status_of(find_run(view_id)) == "WAITING_APPROVAL"
     assert llm.calls == 1
-    assert len(services.messages) == 2  # 접수 DM과 승인 메시지
+    assert services.count("slack.chat.postMessage") == 2  # 접수 DM과 승인 메시지
 
 
 def test_t4_crash_right_after_reply(

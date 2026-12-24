@@ -3,6 +3,7 @@
 명령으로 부르거나, server.py가 Slack 버튼을 받아 resume을 부른다.
 """
 
+import logging
 import sys
 import time
 from typing import Any
@@ -11,6 +12,7 @@ from uuid import UUID, uuid4
 from langchain_core.runnables import RunnableConfig
 from langgraph.types import Command
 
+from hyeongu.core import voices
 from hyeongu.core.audit import write_log
 from hyeongu.core.config import settings
 from hyeongu.core.db import Pool, create_checkpointer, open_pool
@@ -25,10 +27,12 @@ from hyeongu.workflow.approval import (
 from hyeongu.workflow.archive import archive
 from hyeongu.workflow.changes import default_excluded
 from hyeongu.workflow.graph import build_graph
+from hyeongu.workflow.home import list_users, refresh_home
 from hyeongu.workflow.state import Context
 from hyeongu.workflow.todo import send_tasks
 
 
+logger = logging.getLogger(__name__)
 ANALYZING = ("RECEIVED", "VALIDATED", "PLANNED")  # 승인 메시지를 보내기 전
 WRITING = ("EXECUTING", "COMPENSATING")  # 외부 서비스에 쓰거나 되돌리는 중
 
@@ -264,6 +268,8 @@ def resume(
                 if decision == "approve":  # 거절은 위에서 이미 끝난 상태로 그렸다
                     refresh_approval(pool, run_id, load_state(pool, run_id))
 
+            if not renamed:  # 이름을 고쳐 다시 분석할 때는 같은 목소리를 이어서 쓴다
+                settle_voices(pool, run_id)
             save_to_drive(pool, run_id)
 
         return accepted, get_status(pool, run_id)
@@ -293,6 +299,7 @@ def continue_run(run_id: UUID, actor: str) -> tuple[bool, str | None]:
 
             if status in WRITING:
                 continue_writing(pool, run_id, status)
+                settle_voices(pool, run_id)
                 save_to_drive(pool, run_id)
                 return True, get_status(pool, run_id)
 
@@ -301,6 +308,17 @@ def continue_run(run_id: UUID, actor: str) -> tuple[bool, str | None]:
         report()  # 승인 메시지는 잠금을 푼 뒤에 보낸다
 
         return True, get_status(pool, run_id)
+
+
+def settle_voices(pool: Pool, run_id: UUID) -> None:
+    """등록을 끝냈으면 목소리를 기억하고, 아니면 지운다. 실패해도 등록 결과는 그대로다."""
+    try:
+        if settings.voice_memory and get_status(pool, run_id) == "SUCCEEDED":
+            voices.remember(pool, run_id)
+        else:
+            voices.discard(pool, run_id)
+    except Exception:
+        logger.exception("목소리를 저장하지 못함: %s", run_id)
 
 
 def save_to_drive(pool: Pool, run_id: UUID) -> bool:
@@ -395,6 +413,16 @@ def show_log(run_id: UUID) -> None:
         print(at, row["action"], step, change, call, row["actor"] or "", row["error"] or "")
 
 
+def show_voices() -> None:
+    """목소리를 기억한 사람과, 기억하지 않기로 한 사람."""
+    with open_pool() as pool:
+        rows = voices.list_voices(pool)
+
+    print("목소리 기억:", "켜짐" if settings.voice_memory else "꺼짐 (VOICE_MEMORY)")
+    for project, name, count, off in rows:
+        print(project, name, "기억하지 않음" if off else f"회의 {count}개")
+
+
 def cli_user() -> str:
     """명령으로 실행할 때의 승인자."""
     if not settings.slack_user_id:
@@ -419,6 +447,16 @@ if __name__ == "__main__":
             print("처리함" if accepted else "처리하지 않음", status)
         case ["archive", run_id]:
             print("저장함" if archive_again(UUID(run_id)) else "저장하지 않음")
+        case ["home"]:
+            with open_pool() as pool:
+                drawn = [refresh_home(pool, user_id) for user_id in list_users(pool)]
+            print(f"{len(drawn)}명 중 {sum(drawn)}명의 홈 탭을 그림")
+        case ["voices"]:
+            show_voices()
+        case ["voice", project, name, ("on" | "off") as switch]:
+            with open_pool() as pool:
+                done = voices.set_voice(pool, project, name, switch == "on")
+            print("바꿈" if done else "진행 중인 프로젝트에 없는 사람입니다.")
         case ["log", run_id]:
             show_log(UUID(run_id))
         case _:
@@ -427,4 +465,7 @@ if __name__ == "__main__":
             print("        notify <run_id>")
             print("        continue <run_id>")
             print("        archive <run_id>")
+            print("        home")
+            print("        voices")
+            print("        voice <프로젝트 이름> <사람> <on|off>")
             print("        log <run_id>")

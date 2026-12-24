@@ -111,7 +111,7 @@ def wait_approval_node(state: State) -> dict:
 
 def items_to_register(state: State) -> list[tuple[int, ActionItem]]:
     """승인된 할 일과 번호. 담당자를 고른 것은 넣고 `미등록`으로 바꾼 것은 뺀다."""
-    extraction = apply_owners(state["extraction"], state["owners"])
+    extraction = apply_owners(state["extraction"], state["owners"], state["meeting"])
     excluded = state.get("excluded", [])  # 이 칸이 생기기 전에 멈춘 실행에는 없다
 
     return [
@@ -136,7 +136,7 @@ def execute_node(state: State, runtime: Runtime[Context]) -> dict:
 def register(state: State, pool: Pool, run_id: UUID) -> None:
     """Notion 회의 페이지 → Notion 업무 → Calendar 일정 순서로 쓰고 다시 읽어 확인한다."""
     config = notion.require_settings()
-    extraction = apply_owners(state["extraction"], state["owners"])
+    extraction = apply_owners(state["extraction"], state["owners"], state["meeting"])
     confirmed = items_to_register(state)
 
     # 쓰기 전에 Notion 표 두 개와 캘린더를 모두 확인한다

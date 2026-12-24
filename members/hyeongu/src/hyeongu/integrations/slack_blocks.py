@@ -75,6 +75,11 @@ def plain(text: str) -> dict[str, str]:
     return {"type": "plain_text", "text": text}
 
 
+def source(project: str | None, meeting: str) -> str:
+    """어디서 나온 업무인지: `프로젝트 › 회의`. 프로젝트가 없으면 회의만."""
+    return " › ".join(escape(name) for name in (project, meeting) if name)
+
+
 def escape(text: str) -> str:
     """대본에 있는 <, >, &가 멘션이나 링크로 바뀌지 않게 한다."""
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")

@@ -58,6 +58,8 @@ uv run --project members/hyeongu python -m hyeongu.workflow.runner start P2
 
 할 일마다 등록할지 고를 수 있다. `확정` 할 일은 기본값이 `등록`이고, `확인 필요` 할 일은 담당자를 골라야 등록된다. `미등록`인 것은 승인해도 Notion과 Calendar에 쓰지 않는다. 명령으로 승인하면(`resume`) `확정` 할 일을 모두 등록한다.
 
+참석자 모두가 같은 업무를 하나씩 맡았으면(업무명과 기한이 같을 때) `전체 (4명)` 한 줄로 보여 준다. 담당자가 비어 있는 업무에도 `전체`를 고를 수 있다. 등록은 참석자마다 하나씩 하므로 완료도 각자 표시한다(D39).
+
 버튼을 받으려면 서버를 켜고, 공개 주소의 `/slack/interactions`를 Slack 앱의 Interactivity Request URL에 등록한다.
 
 ```powershell
@@ -73,6 +75,7 @@ Slack에서 회의를 올리려면 Slack 앱의 Slash Commands에 `/회의등록
 - 프로젝트를 만들면 Slack 채널(`dispatch-…`)이 생기고 참여자를 초대한다. 등록한 할 일의 현황이 여기로 간다. 봇에 `channels:manage`(생성, 초대)와 `channels:read`(이름으로 찾기) 권한이 필요하다. 권한이 없거나 단발성 회의면 `SLACK_CHANNEL_ID`를 쓴다.
 - `/프로젝트종료`는 프로젝트를 회의 등록 목록에서 빼고 채널을 보관한다. 만든 사람과 연결된 참여자만 할 수 있다. Slack에서 채널만 보관하면 목록에는 남는다.
 - 등록이 끝나면 Slack에 연결한 담당자는 DM을 받고, 상태를 `시작 전`, `진행 중`, `완료`, `보류`, `취소`로 바꿀 수 있다. 연결하지 않은 담당자의 할 일은 채널 현황에서 누구나 바꾼다. 바꾸면 Notion의 `상태`도 바뀌고, `취소`면 Calendar 일정을 지운다. 메시지가 가지 않았으면 `notify <run_id>`로 다시 보낸다.
+- 앱의 홈 탭에 승인할 회의와 모든 회의의 내 업무가 모인다(D40). Slack 앱 설정의 App Home에서 Home Tab을 켜야 하고, 켜기 전에 등록한 업무는 `home` 명령을 한 번 실행하면 나온다: `uv run --project members/hyeongu python -m hyeongu.workflow.runner home`
 - 같은 프로젝트의 다음 회의를 올리면 승인 메시지에 이전 업무의 변경이 나온다. 변경마다 `반영`, `미반영`을 고른다. 바뀌었거나 그대로 다시 말한 이전 업무("예정대로 10일에 할게요")와 같은 일로 보이는 새 업무는 기본값이 `미등록`이다.
 - Google 계정을 연결하면 승인한 회의의 대본과 녹음을 그 계정의 Drive에 저장한다. 아래 "Drive 연결"을 본다.
 - 대본은 한 줄에 `이름: 내용` 하나씩 적는다. 앞에 `[00:12]`나 `[U01]`이 있어도 된다.
@@ -138,6 +141,17 @@ uv run --project members/hyeongu pytest members/hyeongu/tests
 
 녹음을 올리면 그래프를 시작하기 전에 전사 서버가 글로 옮기고 화자를 나눈다. LLM이 대화와 역할을 보고 화자에 참석자 이름을 붙이며, 참석자가 아닌 이름은 코드가 뺀다. 이름이 틀렸으면 승인 메시지에서 골라 바꾸고 `이름 고쳐서 다시 분석`을 누른다. 전사는 다시 하지 않고 업무만 다시 뽑는다. 그다음부터는 대본을 올렸을 때와 같다.
 
+`.env`에 `VOICE_MEMORY=true`를 넣으면 프로젝트 회의를 승인할 때 확인된 이름으로 목소리 특징을 저장하고, 다음 회의에서 비교해 이름을 붙인다(D38). 녹음은 저장하지 않지만 목소리 특징도 민감한 정보이므로 **참여자가 모두 동의했을 때만 켠다.** 전사 서버도 이 기능이 있는 코드여야 한다.
+
+```powershell
+uv run --project members/hyeongu python -m hyeongu.workflow.runner voices
+```
+```powershell
+uv run --project members/hyeongu python -m hyeongu.workflow.runner voice "프로젝트 이름" "사람" off
+```
+
+앞의 것은 기억한 사람을 보여 주고, 뒤의 것은 그 사람의 목소리를 지우고 다시 저장하지 않는다. 프로젝트를 종료하면 모두 지운다.
+
 ```
 load → extract → clean → verify → find_changes → wait_approval → execute → apply_changes → notify
           └ 재시도할 수 있는 오류면                      │             └ 실패하면 compensate
@@ -160,5 +174,6 @@ load → extract → clean → verify → find_changes → wait_approval → exe
 
 ## 아직 안 되는 것
 
+- 목소리 기억은 같은 팀 4명의 회의 3개로만 확인했다. 이어서 한 말이 적은 사람은 목소리로 알아보지 못하고 대화로 짐작한다.
 - 녹음의 화자 이름은 자주 틀릴 수 있다. 80분짜리 실제 회의(화자 4명)에서 AI가 붙인 이름은 2명만 맞았다. 승인 메시지에서 고친 뒤 뽑은 업무는 모두 맞았고, Notion과 Calendar에 등록했다. 한 문장만 다른 사람에게 붙은 것은 고칠 수 없다.
 - 최종용 녹음 33회는 아직 돌리지 않았다.

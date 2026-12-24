@@ -8,6 +8,7 @@ from typing import Any
 from uuid import UUID
 
 from hyeongu.core.audit import write_log
+from hyeongu.core.config import settings
 from hyeongu.core.db import Pool, open_pool
 from hyeongu.core.external_items import get_item, mark_item, plan_item
 from hyeongu.core.http import ExternalError
@@ -28,6 +29,7 @@ from hyeongu.core.meetings import (
     save_transcript,
 )
 from hyeongu.core.runs import change_status, create_run, get_status, run_lock
+from hyeongu.core.voices import discard, recognize, save_voices
 from hyeongu.extraction.speakers import find_speakers, write_transcript
 from hyeongu.integrations import slack, speech
 from hyeongu.integrations.slack_forms import (
@@ -283,12 +285,21 @@ def read_recording(
 
     작업 ID로 실행 ID를 쓰므로, 도중에 꺼졌다가 이어서 해도 전사는 한 번만 한다 (T4, T6).
     """
-    recording = speech.transcribe(pool, run_id, run_id, data, on_sent=progress.next)
+    project = meeting.project_id if settings.voice_memory else None
+    recording = speech.transcribe(
+        pool, run_id, run_id, data, on_sent=progress.next, voices=project is not None
+    )
     progress.next()
     attendees = attendee_roles(meeting.attendees, meeting.decider)
-    speakers, attempts = find_speakers(attendees, recording.segments)
+    known: dict[str, str] = {}
+    if project and recording.voices:
+        known = recognize(pool, project, attendees, recording.voices)
+        save_voices(pool, project, meeting.meeting_id, recording.voices)
+    speakers, attempts = find_speakers(attendees, recording.segments, known)
 
     with pool.connection() as conn:
+        if known:
+            write_log(conn, "voices_recognized", run_id=run_id, detail={"names": known})
         for number, attempt in enumerate(attempts, start=1):
             detail = {"llm": attempt.call.model_dump(mode="json"), "dropped": attempt.dropped}
             write_log(
@@ -310,9 +321,12 @@ def read_recording(
 def report(pool: Pool, run_id: UUID, meeting: NewMeeting, failure: str | None) -> None:
     """분석했으면 승인 메시지를 보내고, 올린 사람의 DM을 결과로 바꾼다."""
     if failure:
+        discard(pool, run_id)
         guide = context("고친 뒤 회의를 다시 올려 주세요.")
         result = [header("❌ 회의 분석 실패"), section(failure), guide]
     elif send_if_waiting(pool, run_id):
+        if meeting.approver_id == meeting.uploaded_by and delete_receipt(pool, run_id):
+            return  # 바로 아래에 승인 메시지가 있다
         sent = f"승인자 <@{meeting.approver_id}>에게 승인 메시지를 보냈습니다."
         result = [header("📨 회의 분석 완료"), section(sent)]
     else:
@@ -367,6 +381,23 @@ def update_receipt(pool: Pool, run_id: UUID, meeting: NewMeeting, result: list[B
         )
     except ExternalError as e:
         log_receipt_failure(pool, run_id, e)
+
+
+def delete_receipt(pool: Pool, run_id: UUID) -> bool:
+    item = get_item(pool, slack.SERVICE, f"{run_id}:receipt")
+
+    if item is None or item.external_id is None:
+        return True
+
+    try:
+        slack.delete_message(pool, run_id, item.payload["channel"], item.external_id)
+    except ExternalError as e:
+        log_receipt_failure(pool, run_id, e)
+        return False
+
+    mark_item(pool, item, "되돌림", item.external_id)
+
+    return True
 
 
 def receipt(meeting: NewMeeting, result: list[Block]) -> tuple[str, list[Block]]:

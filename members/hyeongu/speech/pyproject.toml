@@ -6,6 +6,7 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
     "accelerate>=1.0",
     "fastapi>=0.115",
+    "onnxruntime>=1.23",
     "torch==2.11.0",
     "torchaudio==2.11.0",
     "transformers[audio]==5.27.1",

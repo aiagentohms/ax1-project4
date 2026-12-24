@@ -7,7 +7,7 @@ import re
 import time
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from hyeongu.core.config import settings
 from hyeongu.core.usage import as_invalid
@@ -47,14 +47,24 @@ def ask_llm(text: str, attempt: int) -> tuple[ProposedSpeakers, UsageItem]:
 
 
 def find_speakers(
-    attendees: Mapping[str, str], segments: Sequence[Segment]
+    attendees: Mapping[str, str],
+    segments: Sequence[Segment],
+    known: Mapping[str, str] | None = None,
 ) -> tuple[list[Speaker], list[Attempt]]:
-    """화자마다 이름과 발언 한 줄. LLM이 실패하면 이름을 모르는 채로 계속한다."""
-    text = build_input(attendees, segments)
+    """화자마다 이름과 발언 한 줄. LLM이 실패하면 이름을 모르는 채로 계속한다.
+
+    known은 목소리로 알아본 화자 → 이름. 대본에 그 이름을 적어 보내고, 나머지만 짐작하게 한다.
+    """
+    known = known or {}
+    labels = dict.fromkeys(segment.label for segment in segments)
+    shown = [replace(s, label=known.get(s.label, s.label)) for s in segments]
+    text = build_input(attendees, shown)
     attempts: list[Attempt] = []
     names: dict[str, str] = {}
 
-    for number in range(1, settings.max_attempts + 1):
+    limit = settings.max_attempts if labels.keys() - known.keys() else 0  # 모두 알면 묻지 않는다
+
+    for number in range(1, limit + 1):
         if number > 1:
             time.sleep(2 ** (number - 1))  # 2초, 4초
 
@@ -67,7 +77,8 @@ def find_speakers(
             break
 
         names, dropped = check_names(proposed.speakers, attendees, segments)
-        twice = repeated(names, attendees, segments)
+        names = {label: name for label, name in names.items() if label not in known}
+        twice = repeated({**names, **known}, attendees, segments)
 
         if twice:  # 한 명은 틀렸을 가능성이 크므로 다시 묻고, 끝내 같으면 비워 둔다
             names = {label: name for label, name in names.items() if name not in twice}
@@ -78,10 +89,14 @@ def find_speakers(
         attempts.append(Attempt(call, dropped=tuple(dropped)))
         break
 
-    labels = dict.fromkeys(segment.label for segment in segments)
-
     found = [
-        Speaker(label, names.get(label), quote(label, segments), lines(label, segments))
+        Speaker(
+            label,
+            known.get(label) or names.get(label),
+            quote(label, segments),
+            lines(label, segments),
+            "목소리" if label in known else "대화" if label in names else None,
+        )
         for label in labels
     ]
 
