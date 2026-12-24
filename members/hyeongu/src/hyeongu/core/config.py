@@ -27,6 +27,7 @@ class Settings(BaseSettings):
     notion_meeting_db_id: str | None = None  # 회의 표
     google_service_account_file: str | None = None
     google_calendar_id: str | None = None
+    google_drive_token_file: str | None = None  # 없으면 Drive에 저장하지 않는다
     slack_bot_token: SecretStr | None = None
     slack_signing_secret: SecretStr | None = None
     slack_channel_id: str | None = None

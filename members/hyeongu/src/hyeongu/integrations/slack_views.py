@@ -76,6 +76,7 @@ def approval_blocks(
     left: "list[Leftover] | None" = None,
     view: ChangeView | None = None,
     speakers: Sequence[Speaker] = (),
+    archived: str | None = None,
 ) -> list[Block]:
     """승인 대기면 선택 칸과 버튼이 있고, 처리했으면 결과가 있다."""
     view = view or ChangeView([])
@@ -93,7 +94,7 @@ def approval_blocks(
 
     return fit(
         lambda compact: result_blocks(
-            run_id, status, about, extraction, excluded, left or [], view, compact
+            run_id, status, about, extraction, excluded, left or [], view, archived, compact
         )
     )
 
@@ -276,6 +277,7 @@ def result_blocks(
     excluded: list[str],
     left: "list[Leftover]",
     view: ChangeView,
+    archived: str | None,
     compact: bool,
 ) -> list[Block]:
     title, text = RESULTS.get(status, (status, None))
@@ -315,8 +317,9 @@ def result_blocks(
     blocks += folded_changes("반영한 변경", applied)
     blocks += folded_changes("반영하지 않은 변경", skipped)
     blocks += folded_tasks("등록하지 않은 업무", rest)
+    blocks += note_blocks(extraction, compact)
 
-    return blocks + note_blocks(extraction, compact)
+    return [*blocks, context(archived)] if archived else blocks
 
 
 def numbered(view: ChangeView) -> list[tuple[str, TaskChange]]:

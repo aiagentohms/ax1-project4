@@ -1,4 +1,4 @@
-"""가짜 Notion, Calendar, Slack.
+"""가짜 Notion, Calendar, Slack, Drive.
 
 `hyeongu.core.http.client`만 바꿔 끼우므로, 요청을 만들고 응답을 읽는 우리 코드는 그대로 돈다.
 fail()로 원하는 요청에 오류나 timeout을 주입한다.
@@ -10,6 +10,7 @@ import uuid
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
+from hashlib import md5
 from typing import Any
 from urllib.parse import unquote
 
@@ -39,6 +40,7 @@ class FakeServices:
         self.events: dict[str, dict[str, Any]] = {}
         self.messages: dict[str, list[dict[str, Any]]] = {}  # ts → blocks
         self.file, self.file_name = b"", "회의.txt"  # 입력창에 올린 파일
+        self.drive: dict[str, dict[str, Any]] = {}  # 파일 ID → 이름, 폴더, 내용
         self.speech: Any = None  # 전사 서버의 TestClient. 녹음을 올리는 시험에서만 넣는다
         self.calls: list[str] = []  # 받은 요청 종류. `notion.create`, `slack.chat.update` 등
         self.faults: list[Fault] = []
@@ -111,6 +113,8 @@ class FakeServices:
         match host:
             case "api.notion.com":
                 return self.route_notion(method, path.removeprefix("/v1/").split("/"), body)
+            case "www.googleapis.com" if "/drive/v3/files" in path:
+                return self.route_drive(request, path, body)
             case "www.googleapis.com":
                 target = path.split("/events", 1)[1].strip("/")
                 return self.route_calendar(method, target, body, request.headers)
@@ -254,6 +258,78 @@ class FakeServices:
         event.update(status="cancelled", etag='"2"')
 
         return httpx.Response(204)
+
+    # --- Drive ---
+
+    def route_drive(
+        self, request: httpx.Request, path: str, body: dict[str, Any]
+    ) -> tuple[str, Callable[[], httpx.Response]]:
+        assert request.headers.get("Authorization") == "Bearer fake-drive" or request.method == "PUT"
+        file_id = path.split("/drive/v3/files", 1)[1].strip("/")
+
+        match request.method, file_id:
+            case "GET", "generateIds":
+                return "drive.ids", lambda: httpx.Response(200, json={"ids": [uuid.uuid4().hex]})
+            case "GET", _:
+                return "drive.get", lambda: self.get_drive(file_id)
+            case "POST", "" if path.startswith("/upload"):
+                return "drive.session", lambda: self.open_upload(body)
+            case "POST", "":
+                return "drive.folder", lambda: self.save_drive(body, None)
+            case "PUT", "":
+                started = json.loads(request.url.params["upload_id"])
+                return "drive.upload", lambda: self.save_drive(started, request.content)
+
+        raise AssertionError(f"모르는 Drive 요청: {request.method} {path}")
+
+    def open_upload(self, body: dict[str, Any]) -> httpx.Response:
+        if body["id"] in self.drive:
+            return google_error(409, "A file already exists with the provided ID.")
+
+        url = httpx.URL(
+            "https://www.googleapis.com/upload/drive/v3/files",
+            params={"upload_id": json.dumps(body)},
+        )
+
+        return httpx.Response(200, headers={"Location": str(url)})
+
+    def save_drive(self, body: dict[str, Any], content: bytes | None) -> httpx.Response:
+        if body["id"] in self.drive:
+            return google_error(409, "A file already exists with the provided ID.")
+        for parent in body.get("parents", []):
+            assert parent in self.drive
+
+        self.drive[body["id"]] = {**body, "content": content, "trashed": False}
+
+        return httpx.Response(200, json={"id": body["id"]})
+
+    def get_drive(self, file_id: str) -> httpx.Response:
+        if file_id not in self.drive:
+            return google_error(404, "File not found")
+
+        file = self.drive[file_id]
+        answer = {"id": file_id, "trashed": file["trashed"]}
+        if file["content"] is not None:
+            answer["md5Checksum"] = md5(file["content"]).hexdigest()
+
+        return httpx.Response(200, json=answer)
+
+    def drive_paths(self) -> dict[str, bytes | None]:
+        """지우지 않은 것의 전체 경로와 내용. 경로가 겹치면 실패한다."""
+        found: dict[str, bytes | None] = {}
+
+        for file in self.drive.values():
+            names, parents = [file["name"]], file.get("parents")
+            while parents:
+                folder = self.drive[parents[0]]
+                names.insert(0, folder["name"])
+                parents = folder.get("parents")
+            path = "/".join(names)
+            if not file["trashed"]:
+                assert path not in found, f"중복: {path}"
+                found[path] = file["content"]
+
+        return found
 
     # --- Slack ---
 

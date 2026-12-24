@@ -77,7 +77,7 @@ CREATE INDEX IF NOT EXISTS audit_logs_run_id_idx ON audit_logs (run_id, id);
 
 -- 외부 서비스에 만드는 것 하나에 한 줄. 요청을 보내기 전에 먼저 적는다.
 CREATE TABLE IF NOT EXISTS external_items (
-    service     text NOT NULL,              -- notion, calendar, slack
+    service     text NOT NULL,              -- notion, calendar, slack, drive
     item_key    text NOT NULL,              -- 실행 ID:번호. 외부 서비스에도 적어 두고 조회에 쓴다
     run_id      uuid NOT NULL REFERENCES runs,
     status      text NOT NULL DEFAULT '예정' CHECK (status IN ('예정', '생성됨', '되돌림')),

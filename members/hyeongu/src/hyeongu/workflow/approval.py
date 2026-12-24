@@ -13,6 +13,7 @@ from hyeongu.integrations import slack
 from hyeongu.integrations.slack_blocks import escape
 from hyeongu.integrations.slack_views import RENAMED, ChangeView, approval_blocks
 from hyeongu.models import Extraction, Meeting, TaskChange
+from hyeongu.workflow.archive import archive_note
 from hyeongu.workflow.compensate import leftovers
 
 MAX_DROPPED = 10  # 이름을 보여 줄 뺀 항목 수
@@ -128,6 +129,7 @@ def draw(pool: Pool, run_id: UUID, state: dict[str, Any]) -> tuple[str, list[dic
             sources(pool, state.get("changes", [])),
         ),
         get_speakers(pool, meeting.meeting_id) if run["status"] == "WAITING_APPROVAL" else [],
+        archive_note(pool, run_id) if run["status"] == "SUCCEEDED" else None,
     )
 
     return f"회의 업무 승인: {meeting.title}", blocks
