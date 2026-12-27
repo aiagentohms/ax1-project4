@@ -31,6 +31,7 @@ from .service_config import ServiceSettings
 from .notion_api import NotionAPI
 from .calendar_api import CalendarAPI
 from .registration_worker import RegistrationRunner, register_one, notify_registration
+from .test_dm import TestDM, notify_test_dm
 from .slack_api import SlackAPI, SlackFailure, verify_signature
 from .slack_config import SlackSettings
 from .slack_intake import IntakeStore
@@ -95,6 +96,8 @@ def create_app(settings: SlackSettings | None = None, api: Any = None,
         if (dotenv_values(MEMBER / ".env", interpolate=False).get("REGISTRATION_ENABLED") or "false").lower() == "true":
             registration_settings = ServiceSettings.load()
     reviews = Reviews(jobs, registration_settings.target() if registration_settings else None)
+    test_dm = (TestDM(store, settings.admin) if worker_enabled and
+        (dotenv_values(MEMBER / ".env", interpolate=False).get("SLACK_TEST_DM_ENABLED") or "false").lower() == "true" else None)
     registration_runner = None
     if registration_settings:
         registration_runner = RegistrationRunner(reviews.registrations, registration_settings.target(),
@@ -125,6 +128,8 @@ def create_app(settings: SlackSettings | None = None, api: Any = None,
                 if registration_runner is not None:
                     processed = await register_one(registration_runner) or processed
                     processed = await notify_registration(reviews.registrations, intakes, api) or processed
+                if test_dm is not None:
+                    processed = await notify_test_dm(test_dm, api) or processed
             except Exception:
                 processed = False
             await asyncio.sleep(0.1 if processed else 1.0)
