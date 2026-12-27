@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .control import instant
 from .extraction_store import ExtractionStore
+from .registration_store import Registrations
 
 
 class ItemEdit(BaseModel):
@@ -30,8 +31,10 @@ class ItemEdit(BaseModel):
 
 
 class Reviews:
-    def __init__(self, jobs: ExtractionStore):
+    def __init__(self, jobs: ExtractionStore, registration_target: dict[str, str] | None = None):
         self.jobs, self.store = jobs, jobs.store
+        self.registration_target = registration_target
+        self.registrations = Registrations(self.store)
         with self.store.connect() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS human_reviews (
@@ -54,6 +57,9 @@ class Reviews:
                     position INTEGER, consumed INTEGER NOT NULL DEFAULT 0
                 );
             """)
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(human_review_views)")}
+            if "registration_target" not in columns:
+                db.execute("ALTER TABLE human_review_views ADD COLUMN registration_target TEXT")
 
     def is_approver(self, intake: str, actor: str) -> bool:
         row = self.jobs.archives.intakes.get(intake)
@@ -92,16 +98,28 @@ class Reviews:
                         edited = {"text": item.get("task", item.get("text")),
                                   "owner": owners[0] if len(owners) == 1 else None,
                                   "owner_name": item.get("owner"), "due": item.get("due"), "reason": ""}
-                        db.execute("INSERT INTO human_review_items(intake,position,kind,original,edited) VALUES(?,?,?,?,?)",
+                        db.execute("INSERT INTO human_review_items(intake,position,kind,original,edited,disposition) VALUES(?,?,?,?,?,'REGISTER')",
                                    (intake, position, kind, json.dumps(item, ensure_ascii=False), json.dumps(edited, ensure_ascii=False)))
                         position += 1
                 self.store.log(db, "HUMAN_REVIEW_OPENED", intake, actor)
+            # 기존 검토 중 건도 사용자가 아직 선택하지 않은 항목만 새 기본값으로 전환합니다.
+            # 완료된 승인과 이미 저장한 보류·제외·등록 선택은 유지합니다.
+            changed = db.execute("""UPDATE human_review_items SET disposition='REGISTER'
+                WHERE intake=? AND disposition='PENDING' AND edited_by IS NULL
+                AND EXISTS(SELECT 1 FROM human_reviews WHERE intake=? AND status='REVIEWING')""",
+                (intake, intake)).rowcount
+            if changed:
+                db.execute("UPDATE human_reviews SET version=version+1 WHERE intake=?", (intake,))
+                self.store.log(db, "HUMAN_REVIEW_DEFAULTS_UPDATED", intake, actor)
             review = dict(db.execute("SELECT * FROM human_reviews WHERE intake=?", (intake,)).fetchone())
             items = [dict(row) for row in db.execute("SELECT * FROM human_review_items WHERE intake=? ORDER BY position", (intake,))]
         for item in items:
             item["original"] = json.loads(item["original"])
             item["edited"] = json.loads(item["edited"])
-        return {**review, "items": items, "can_edit": self.is_approver(intake, actor), "roster": roster}
+        with self.store.connect() as db:
+            execution = db.execute("SELECT status FROM registration_batches WHERE approval=?", (review["approval"],)).fetchone()
+        return {**review, "items": items, "can_edit": self.is_approver(intake, actor), "roster": roster,
+                "registration_target": self.registration_target, "execution_status": execution["status"] if execution else None}
 
     def open_form(self, intake: str, actor: str, version: int, mode: Literal["item", "final"],
                   view_id: str, position: int | None = None) -> tuple[str, dict[str, Any]]:
@@ -115,8 +133,9 @@ class Reviews:
             raise ValueError("모든 항목의 등록 대상·보류·제외를 먼저 선택해 주세요.")
         nonce = uuid4().hex
         with self.store.connect() as db:
-            db.execute("INSERT INTO human_review_views VALUES(?,?,?,?,?,?,?,0)",
-                       (nonce, view_id, intake, actor, version, mode, position))
+            db.execute("INSERT INTO human_review_views(nonce,view_id,intake,actor,version,mode,position,consumed,registration_target) VALUES(?,?,?,?,?,?,?,0,?)",
+                       (nonce, view_id, intake, actor, version, mode, position,
+                        json.dumps(self.registration_target, sort_keys=True) if mode == "final" and self.registration_target else None))
         return nonce, snapshot
 
     @staticmethod
@@ -171,6 +190,9 @@ class Reviews:
             self.check_actor(db, form["intake"], actor)
             if form["consumed"]:
                 return form["intake"]
+            approved_target = json.loads(form["registration_target"]) if form["registration_target"] else None
+            if approved_target != self.registration_target:
+                raise ValueError("저장 대상이 바뀌었습니다. 최신 승인 화면을 다시 열어 주세요.")
             review = db.execute("SELECT * FROM human_reviews WHERE intake=?", (form["intake"],)).fetchone()
             if review["status"] != "REVIEWING" or review["version"] != form["version"]:
                 raise ValueError("수정 이후의 최신 내용을 다시 확인해 주세요.")
@@ -178,20 +200,26 @@ class Reviews:
             if any(item["disposition"] == "PENDING" for item in items):
                 raise ValueError("검토하지 않은 항목이 있습니다.")
             members = {row["user_id"] for row in db.execute("SELECT user_id FROM slack_members WHERE project=?", (self.jobs.archives.intakes.settings.project,))}
+            details = json.loads(db.execute("SELECT details FROM slack_intakes WHERE id=?", (form["intake"],)).fetchone()["details"])
             payload_items = []
             for item in items:
                 edited = json.loads(item["edited"])
                 if item["kind"] == "action_items" and item["disposition"] == "REGISTER" and edited["owner"] not in members:
                     raise ValueError("등록 대상 업무의 담당자 계정을 확인해 주세요.")
+                if item["kind"] == "action_items" and edited.get("due") and date.fromisoformat(edited["due"]) < date.fromisoformat(details["date"]):
+                    raise ValueError("기한은 회의 날짜보다 빠를 수 없습니다. 해당 항목을 수정해 주세요.")
                 payload_items.append({"position": item["position"], "kind": item["kind"], "disposition": item["disposition"],
                                       "edited": edited, "original": json.loads(item["original"])})
             approval = uuid4().hex
             payload = {"intake": form["intake"], "review_version": review["version"], "items": payload_items,
-                       "registration_items": [i for i in payload_items if i["disposition"] == "REGISTER"]}
+                       "registration_items": [i for i in payload_items if i["disposition"] == "REGISTER"],
+                       "registration_target": approved_target}
             project = self.jobs.archives.intakes.settings.project
             now = instant()
             db.execute("INSERT INTO approvals(id,project,approver,payload,created) VALUES(?,?,?,?,?)",
                        (approval, project, actor, json.dumps(payload, ensure_ascii=False), now.timestamp()))
+            if approved_target:
+                self.registrations.enqueue(db, approval, payload, approved_target)
             self.store.schedule(db, approval, 1, actor, self.jobs.archives.intakes.settings.admin, now)
             db.execute("UPDATE human_reviews SET status='APPROVAL_QUEUED',approval=?,approved_by=? WHERE intake=?", (approval, actor, form["intake"]))
             db.execute("UPDATE human_review_views SET consumed=1 WHERE nonce=?", (nonce,))

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 import time
+import json
 
 from starlette.concurrency import run_in_threadpool
 
@@ -45,6 +46,10 @@ async def notify_review(reviews: Reviews, slack: Any) -> bool:
     intake = await run_in_threadpool(reviews.jobs.archives.intakes.get, row["intake"])
     text = ("최종 승인을 기록했습니다. 등록 대상만 후속 등록 단계로 넘길 준비가 됐으며 보류·제외 항목은 등록하지 않습니다. 현재 Notion·Calendar는 미연결 상태로 실제 업무 등록은 실행하지 않았습니다."
             if row["status"] == "APPROVED" else "최종 승인 처리 확인이 필요합니다. 관리자가 실행 상태를 확인해 주세요. 실제 업무는 등록하지 않았습니다.")
+    if row["status"] == "APPROVED" and row["approval"]:
+        approval = await run_in_threadpool(reviews.store.approval, row["approval"])
+        if approval["payload"].get("registration_target"):
+            text = "최종 승인을 기록했습니다. 승인 화면에서 동의한 Notion·Calendar 등록을 처리하고 별도로 결과를 안내합니다."
     try:
         await slack.call("chat.postMessage", channel=intake["channel"], thread_ts=intake["message_ts"], text=text)
         with reviews.store.connect() as db:

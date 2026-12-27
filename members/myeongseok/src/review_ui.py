@@ -46,12 +46,15 @@ def item_modal(snapshot: dict[str, Any], position: int, nonce: str) -> dict[str,
 
 def final_modal(snapshot: dict[str, Any], nonce: str) -> dict[str, Any]:
     counts = {key: sum(item["disposition"] == key for item in snapshot["items"]) for key in LABELS}
-    choices = [{"text": plain("선택한 내용으로 최종 승인합니다"), "value": "approve"}]
+    registering = bool(snapshot.get("registration_target"))
+    choices = [{"text": plain("선택한 내용의 최종 승인·외부 등록에 동의합니다" if registering else "선택한 내용으로 최종 승인합니다"), "value": "approve"}]
+    explanation = ("승인하면 등록 대상만 Dispatch 테스트 Notion DB와 전용 팀 캘린더에 반영합니다. 기한 없는 업무·결정·미결은 Notion에만 보관합니다. 중간 실패 시 이번 실행 내용을 복구합니다. 보류·제외 항목은 등록하지 않습니다."
+                   if registering else "승인하면 지금까지 저장한 수정·배정·처리 선택을 확정합니다. 보류·제외 항목은 등록 대상에 포함되지 않습니다.\n현재는 승인 기록만 저장하며 Notion·Calendar 등록은 아직 연결되지 않았습니다.")
     return {"type": "modal", "callback_id": "review_final", "private_metadata": nonce,
-            "title": plain("최종 승인 확인"), "submit": plain("최종 승인"), "close": plain("닫기"),
+            "title": plain("최종 승인 확인"), "submit": plain("최종 승인·등록" if registering else "최종 승인"), "close": plain("닫기"),
             "blocks": [
                 {"type": "section", "text": plain(f"등록 대상 {counts['REGISTER']}개 · 보류 {counts['HOLD']}개 · 제외 {counts['EXCLUDE']}개")},
-                {"type": "section", "text": plain("승인하면 지금까지 저장한 수정·배정·처리 선택을 확정합니다. 보류·제외 항목은 등록 대상에 포함되지 않습니다.\n현재는 승인 기록만 저장하며 Notion·Calendar 등록은 아직 연결되지 않았습니다.")},
+                {"type": "section", "text": plain(explanation)},
                 field("confirm", "최종 확인", {"type": "static_select", "options": choices}),
             ]}
 
@@ -66,6 +69,6 @@ def read_edit(values: dict[str, Any]) -> ItemEdit:
         reason=value("reason").get("value") or "")
 
 
-def queued_modal() -> dict[str, Any]:
+def queued_modal(registering: bool = False) -> dict[str, Any]:
     return {"type": "modal", "title": plain("최종 승인 접수"), "close": plain("닫기"),
-            "blocks": [{"type": "section", "text": plain("최종 승인 요청을 저장했습니다. 영속 승인 처리 후 이 접수 스레드에 완료를 안내합니다. Notion·Calendar 업무 등록은 아직 실행하지 않습니다.")}]}
+            "blocks": [{"type": "section", "text": plain("최종 승인·등록 요청을 저장했습니다. 승인 처리 후 Notion·Calendar 반영 결과를 이 접수 스레드로 안내합니다." if registering else "최종 승인 요청을 저장했습니다. 영속 승인 처리 후 이 접수 스레드에 완료를 안내합니다. Notion·Calendar 업무 등록은 아직 실행하지 않습니다.")}]}
