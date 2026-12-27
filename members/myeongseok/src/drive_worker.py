@@ -12,13 +12,25 @@ from .drive_api import DriveFailure, MAX_BYTES
 from .slack_api import SlackFailure
 
 
-async def archive_one(archives: ArchiveStore, slack: Any, drive: Any) -> bool:
+async def archive_one(archives: ArchiveStore, slack: Any, drive: Any, watcher: Any = None) -> bool:
     job = await run_in_threadpool(archives.claim)
     if job is None:
         return False
     try:
         row = await run_in_threadpool(archives.intakes.get, job["intake"])
         folder = job["folder_id"] or drive.settings.folder_id
+        if row["file_id"].startswith("drive:"):
+            if watcher is None:
+                raise ValueError("Drive 직접 입력 연결이 필요합니다.")
+            remote = await run_in_threadpool(watcher.metadata, job["intake"])
+            if folder != remote["folder"]:
+                raise ValueError("Drive 전용 폴더가 변경됐습니다.")
+            if not job["drive_id"]:
+                await run_in_threadpool(archives.prepare, job["intake"], remote["id"], folder, remote["digest"])
+            elif job["drive_id"] != remote["id"] or job["digest"] != remote["digest"]:
+                raise ValueError("승인한 Drive 원본이 변경됐습니다.")
+            await run_in_threadpool(archives.complete, job["intake"])
+            return True
         await run_in_threadpool(drive.check_folder, folder)
         # 업로드 성공 직후 PC가 종료됐어도 원격 파일을 확인하여 완료 상태를 복구합니다.
         if job["drive_id"]:

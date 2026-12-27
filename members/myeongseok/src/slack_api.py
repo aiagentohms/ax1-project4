@@ -26,9 +26,11 @@ def verify_signature(secret: str, body: bytes, timestamp: str, signature: str,
 
 
 class SlackFailure(Exception):
-    def __init__(self, retryable: bool = False):
+    def __init__(self, retryable: bool = False, code: str = "unknown_error"):
         super().__init__("Slack API 요청에 실패했습니다. 토큰 값과 원문은 출력하지 않습니다.")
         self.retryable = retryable
+        self.code = code if code in {"missing_scope", "canvas_disabled_user_team", "free_team_not_allowed",
+            "not_allowed_token_type", "canvas_creation_failed", "internal_error", "ratelimited", "channel_not_found"} else "unknown_error"
 
 
 class SlackAPI:
@@ -60,10 +62,11 @@ class SlackAPI:
         # https://docs.slack.dev/reference/methods/files.info/
         # https://docs.slack.dev/reference/methods/chat.postMessage/
         # https://docs.slack.dev/reference/methods/views.open/
-        if method not in {"auth.test", "files.info", "chat.postMessage", "views.open", "views.update"}:
+        if method not in {"auth.test", "files.info", "chat.postMessage", "views.open", "views.update",
+                          "canvases.create", "canvases.edit", "canvases.access.set"}:
             raise ValueError("허용되지 않은 Slack 메서드입니다.")
         try:
-            async with httpx.AsyncClient(timeout=2.0, follow_redirects=False) as client:
+            async with httpx.AsyncClient(timeout=15.0 if method.startswith("canvases.") else 2.0, follow_redirects=False) as client:
                 headers = {"Authorization": "Bearer " + self.token}
                 if method == "files.info":
                     # files.info는 JSON 본문 대신 GET 쿼리 매개변수를 사용합니다.
@@ -78,7 +81,8 @@ class SlackAPI:
                 raise SlackFailure()
             result = response.json()
             if not isinstance(result, dict) or result.get("ok") is not True:
-                raise SlackFailure(retryable=result.get("error") in {"internal_error", "ratelimited"} if isinstance(result, dict) else False)
+                raise SlackFailure(retryable=result.get("error") in {"internal_error", "ratelimited"} if isinstance(result, dict) else False,
+                                   code=result.get("error", "unknown_error") if isinstance(result, dict) else "unknown_error")
             return result
         except httpx.HTTPError:
             raise SlackFailure(retryable=True) from None

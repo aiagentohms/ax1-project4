@@ -26,9 +26,11 @@ class CalendarAPI:
         try:
             if not self.credentials.valid:
                 self.credentials.refresh(BoundedRequest())
+            headers = kwargs.pop("headers", {})
+            headers["Authorization"] = "Bearer " + self.credentials.token
             with httpx.Client(timeout=15, follow_redirects=False) as client:
                 response = client.request(method, "https://www.googleapis.com/calendar/v3/" + path,
-                    headers={"Authorization": "Bearer " + self.credentials.token}, **kwargs)
+                    headers=headers, **kwargs)
             if missing_ok and response.status_code in {404, 410}:
                 return None
             if conflict_ok and response.status_code == 409:
@@ -37,7 +39,8 @@ class CalendarAPI:
                 return {}
             if response.status_code not in {200, 201}:
                 raise ServiceFailure(response.status_code == 429 or response.status_code >= 500,
-                                     method != "GET" and response.status_code >= 500)
+                                     method != "GET" and response.status_code >= 500,
+                                     manual=response.status_code == 412)
             return response.json()
         except GoogleAuthError:
             raise ServiceFailure() from None
@@ -82,3 +85,36 @@ class CalendarAPI:
         if existing.get("extendedProperties", {}).get("private", {}).get("dispatch_item") != key:
             raise ServiceFailure(manual=True)
         self.request("DELETE", self.path(identity), missing_ok=True, params={"sendUpdates": "none"})
+
+    def apply_task(self, task: dict[str, Any], previous: dict[str, Any]) -> None:
+        # https://developers.google.com/workspace/calendar/api/v3/reference/events/patch
+        identity = task["calendar_id"]
+        if not identity:
+            return
+        item = task["item"]
+        existing = self.request("GET", self.path(identity), missing_ok=True)
+        if existing is None:
+            if previous["calendar_id"] is None and item.get("due") and task["state"] != "CANCELLED":
+                self.ensure({**item, "key": identity}, True)
+                return
+            raise ServiceFailure(manual=True)
+        if existing.get("extendedProperties", {}).get("private", {}).get("dispatch_item") != identity:
+            raise ServiceFailure(manual=True)
+        def shape(value: dict[str, Any]) -> tuple[str, str, str | None]:
+            item = value["item"]
+            cancelled = value["state"] == "CANCELLED" or not item.get("due")
+            prefix = "[완료] " if value["state"] == "COMPLETED" else ""
+            return ("cancelled" if cancelled else "confirmed", prefix + f"[{item['owner_name']}] {item['text']}", item.get("due"))
+        desired, old = shape(task), shape(previous)
+        current = (existing.get("status", "confirmed"), existing.get("summary"), existing.get("start", {}).get("date"))
+        if current == desired or (current[0] == "cancelled" and desired[0] == "cancelled"):
+            return
+        if current != old:
+            raise ServiceFailure(manual=True)
+        patch: dict[str, Any] = {"status": desired[0], "summary": desired[1]}
+        if desired[2]:
+            due = date.fromisoformat(desired[2])
+            patch.update(start={"date": due.isoformat()}, end={"date": (due + timedelta(days=1)).isoformat()})
+        # https://developers.google.com/workspace/calendar/api/guides/version-resources
+        self.request("PATCH", self.path(identity), params={"sendUpdates": "none"}, json=patch,
+                     headers={"If-Match": existing["etag"]} if existing.get("etag") else {})

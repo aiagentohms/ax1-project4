@@ -112,6 +112,6 @@ class ExtractionStore:
         if actor not in allowed:
             raise PermissionError("회의 관계자만 추출 상세를 볼 수 있습니다.")
         job = self.get(intake)
-        if not job["result"] or job["status"] not in {"WAITING_REVIEW", "APPROVAL_QUEUED", "APPROVED", "SUCCEEDED", "COMPENSATED", "MANUAL_REQUIRED"}:
+        if not job["result"] or job["status"] not in {"WAITING_REVIEW", "APPROVAL_QUEUED", "APPROVED", "REJECTED", "SUCCEEDED", "COMPENSATED", "MANUAL_REQUIRED"}:
             raise ValueError("검토 가능한 추출 결과가 없습니다.")
         return job

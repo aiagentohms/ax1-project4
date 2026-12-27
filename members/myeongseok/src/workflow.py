@@ -66,6 +66,8 @@ class State(TypedDict, total=False):
     trial: int
     output: Path
     demo: bool
+    practice: bool
+    run_note: str
     started_at: datetime
     clock: float
     meeting: Meeting
@@ -206,10 +208,10 @@ def commit_version() -> str | None:
         return None
 
 
-def build_graph(extractor: Extractor) -> Any:
+def build_graph(extractor: Extractor, reader: Callable[[str], tuple[Meeting, str]] | None = None) -> Any:
     def load_input(state: State) -> dict[str, Any]:
         print("[1/4] 회의정보와 대본 읽기")
-        meeting, transcript = read_practice(state["meeting_id"])
+        meeting, transcript = (reader or read_practice)(state["meeting_id"])
         return {"meeting": meeting, "transcript": transcript}
 
     def extract_items(state: State) -> dict[str, Any]:
@@ -256,14 +258,17 @@ def build_graph(extractor: Extractor) -> Any:
                 output_tokens=reply.output_tokens, cost_usd=cost,
             )]
         notes = "고정 응답 데모. 실제 LLM 결과가 아니며 평가에 사용하지 않습니다." if state["demo"] else "로컬 전사본 연습. 승인·외부 등록은 아직 연결하지 않았습니다."
+        if not state.get("practice", True):
+            notes = "설정을 고정한 최종 전사본 평가. 사람 수정 전 결과이며 외부 업무는 등록하지 않습니다. " + state.get("run_note", "")
         if errors:
             notes += " 실패로 인해 추출 목록을 비워 저장했습니다. 오류 기록을 확인하세요."
-        notes += " 코드 식별: myeongseok-practice-v1 (미커밋 변경 포함)."
+        if state.get("practice", True):
+            notes += " 코드 식별: myeongseok-practice-v1 (미커밋 변경 포함)."
         result = ResultFile(
             meeting_id=state["meeting_id"], input_mode="transcript",
             **extraction.model_dump(),
             run=RunInfo(
-                member="myeongseok", trial=state["trial"], practice=True,
+                member="myeongseok", trial=state["trial"], practice=state.get("practice", True),
                 workflow_version=commit_version(), started_at=state["started_at"],
                 finished_at=datetime.now(timezone.utc),
                 models=[ModelUse(step="extract", provider=reply.provider, model=reply.model if state["demo"] else MODEL,

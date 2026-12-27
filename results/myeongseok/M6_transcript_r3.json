@@ -1,0 +1,128 @@
+{
+  "meeting_id": "M6",
+  "input_mode": "transcript",
+  "action_items": [
+    {
+      "task": "결제 승인 API에 멱등 키를 넣는다.",
+      "owner": "한지원",
+      "due": "2027-03-19",
+      "status": "확정",
+      "evidence": "한지원: 결제 승인 API에 멱등 키 넣는 건 제가 내일까지 끝내겠습니다. 코드는 거의 다 짜 놨어요."
+    },
+    {
+      "task": "결제 화면의 리다이렉트 오류를 일회용 토큰을 넘기는 방식으로 고친다.",
+      "owner": "한지연",
+      "due": "2027-03-24",
+      "status": "확정",
+      "evidence": "한지연: 네, 다음 주 수요일까지 고치겠습니다."
+    },
+    {
+      "task": "부분 환불과 쿠폰을 함께 쓴 환불 테스트 케이스를 작성해 올린다.",
+      "owner": "오세린",
+      "due": "2027-03-22",
+      "status": "확정",
+      "evidence": "오세린: 네, 그런 경우를 하나씩 적어야 해요. 환불 테스트 케이스는 제가 다음 주 월요일까지 써서 올리겠습니다."
+    },
+    {
+      "task": "웹훅 서명 검증을 추가한다.",
+      "owner": "한지원",
+      "due": "2027-03-29",
+      "status": "확정",
+      "evidence": "한지원: 네, 서버 쪽이라 제가 합니다. 웹훅 서명 검증은 다다음 주 월요일까지 넣을게요."
+    },
+    {
+      "task": "결제 SDK를 4점대 버전으로 올린다.",
+      "owner": "한지연",
+      "due": "2027-04-01",
+      "status": "확정",
+      "evidence": "한지연: 오늘부터 딱 2주 뒤까지 SDK를 4점대로 올려 두겠습니다. 리다이렉트를 고치고 나서 바로 시작하면 맞아요."
+    },
+    {
+      "task": "부하 테스트 결과를 정리해 공유한다.",
+      "owner": "오세린",
+      "due": "2027-04-06",
+      "status": "확정",
+      "evidence": "오세린: 부하 테스트 결과는 제가 배포 이틀 전까지 정리해서 공유하겠습니다."
+    },
+    {
+      "task": "PG사에 SLA 문서를 요청한다.",
+      "owner": "임도현",
+      "due": "2027-03-31",
+      "status": "확정",
+      "evidence": "임도현: 네. SLA 문서 요청은 제가 이달 말일까지 하겠습니다."
+    },
+    {
+      "task": "고객센터 안내문을 작성해 보낸다.",
+      "owner": "임도현",
+      "due": "2027-04-02",
+      "status": "확정",
+      "evidence": "임도현: 고객센터 안내문도 제가 쓸게요. 다음 달 첫째 주 금요일까지 보내겠습니다."
+    }
+  ],
+  "decisions": [
+    {
+      "text": "배포일은 2027년 4월 8일로 정한다.",
+      "evidence": "임도현: 그럼 배포는 4월 8일 목요일로 확정하겠습니다."
+    },
+    {
+      "text": "카나리 배포를 하고 새 버전은 5퍼센트부터 시작한다.",
+      "evidence": "임도현: 네, 카나리 배포로 하고 5퍼센트부터 시작하겠습니다."
+    },
+    {
+      "text": "결제 실패율이 1퍼센트를 넘으면 롤백한다.",
+      "evidence": "임도현: 좋습니다. 실패율이 1퍼센트를 넘으면 롤백, 이걸로 확정할게요."
+    }
+  ],
+  "open_items": [
+    {
+      "text": "간편결제 추가 여부는 이번 배포가 끝난 뒤 다시 논의한다.",
+      "evidence": "임도현: 수수료도 비교해 봐야 하고, 지금 정하기에는 이르네요. 간편결제 추가는 이번 배포가 끝난 다음에 다시 논의하죠."
+    }
+  ],
+  "run": {
+    "member": "myeongseok",
+    "trial": 3,
+    "practice": false,
+    "eval_set_version": "1.1",
+    "workflow_version": "b16c746",
+    "started_at": "2026-12-27T14:37:57.072457Z",
+    "finished_at": "2026-12-27T14:38:04.532554Z",
+    "models": [
+      {
+        "step": "extract",
+        "provider": "openai",
+        "model": "gpt-6-luna",
+        "version": "gpt-6-luna",
+        "params": null,
+        "effort": "medium"
+      }
+    ],
+    "metrics": {
+      "total_seconds": 7.459519400028512,
+      "stt_seconds": null,
+      "llm_calls": 1,
+      "input_tokens": 2920,
+      "output_tokens": 1930,
+      "cost_usd": 0.00099447,
+      "usage": [
+        {
+          "step": "extract",
+          "kind": "llm",
+          "provider": "openai",
+          "model": "gpt-6-luna",
+          "type": "ok",
+          "calls": 1,
+          "input_tokens": 2920,
+          "output_tokens": 1930,
+          "cost_usd": 0.00099447
+        }
+      ]
+    },
+    "audio_split": null,
+    "final_status": "PLANNED",
+    "approval": null,
+    "effects": [],
+    "errors": [],
+    "notes": "설정을 고정한 최종 전사본 평가. 사람 수정 전 결과이며 외부 업무는 등록하지 않습니다. 설정 manifest SHA256=e8a0acc28e54f311fddbec4a397ae65213bb336b13ff458e65249dfe8cdf9b6e"
+  }
+}

@@ -82,6 +82,20 @@ def due_now(jobs):
         db.execute("UPDATE registration_batches SET due=0,lease=0,notice_due=0")
 
 
+def test_whole_review_rejection_resumes_graph_without_external_registration(registration):
+    reviews, intake, _, runner, notion, calendar, _ = registration
+    snapshot = reviews.snapshot(intake, "U1")
+    nonce, _ = reviews.open_form(intake, "U1", snapshot["version"], "final", "VREJECT")
+    reviews.queue_approval(nonce, "VREJECT", "U1", "reject")
+    reviews.queue_approval(nonce, "VREJECT", "U1", "reject")
+    assert asyncio.run(review_one(reviews))
+    assert reviews.snapshot(intake, "U1")["status"] == "REJECTED"
+    assert not asyncio.run(register_one(runner))
+    assert notion.creations == calendar.creations == 0
+    with reviews.store.connect() as db:
+        assert db.execute("SELECT count(*) FROM registration_batches").fetchone()[0] == 0
+
+
 def test_old_approval_is_not_retroactively_enqueued(live):
     jobs, intake, _, _, pipeline, _ = live
     asyncio.run(extract_one(jobs, pipeline))

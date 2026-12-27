@@ -123,8 +123,18 @@ async def notify_test_dm(jobs: TestDM, slack: Any) -> bool:
         return True
     try:
         # https://docs.slack.dev/reference/methods/chat.postMessage/
+        extra: dict[str, Any] = {}
+        approval = row["approval"].removeprefix("board:")
+        with jobs.store.connect() as db:
+            registered = db.execute("SELECT 1 FROM registration_batches WHERE approval=? AND status='SUCCEEDED'", (approval,)).fetchone()
+        if registered:
+            from .slack_ui import plain
+            extra["blocks"] = [{"type": "section", "text": plain(row["text"][offset:offset + 2800])}
+                               for offset in range(0, len(row["text"]), 2800)]
+            extra["blocks"].append({"type": "actions", "elements": [{"type": "button", "action_id": "task_board",
+                "text": plain("업무 확인·이의·현황"), "value": json.dumps({"approval": approval})}]})
         response = await slack.call("chat.postMessage", channel=jobs.admin, text=row["text"],
-                                    mrkdwn=False, parse="none", unfurl_links=False, unfurl_media=False)
+                                    mrkdwn=False, parse="none", unfurl_links=False, unfurl_media=False, **extra)
         if not response.get("ts"):
             raise SlackFailure()
         await run_in_threadpool(jobs.done, row, "SENT", response["ts"])

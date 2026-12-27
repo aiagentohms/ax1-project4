@@ -101,3 +101,29 @@ class NotionAPI:
             raise ServiceFailure(manual=True)
         if not page.get("archived") and not page.get("in_trash"):
             self.request("PATCH", "pages/" + notion_id(identity), json={"in_trash": True})
+
+    def apply_task(self, task: dict[str, Any], previous: dict[str, Any]) -> None:
+        # https://developers.notion.com/reference/patch-page
+        statuses = {"REGISTERED": "등록됨", "ACKNOWLEDGED": "등록됨", "UNDER_REVIEW": "검토 중",
+                    "COMPLETED": "완료", "CANCELLED": "취소"}
+        page = self.request("GET", "pages/" + notion_id(task["notion_id"]))
+        properties = page.get("properties", {})
+        def content(name: str, kind: str = "rich_text") -> str:
+            return "".join(t.get("plain_text", t.get("text", {}).get("content", ""))
+                           for t in properties.get(name, {}).get(kind, []))
+        current = (content("항목명", "title"), content("Slack ID"),
+                   (properties.get("기한", {}).get("date") or {}).get("start"),
+                   (properties.get("상태", {}).get("select") or {}).get("name"))
+        def expected(value: dict[str, Any]) -> tuple[Any, ...]:
+            return (value["item"]["text"], value["item"]["owner"], value["item"].get("due"), statuses[value["state"]])
+        if (page.get("in_trash") or page.get("parent", {}).get("data_source_id") != self.source
+                or content("항목 ID") != task["id"] or current not in {expected(task), expected(previous)}):
+            raise ServiceFailure(manual=True)
+        if current == expected(task):
+            return
+        item = task["item"]
+        self.request("PATCH", "pages/" + notion_id(task["notion_id"]), json={"properties": {
+            "항목명": {"title": rich(item["text"])}, "담당자": {"rich_text": rich(item.get("owner_name"))},
+            "Slack ID": {"rich_text": rich(item["owner"])},
+            "기한": {"date": {"start": item["due"]} if item.get("due") else None},
+            "상태": {"select": {"name": statuses[task["state"]]}}}})

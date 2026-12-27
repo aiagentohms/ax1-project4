@@ -46,6 +46,7 @@ def result_modal(job: dict[str, Any], page: int = 0, review: dict[str, Any] | No
     ]
     if review is not None:
         states = {"REVIEWING": "항목별 검토 중", "APPROVAL_QUEUED": "최종 승인 처리 중", "APPROVED": "최종 승인 완료 · 외부 등록 연결 대기", "APPROVAL_FAILED": "승인 처리 확인 필요"}
+        states["REJECTED"] = "전체 등록 거절 · 업무 등록 없음"
         if review.get("execution_status"):
             states["APPROVED"] = "최종 승인 완료 · 외부 처리 상태: " + review["execution_status"]
         counts = " · ".join(f"{label} {sum(i['disposition'] == key for i in review['items'])}개" for key, label in LABELS.items())
@@ -61,13 +62,15 @@ def result_modal(job: dict[str, Any], page: int = 0, review: dict[str, Any] | No
         if selected is not None:
             edited = selected["edited"]
             text = f"{offset}. [{kind}] {edited['text']}\n처리: {LABELS[selected['disposition']]}"
+            if selected.get("locked"):
+                text += " · 이전 승인에서 등록 완료 (재등록 제외)"
             if kind == "할 일":
                 text += f"\n담당: {edited['owner_name'] or '미정'} / 기한: {edited['due'] or '미정'} / {item['status']}"
             if edited["reason"]:
                 text += "\n검토 이유: " + edited["reason"]
         blocks.extend([{"type": "section", "text": plain(text)},
                        {"type": "section", "text": plain("근거: " + item["evidence"])}])
-        if review is not None and review["can_edit"] and review["status"] == "REVIEWING":
+        if review is not None and review["can_edit"] and review["status"] == "REVIEWING" and not selected.get("locked"):
             blocks.append({"type": "actions", "elements": [{"type": "button", "action_id": "review_edit",
                 "text": plain(f"{offset}번 수정·처리"), "value": json.dumps({"id": job["intake"], "version": review["version"], "position": offset - 1})}]})
     if not items:
@@ -86,5 +89,12 @@ def result_modal(job: dict[str, Any], page: int = 0, review: dict[str, Any] | No
         if not any(i["disposition"] == "PENDING" for i in review["items"]):
             blocks.append({"type": "actions", "elements": [{"type": "button", "action_id": "review_final",
                 "text": plain("최종 승인 검토"), "value": json.dumps({"id": job["intake"], "version": review["version"]})}]})
+    if review is not None and review.get("can_admin") and review["status"] == "REVIEWING":
+        blocks.append({"type": "actions", "elements": [{"type": "button", "action_id": "review_reassign",
+            "text": plain("관리자: 승인자 교체"), "value": json.dumps({"id": job["intake"], "version": review["version"]})}]})
+    if (review is not None and review["can_edit"] and review["status"] == "APPROVED"
+            and review.get("execution_status") == "SUCCEEDED" and any(item["disposition"] == "HOLD" for item in review["items"])):
+        blocks.append({"type": "actions", "elements": [{"type": "button", "action_id": "review_reopen",
+            "text": plain("보류 항목 재심사"), "value": json.dumps({"id": job["intake"], "version": review["version"]})}]})
     return {"type": "modal", "callback_id": "extraction_result", "title": plain("AI 추출 결과"),
             "close": plain("닫기"), "blocks": blocks}

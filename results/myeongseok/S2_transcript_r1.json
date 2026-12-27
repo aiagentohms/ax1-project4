@@ -1,0 +1,53 @@
+{
+  "meeting_id": "S2",
+  "input_mode": "transcript",
+  "action_items": [],
+  "decisions": [],
+  "open_items": [],
+  "run": {
+    "member": "myeongseok",
+    "trial": 1,
+    "practice": false,
+    "eval_set_version": "1.1",
+    "workflow_version": "b16c746",
+    "started_at": "2026-12-27T14:31:43.651678Z",
+    "finished_at": "2026-12-27T14:31:45.506590Z",
+    "models": [
+      {
+        "step": "extract",
+        "provider": "openai",
+        "model": "gpt-6-luna",
+        "version": "gpt-6-luna",
+        "params": null,
+        "effort": "medium"
+      }
+    ],
+    "metrics": {
+      "total_seconds": 1.8543649000348523,
+      "stt_seconds": null,
+      "llm_calls": 1,
+      "input_tokens": 1322,
+      "output_tokens": 96,
+      "cost_usd": 0.0001802,
+      "usage": [
+        {
+          "step": "extract",
+          "kind": "llm",
+          "provider": "openai",
+          "model": "gpt-6-luna",
+          "type": "ok",
+          "calls": 1,
+          "input_tokens": 1322,
+          "output_tokens": 96,
+          "cost_usd": 0.0001802
+        }
+      ]
+    },
+    "audio_split": null,
+    "final_status": "PLANNED",
+    "approval": null,
+    "effects": [],
+    "errors": [],
+    "notes": "설정을 고정한 최종 전사본 평가. 사람 수정 전 결과이며 외부 업무는 등록하지 않습니다. 설정 manifest SHA256=e8a0acc28e54f311fddbec4a397ae65213bb336b13ff458e65249dfe8cdf9b6e"
+  }
+}

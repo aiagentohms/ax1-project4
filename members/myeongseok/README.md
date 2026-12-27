@@ -1,12 +1,11 @@
-# 명석 — P1·P2 전사본 추출
+# 명석 — 회의 전사본 승인·등록 워크플로우
 
 첫 목표인 `전사본 → OpenAI 추출 → 결과 저장 → 팀 형식 검사`를 LangGraph로 연결한 프로그램입니다.
 먼저 작동하는 작은 완성본을 보고, 읽기·추출·검증·저장 코드를 하나씩 바꾸며 배웁니다.
 
-다음 단계의 로컬 기반으로 영속 승인·예산·알림 큐를 추가했습니다. 전체 계획은 [구현 계획](docs/implementation_plan.md), 무료 시연은 [승인·예산 안내](docs/control_demo.md)를 참고합니다.
-실제 Slack 접수·사람 승인·Google Drive 보관·Slack 완료 안내까지 확인했습니다. Notion·Calendar 등록은 아직 구현하지 않았습니다.
+현재는 Slack·Drive 접수, AI 추출, 사람 검토·최종 승인 또는 거절, Notion·Calendar 등록·역순 보상, 본인 전용 DM과 업무 후속 관리까지 연결했습니다. [운영·재현 안내](docs/operations.md), [검증 기록](docs/verification.md), [구현 계획](docs/implementation_plan.md)을 참고합니다. 무료 기반 시연은 [승인·예산 안내](docs/control_demo.md)에 있습니다.
 
-Slack 접수 HTTP 서버와 회의정보 입력창은 [Slack 연결 안내](docs/slack_setup.md), 승인 후 보관은 [Drive 연결 안내](docs/drive_setup.md)를 따릅니다. [운영 전사본 AI 추출·Slack 결과 보기](docs/live_extraction.md)까지 실제 가상 전사본으로 확인했습니다. [항목별 검토·최종 승인](docs/human_review.md)도 연결했으며, 실제 업무 등록과 Drive 직접 업로드 감지는 후속 단계입니다.
+수신자는 관리자 본인으로만 고정한 테스트 모드입니다. 캔버스는 무료 플랜에서 비활성화하며 본인 DM의 현황 화면을 사용합니다. 최종 전사본 27회 결과는 고정 후 보존했고, 12회는 출력 검증 실패로 빈 결과가 저장됐습니다. 형식 통과를 내용 정답으로 해석하지 않습니다. 최종 결과를 이용한 프롬프트 튜닝은 하지 않습니다.
 
 ## 실행 준비
 
@@ -144,7 +143,7 @@ Standard 요청으로 실행하며 캐시 읽기를 반영합니다. 별도의 �
 ## 자동 검사
 
 Google Drive 보관 연결은 [설정 안내](docs/drive_setup.md)를 따릅니다. 개인 Google 계정으로 로그인하고 앱 전용 폴더를 사용합니다.
-Slack에서 보관·분석 시작을 승인한 `.txt`·`.md`만 Drive에 보관하고 AI 추출 후 검토 대기로 저장합니다. 실제 업무 등록은 아직 연결하지 않았습니다.
+Slack에서 보관·분석 시작을 승인한 `.txt`·`.md`를 Drive에 보관하고 추출 후 검토 대기로 저장합니다. Drive 직접 입력은 보관된 원본을 재업로드하지 않고 같은 승인·추출 경로로 연결합니다. 업무 등록은 별도의 최종 승인 뒤에 실행합니다.
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest members/myeongseok/tests -q -p no:cacheprovider
