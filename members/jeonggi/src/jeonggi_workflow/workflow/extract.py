@@ -1,4 +1,7 @@
 """전사본 → 선택한 모델 → 검증된 로컬 초안. 승인·게시 코드는 호출하지 않는다."""
+from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
+from dataclasses import replace
 from datetime import UTC, datetime
 from hashlib import file_digest, sha256
 import json
@@ -59,6 +62,7 @@ def _write_group(path: Path, result: ResultFile, evidence: dict, *, output_root:
 def run_extraction(
     request: ExtractionInput, profile: ModelProfile, backend: ExtractionBackend, *, audit: ExtractionAudit,
     output_dir: Path, trial: int, run_id: str | None = None,
+    model_session: Callable[[], AbstractContextManager[None]] | None = None,
 ) -> Path:
     """동일 실행 슬롯에는 다시 추론하지 않고 확인된 결과만 재사용한다."""
     if type(trial) is not int or trial not in (1, 2, 3):
@@ -89,13 +93,20 @@ def run_extraction(
     try:
         if folder.exists() or folder.is_symlink():
             raise ExtractionError("extract_output_exists")
-        identity = backend.resolve()
-        audit.record_model(attempt.attempt_id, identity)
-        model_start_ns = perf_counter_ns()
-        try:
-            completion = backend.complete(identity, messages_for(request), Draft.model_json_schema())
-        finally:
-            model_elapsed_ms = (perf_counter_ns() - model_start_ns) // 1_000_000
+        load_start_ns = perf_counter_ns()
+        with model_session() if model_session is not None else nullcontext():
+            load_ms = (perf_counter_ns() - load_start_ns) // 1_000_000 if model_session is not None else None
+            identity = backend.resolve()
+            audit.record_model(attempt.attempt_id, identity)
+            model_start_ns = perf_counter_ns()
+            try:
+                completion = backend.complete(identity, messages_for(request), Draft.model_json_schema())
+                if load_ms is not None and completion.load_ms is None:
+                    completion = replace(completion, load_ms=load_ms)
+            finally:
+                model_elapsed_ms = (perf_counter_ns() - model_start_ns) // 1_000_000
+        if completion is None:
+            raise ExtractionError("extract_missing_completion")
         actions, decisions, open_items, references = validate_draft(completion.content, request)
         result = ResultFile(
             meeting_id=request.meeting.meeting_id, input_mode=request.input_mode, action_items=actions,

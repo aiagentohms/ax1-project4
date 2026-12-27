@@ -15,7 +15,7 @@ PYTHONPATH=src .venv/Scripts/python.exe -m jeonggi_workflow.server --port 8000
 
 전체 로컬 시험은 저장소 루트에서 `PYTHONPATH=members/jeonggi/src members/jeonggi/.venv/Scripts/python.exe -m jeonggi_workflow.qa_cli unit`으로 실행합니다. 합성 서명·임시 SQLite·대체 API 전송을 사용하므로 실제 `.env`, 계정, HTTPS 터널은 사용하지 않습니다. 로그는 성공·실패 모두 시험 목적이 표시된 폴더에 남고, 원본 프로젝트의 `members/jeonggi/.runtime/test-history/README.md`에서 바로 열 수 있습니다. 이름과 목록 갱신 방식은 [테스트 이력](docs/test-history.md)을 참고하세요.
 
-**LLM 추출:** 공통 프롬프트 `ko-extract-v5`는 할 일과 배정 상태를 분리하고, 실행에 필요한 대상과 범위를 업무 본문에 보존하도록 지시합니다. 로컬 Basalt의 Gemma 4 31B(추론 OFF)는 P2 할 일 5/5, P1 2/2를 유지하면서 P2 견적의 두 안을 본문에 넣었습니다. [전체 추출 시험과 모델 선정 기록](docs/llm-extraction.md#로컬-파이프라인-모델-선정)을 참고하세요. 운영 모델은 아직 확정하지 않았으며 일반 `extract_cli`의 Ollama 경로나 Slack·Drive·게시 흐름에 Basalt를 연결하지 않았습니다.
+**LLM 추출:** 공통 프롬프트 `ko-extract-v5`는 할 일과 배정 상태를 분리하고, 실행에 필요한 대상과 범위를 업무 본문에 보존하도록 지시합니다. 로컬 Basalt의 Gemma 4 31B(추론 OFF)는 별도 P1·P2 대본 비교에서 할 일을 각각 2/2, 5/5 포착했습니다. Basalt는 Ollama와 함께 명시적으로 선택할 수 있는 로컬 어댑터이며 운영 기본 모델은 아직 없습니다. [모델 선정 및 시험 범위](docs/llm-extraction.md#로컬-파이프라인-모델-선정)를 참고하세요.
 
 `extract_cli`에 `--source-review`를 붙이면 초안 생성 뒤 원문을 한 번 더 대조합니다. 제안은 별도의 `source-review.json`에 저장하며 초안과 배정 값은 바꾸지 않습니다. [실행·검증 범위](docs/llm-extraction.md#선택-원문-대조)를 참고하세요.
 
@@ -98,10 +98,40 @@ PYTHONPATH=src .venv/Scripts/python.exe -m jeonggi_workflow.server \
 
 원본의 폴더·권한·버전·바이트가 대조되지 않거나 모델이 실패하면 실패 코드를 남기고 재시도하지 않습니다. 서버 재시작 시 `QUEUED`는 이어서 처리할 수 있지만 강제 종료로 남은 `RUNNING`은 자동 재실행하지 않습니다. 정상 종료는 진행 중인 작업을 마친 뒤 종료합니다. 시험이 끝나면 구독과 테스트 터널을 닫고, 시험 녹음 및 전사 결과를 커밋하지 않습니다.
 
+### 음성 접수 → 화자 확인 → 로컬 초안 테스트 모드
+
+#### 이 PC의 빠른 실행 (Windows Git Bash)
+
+이 PC에 `members/jeonggi/.runtime/launch/review.sh`와 `llm-profiles.toml`을 준비했습니다. 설치 경로가 들어 있어 Git에는 올리지 않습니다. 다른 PC에서는 아래 [직접 실행](#직접-실행)의 경로를 바꾸세요.
+
+1. 저장소 루트에서 `bash members/jeonggi/.runtime/launch/review.sh check`로 로컬 파일·Docker 이미지·모델 프로필을 확인합니다. Slack·Drive 계정 없이 전사만 시험하려면 같은 스크립트에 `speech "음성 경로" "새 결과 디렉터리"`를 붙입니다. 이 명령은 화자 확인 화면이나 LLM을 시작하지 않습니다.
+2. **승인된 Slack·Drive 테스트 설정에서만** `bash members/jeonggi/.runtime/launch/review.sh sandbox`로 서버를 엽니다. 8000의 HTTPS 콜백과 Drive 구독이 유효한지 확인한 뒤 합성 파일 한 건을 새로 승인합니다. 실행 스크립트는 터널이나 구독을 자동으로 열지 않습니다.
+3. `http://127.0.0.1:8001/`에 `화자 확인 대기`가 뜨면 날짜·화자를 확인하고 **화자 확인하고 로컬 초안 만들기**를 누릅니다. 같은 워커가 전사와 추출을 순서대로 처리합니다. 추출 차례에 이 PC의 Basalt/Gemma 4 31B가 자동 기동되며, 작업 뒤 종료하므로 `model`·`ready`를 따로 실행하지 않습니다. 모델 포트(59295)와 화자 확인 포트(8001)는 터널에 연결하지 않습니다. 시험이 끝나면 Drive 구독과 테스트 터널, 콜백 서버를 닫습니다.
+
+#### 직접 실행
+
+기존 Slack·Drive 테스트 설정을 사용합니다. **저장소 루트**에서 시작하고, [모델 프로필](docs/llm-extraction.md#모델-프로필-설정)을 준비해 로컬 모델을 직접 선택합니다. 예시는 설치된 Basalt와 모델 팩을 작업 중에만 자동으로 실행합니다. 이미 실행 중인 호환 로컬 서버를 사용할 때만 `--basalt-exe`와 `--basalt-pack`을 둘 다 생략하세요.
+
+```bash
+PYTHONPATH=members/jeonggi/src members/jeonggi/.venv/Scripts/python.exe -m jeonggi_workflow.server \
+  --project-dir members/jeonggi --port 8000 --slack-intake --drive-intake --drive-transcribe \
+  --cohere-python "D:/models/cohere/.venv/Scripts/python.exe" --cohere-model "D:/models/cohere/model" \
+  --diarizen-root "D:/models/diarizen" --diarizen-image "local/diarizen-test:s80" \
+  --speaker-review --review-port 8001 --llm-profile-file "D:/test-config/llm-profiles.toml" --llm gemma31 \
+  --basalt-exe "D:/models/basalt/bin/basalt.exe" --basalt-pack "D:/models/basalt/gemma31.basalt"
+```
+
+1. HTTPS 터널과 Drive 구독은 기존 **8000 콜백 포트에만** 연결합니다. 화자 확인 화면은 처리 컴퓨터의 브라우저에서 `http://127.0.0.1:8001/`로 엽니다. 이 화면에 별도 로그인 계층은 없으므로 신뢰할 수 있는 로컬 환경 전용이며 **터널에 연결하지 않습니다**.
+2. 새 `회의 접수` 모달에서 합성 녹음 한 건만 첨부하고 **Drive 저장 및 로컬 처리 승인**으로 제출합니다. 기존 저장·전사 전용 승인은 새 정책으로 승격되지 않고, 이미 대기 중인 기존 전사 작업은 기존 전사 모드에서만 처리합니다. 파일 제한과 형식은 동일하며 M4A 변환을 하지 않습니다.
+3. 로컬 화면에서 전사한 실행을 열고, 라벨별 짧은 발화와 가능한 전사 문맥을 봅니다. 날짜를 확인하고, 확인된 참석자의 이름·역할(선택)을 입력한 뒤 라벨에 매칭합니다. 이름을 모르면 `미확인`을 선택하세요. 이름이 하나도 없어도 진행할 수 있습니다. 듣기 구간은 모델이 다른 화자와 겹치지 않는다고 표시한 부분만 사용하며 타임스탬프가 맞는 전사 문맥이 없으면 붙이지 않습니다.
+4. **화자 확인하고 로컬 초안 만들기**를 누르면 같은 `run_id`에서 모델을 한 번 호출하고, 검증이 성공하면 `.runtime/drafts/<run_id>/<프로필>/r1/`에 초안 JSON과 `evidence.json`을 저장합니다. 원본 라벨 전사와 듣기 구간(`.runtime/transcripts/<run_id>/speaker-samples/`)은 로컬에 남습니다. 같은 확인을 반복해도 다시 추출하지 않습니다. 강제 종료 후 `RUNNING`과 검증 실패는 자동 재처리하지 않습니다. 게시·Slack 알림·원문 대조는 이 모드에서 하지 않습니다.
+
+테스트는 승인된 샌드박스의 가상 자료만 사용합니다. 실서비스·모델 연동 검증을 로컬 합성 회귀 시험과 구분합니다. 클라우드 전달 기능을 켠 모델 서버나 권한 없는 공유 PC에서는 사용하지 않습니다.
+
 ## 도구와 기술
 
-- 현재: Python(`http.server`, `sqlite3`, `unittest`), Slack·Google Drive 공식 Python SDK, Google OAuth Desktop 인증, `python-dotenv`, 로컬 Cohere Transcribe 2.0·DiariZen, Ollama 기반 독립 추출과 Pydantic 결과 검증.
-- 설계: LangGraph로 승인·재개, SQLite로 감사 이력, Slack·Google Drive·Notion·Google Calendar는 공식 API·SDK, Langfuse는 허용된 지표 전송에 사용합니다. API 전사와 운영 워크플로우의 추출 연결은 후속 작업입니다.
+- 현재: Python(`http.server`, `sqlite3`, `unittest`), Slack·Google Drive 공식 Python SDK, Google OAuth Desktop 인증, `python-dotenv`, 로컬 Cohere Transcribe 2.0·DiariZen, 로컬 화자 확인, Ollama·Basalt 선택형 추출과 Pydantic 결과 검증.
+- 설계: LangGraph로 승인·재개, SQLite로 감사 이력, Slack·Google Drive·Notion·Google Calendar는 공식 API·SDK, Langfuse는 허용된 지표 전송에 사용합니다. API 전사와 운영 모델 선정은 후속 작업입니다.
 
 ## 워크플로우
 
@@ -113,4 +143,4 @@ PYTHONPATH=src .venv/Scripts/python.exe -m jeonggi_workflow.server \
 
 ## 아직 안 되는 것
 
-승인·확인된 Drive 원본의 로컬 전사는 테스트 모드에서 지원합니다. LLM 추출은 별도 CLI로 실행하며 전사 완료 뒤 자동 호출하지 않습니다. 전사 원문의 Drive 보관, API 전사, LangGraph 실행·재개, 승인 후 게시와 전체 평가 실행은 아직 연결하지 않았습니다.
+`--speaker-review`를 쓰지 않으면 기존대로 로컬 전사까지만 진행합니다. 전사 원문의 Drive 보관, API 전사, LangGraph 실행·재개, 승인 후 게시와 전체 평가 실행은 아직 연결하지 않았습니다.

@@ -9,9 +9,14 @@ from time import time
 from .slack_intake import IntakeRun, IntakeStore
 
 _TRANSCRIPTION_POLICY = "drive-local-transcription-sandbox-v1"
+_SPEAKER_REVIEW_POLICY = "drive-local-speaker-review-sandbox-v1"
 
 
-def drive_policy(folder_id: str, *, transcribe: bool = False) -> str:
+def drive_policy(folder_id: str, *, transcribe: bool = False, speaker_review: bool = False) -> str:
+    if speaker_review:
+        if not transcribe:
+            raise ValueError("화자 확인에는 전사가 필요합니다.")
+        return f"{_SPEAKER_REVIEW_POLICY}:{folder_id}"
     version = _TRANSCRIPTION_POLICY if transcribe else "drive-intake-sandbox-v1"
     return f"{version}:{folder_id}"
 
@@ -98,10 +103,11 @@ class DriveStore(IntakeStore):
             """)
 
     def approve_copy(
-        self, run: IntakeRun, *, folder_id: str, file_id: str, meeting_date: str, mime_type: str, size: int,
-        transcribe: bool = False,
+        self, run: IntakeRun, *, folder_id: str, file_id: str, meeting_date: str | None, mime_type: str, size: int,
+        transcribe: bool = False, speaker_review: bool = False,
     ) -> bool:
-        if run.policy_version != drive_policy(folder_id, transcribe=transcribe):
+        if ((meeting_date is None) != speaker_review
+                or run.policy_version != drive_policy(folder_id, transcribe=transcribe, speaker_review=speaker_review)):
             return False
         with self._connect() as db:
             # 같은 쓰기 트랜잭션에서 접수 조건을 검증하고 중복이면 결정만 취소한다.
@@ -163,8 +169,9 @@ class DriveStore(IntakeStore):
                 """INSERT INTO drive_transcription_jobs (run_id, drive_file_id, source_sha256, status)
                    SELECT j.run_id, j.drive_file_id, ?, 'AWAITING_CONFIRMATION'
                    FROM drive_copy_jobs j JOIN slack_intake_runs r ON r.run_id = j.run_id
-                   WHERE j.run_id = ? AND r.status = 'APPROVED' AND r.policy_version = (? || j.folder_id)""",
-                (source_sha256, run_id, f"{_TRANSCRIPTION_POLICY}:"),
+                   WHERE j.run_id = ? AND r.status = 'APPROVED'
+                     AND r.policy_version IN ((? || j.folder_id), (? || j.folder_id))""",
+                (source_sha256, run_id, f"{_TRANSCRIPTION_POLICY}:", f"{_SPEAKER_REVIEW_POLICY}:"),
             )
             return True
 
@@ -265,14 +272,15 @@ class DriveStore(IntakeStore):
         if changed:
             self._event(db, job.run_id, f"DRIVE_TRANSCRIPTION_{status}", now)
 
-    def claim_transcription(self, folder_id: str) -> DriveTranscriptionJob | None:
+    def claim_transcription(self, folder_id: str, *, speaker_review: bool = False) -> DriveTranscriptionJob | None:
         with self._connect() as db:
             row = db.execute(
                 f"""SELECT {_JOB_FIELDS}, t.drive_version, t.source_sha256 {_JOB_SOURCE}
                     JOIN drive_transcription_jobs t ON t.run_id = j.run_id AND t.drive_file_id = j.drive_file_id
                     WHERE t.status = 'QUEUED' AND t.drive_version IS NOT NULL AND j.status = 'CONFIRMED'
                       AND j.folder_id = ? AND r.status = 'APPROVED' AND r.policy_version = ?
-                    ORDER BY t.queued_at, t.run_id LIMIT 1""", (folder_id, drive_policy(folder_id, transcribe=True)),
+                    ORDER BY t.queued_at, t.run_id LIMIT 1""",
+                (folder_id, drive_policy(folder_id, transcribe=True, speaker_review=speaker_review)),
             ).fetchone()
             if row is None:
                 return None
@@ -290,12 +298,16 @@ class DriveStore(IntakeStore):
             return DriveTranscriptionJob(CopyJob(**data), version, source_sha256)
 
     def finish_transcription(self, run_id: str, *, error_code: str | None = None) -> None:
+        with self._connect() as db:
+            self._finish_transcription(db, run_id, error_code)
+
+    def _finish_transcription(self, db: sqlite3.Connection, run_id: str, error_code: str | None) -> bool:
         now = time()
         status = "SUCCEEDED" if error_code is None else "FAILED"
-        with self._connect() as db:
-            changed = db.execute(
-                """UPDATE drive_transcription_jobs SET status = ?, finished_at = ?, error_code = ?
-                   WHERE run_id = ? AND status = 'RUNNING'""", (status, now, error_code, run_id),
-            ).rowcount
-            if changed:
-                self._event(db, run_id, f"DRIVE_TRANSCRIPTION_{status}", now)
+        changed = db.execute(
+            """UPDATE drive_transcription_jobs SET status = ?, finished_at = ?, error_code = ?
+               WHERE run_id = ? AND status = 'RUNNING'""", (status, now, error_code, run_id),
+        ).rowcount
+        if changed:
+            self._event(db, run_id, f"DRIVE_TRANSCRIPTION_{status}", now)
+        return bool(changed)

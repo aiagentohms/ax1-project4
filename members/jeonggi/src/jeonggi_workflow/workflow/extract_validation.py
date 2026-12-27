@@ -125,14 +125,18 @@ def validate_draft(raw: str, request: ExtractionInput) -> tuple[list[ActionItem]
     for index, action in enumerate(draft.action_items):
         if (action.owner is not None and action.owner not in options) or (action.owner is None and action.status == "확정"):
             raise ExtractionError("extract_invalid_owner")
+        quote = evidence("action_items", index, action)
+        owner, status = action.owner, action.status
+        # 확인된 화자 자신의 근거가 없으면 이름 후보가 명단에 있어도 배정을 확정하지 않는다.
+        if request.speaker_reviewed and owner is not None and lookup[action.evidence_ids[0]].speaker != owner:
+            owner, status = None, "확인 필요"
         try:
             due = date.fromisoformat(action.due) if action.due is not None else None
         except ValueError as error:
             raise ExtractionError("extract_invalid_due") from error
         if due is not None and due < request.meeting.date:
             raise ExtractionError("extract_invalid_due")
-        items.append(ActionItem(task=action.task, owner=action.owner, due=due, status=action.status,
-                                evidence=evidence("action_items", index, action)))
+        items.append(ActionItem(task=action.task, owner=owner, due=due, status=status, evidence=quote))
     decisions = [Note(text=item.text, evidence=evidence("decisions", index, item))
                  for index, item in enumerate(draft.decisions)]
     open_items = [Note(text=item.text, evidence=evidence("open_items", index, item))

@@ -110,13 +110,17 @@ def _text(text: str) -> dict[str, str]:
     return {"type": "plain_text", "text": text}
 
 
-def intake_modal(run_id: str, *, drive_folder_id: str | None = None, transcribe: bool = False) -> dict[str, object]:
+def intake_modal(
+    run_id: str, *, drive_folder_id: str | None = None, transcribe: bool = False, speaker_review: bool = False,
+) -> dict[str, object]:
     # https://docs.slack.dev/surfaces/modals/
     # https://docs.slack.dev/reference/block-kit/block-elements/file-input-element/
     # https://docs.slack.dev/reference/block-kit/block-elements/radio-button-group-element/
     label = "Drive에 저장 승인" if drive_folder_id else "녹음 접수"
     if drive_folder_id and transcribe:
         label = "Drive 저장 및 로컬 전사 승인"
+    if speaker_review:
+        label = "Drive 저장 및 로컬 처리 승인"
     accept = {"text": _text(label), "value": "accept"}
     reject = {"text": _text("접수 거절"), "value": "reject"}
     choice: dict[str, object] = {"type": "radio_buttons", "action_id": ACTION_ID, "options": [accept, reject]}
@@ -137,6 +141,13 @@ def intake_modal(run_id: str, *, drive_folder_id: str | None = None, transcribe:
             "결과는 로컬에만 보관하며 모델 API 전송·게시·알림은 하지 않습니다. "
             "거절하면 복사하거나 전사하지 않습니다. 닫기는 접수 거절이 아닙니다."
         )
+    if speaker_review:
+        scope = (
+            f"합성 녹음만 첨부하세요. 승인하면 이 파일을 비공개 Drive 테스트 폴더({drive_folder_id})에 "
+            "복사하고, 이 컴퓨터에서 전사·화자 분리합니다. 로컬 화면에서 짧은 발화를 듣고 화자·날짜를 "
+            "확인하기 전에는 로컬 모델로 초안을 추출하지 않습니다. 클라우드 모델 전송·게시·알림은 없습니다. "
+            "거절하면 복사하거나 전사하지 않습니다. 닫기는 접수 거절이 아닙니다."
+        )
     return {
         "type": "modal",
         "callback_id": MODAL_ID,
@@ -147,8 +158,8 @@ def intake_modal(run_id: str, *, drive_folder_id: str | None = None, transcribe:
         "blocks": [
             {"type": "section", "text": _text(scope)},
             {"type": "input", "block_id": DECISION_BLOCK, "label": _text("접수 결정"), "element": choice},
-            {"type": "input", "block_id": DATE_BLOCK, "label": _text("회의 날짜"),
-             "optional": True, "element": {"type": "datepicker", "action_id": ACTION_ID}},
+            *([] if speaker_review else [{"type": "input", "block_id": DATE_BLOCK, "label": _text("회의 날짜"),
+                                          "optional": True, "element": {"type": "datepicker", "action_id": ACTION_ID}}]),
             {"type": "input", "block_id": FILE_BLOCK,
              "label": _text("녹음 한 파일 (최대 100 MB)"), "optional": True,
              "element": {"type": "file_input", "action_id": ACTION_ID,

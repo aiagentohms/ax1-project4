@@ -45,26 +45,28 @@ def original_version(item: dict[str, object] | None) -> str | None:
 class DriveIntake:
     def __init__(
         self, store: DriveStore, slack: SlackAudioSource, api: DriveAPI, folder_id: str, *, transcribe: bool = False,
+        speaker_review: bool = False,
     ) -> None:
         self.store = store
         self.folder_id = folder_id
         self.transcribe = transcribe
+        self.speaker_review = speaker_review
         self._slack = slack
         self._api = api
         self._copy_lock = Lock()
 
     @property
     def policy(self) -> str:
-        return drive_policy(self.folder_id, transcribe=self.transcribe)
+        return drive_policy(self.folder_id, transcribe=self.transcribe, speaker_review=self.speaker_review)
 
     def ready(self) -> bool:
         watch = self.store.watch_for(self.folder_id)
         return bool(watch and watch.active)
 
-    def approve(self, run: IntakeRun, audio: SlackFile, meeting_date: str) -> bool:
+    def approve(self, run: IntakeRun, audio: SlackFile, meeting_date: str | None) -> bool:
         return self.store.approve_copy(run, folder_id=self.folder_id, file_id=audio.file_id,
                                        meeting_date=meeting_date, mime_type=audio.mime_type, size=audio.size,
-                                       transcribe=self.transcribe)
+                                       transcribe=self.transcribe, speaker_review=self.speaker_review)
 
     def copy(self, run_id: str) -> None:
         # ACK 뒤에만 실행한다. DB 선점은 중복 제출에서 같은 작업을 한 번만 허용한다.

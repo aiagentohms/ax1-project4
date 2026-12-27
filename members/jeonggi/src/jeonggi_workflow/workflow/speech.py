@@ -60,9 +60,20 @@ class TranscriptSegment:
 
 
 @dataclass(frozen=True, slots=True)
+class SpeakerSample:
+    speaker: str
+    turn_index: int | None
+    start_ms: int
+    end_ms: int
+    audio: bytes
+
+
+@dataclass(frozen=True, slots=True)
 class SpeechResult:
     audio_ms: int
     segments: tuple[TranscriptSegment, ...]
+    samples: tuple[SpeakerSample, ...] = ()
+    speaker_labels: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

@@ -1,7 +1,8 @@
 """공용 대본과 로컬 전사본을 동일한 발화 목록으로 정규화한다."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from hashlib import sha256
+import json
 from pathlib import Path
 import re
 from typing import Literal
@@ -32,6 +33,11 @@ class Meeting(_InputModel):
     attendees: list[Attendee] = Field(min_length=1, max_length=200)
 
 
+class ReviewedMeeting(Meeting):
+    # 녹음만으로 확인된 이름이 없으면 가짜 참석자를 넣지 않는다. 평가 입력 계약은 그대로 둔다.
+    attendees: list[Attendee] = Field(max_length=200)
+
+
 class _Segment(_InputModel):
     start_ms: int | None
     end_ms: int | None
@@ -41,7 +47,7 @@ class _Segment(_InputModel):
     source_span_ms: tuple[int, int] | None
 
 
-class _SpeechTranscript(_InputModel):
+class SpeechTranscript(_InputModel):
     schema_version: Literal[1]
     run_id: str = Field(pattern=r"^[a-f0-9]{32}$")
     audio_ms: int = Field(gt=0)
@@ -67,6 +73,7 @@ class ExtractionInput:
     source_run_id: str | None
     input_sha256: str
     transcript_sha256: str
+    speaker_reviewed: bool = False
 
     @property
     def practice(self) -> bool:
@@ -106,7 +113,7 @@ def _script_turns(raw: bytes) -> tuple[Turn, ...]:
     return tuple(turns)
 
 
-def _speech_turns(speech: _SpeechTranscript) -> tuple[Turn, ...]:
+def _speech_turns(speech: SpeechTranscript) -> tuple[Turn, ...]:
     turns = []
     for index, segment in enumerate(speech.segments, start=1):
         start, end = segment.start_ms, segment.end_ms
@@ -119,6 +126,32 @@ def _speech_turns(speech: _SpeechTranscript) -> tuple[Turn, ...]:
             raise ExtractionError("extract_invalid_transcript")
         turns.append(Turn(f"U{index:04d}", segment.speaker, segment.text, start, end, segment.time_basis, span))
     return tuple(turns)
+
+
+def read_speech_transcript(path: Path) -> tuple[SpeechTranscript, str]:
+    raw = _read(path, _MAX_TRANSCRIPT_BYTES)
+    try:
+        transcript = SpeechTranscript.model_validate_json(raw)
+    except ValidationError as error:
+        raise ExtractionError("extract_invalid_transcript") from error
+    return transcript, sha256(raw).hexdigest()
+
+
+def reviewed_audio_input(
+    meeting: ReviewedMeeting, speech: SpeechTranscript, transcript_sha256: str, mapping: dict[str, str | None],
+) -> ExtractionInput:
+    turns = _speech_turns(speech)
+    speakers = {turn.speaker for turn in turns if turn.speaker is not None}
+    attendees = {item.name for item in meeting.attendees}
+    if (not speakers.issubset(mapping) or len(attendees) != len(meeting.attendees)
+            or any(name is not None and name not in attendees for name in mapping.values())):
+        raise ExtractionError("speaker_review_invalid_mapping")
+    checked = tuple(replace(turn, speaker=mapping.get(turn.speaker) if turn.speaker is not None else None)
+                    for turn in turns)
+    metadata = json.dumps(["reviewed-audio-v1", meeting.model_dump(mode="json"), mapping],
+                          sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return ExtractionInput(meeting, checked, "audio", speech.run_id, sha256(metadata).hexdigest(),
+                           transcript_sha256, speaker_reviewed=True)
 
 
 def load_extraction_input(info: Path, source: Path) -> ExtractionInput:
@@ -138,7 +171,7 @@ def load_extraction_input(info: Path, source: Path) -> ExtractionInput:
             turns = _script_turns(transcript)
             return ExtractionInput(meeting, turns, "transcript", None,
                                    sha256(meta_raw).hexdigest(), sha256(transcript).hexdigest())
-        speech = _SpeechTranscript.model_validate_json(transcript)
+        speech = SpeechTranscript.model_validate_json(transcript)
         return ExtractionInput(meeting, _speech_turns(speech), "audio", speech.run_id,
                                sha256(meta_raw).hexdigest(), sha256(transcript).hexdigest())
     except (ValidationError, UnicodeError) as error:

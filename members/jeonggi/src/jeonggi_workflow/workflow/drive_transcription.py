@@ -3,7 +3,7 @@
 import logging
 import re
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from hashlib import file_digest
 from pathlib import Path
@@ -14,8 +14,10 @@ from ..integrations.drive import DriveAPI, DriveRequestError, recording_suffix
 from ..integrations.slack import AUDIO_TYPES, MAX_AUDIO_BYTES
 from ..storage.drive_intake import DriveStore, DriveTranscriptionJob
 from ..storage.speech_audit import SpeechAudit
+from ..storage.speaker_review import SpeakerReviewStore
 from .drive_intake import matches_original, original_version
-from .speech import SpeechBackend, SpeechError, StageTrace, run_speech
+from .extract_contract import ExtractionError
+from .speech import SpeechBackend, SpeechError, SpeechRun, StageTrace, run_speech
 
 _LOG = logging.getLogger(__name__)
 
@@ -23,8 +25,13 @@ _LOG = logging.getLogger(__name__)
 class DriveTranscriber:
     def __init__(
         self, store: DriveStore, api: DriveAPI, folder_id: str, backend: SpeechBackend, *, runtime_dir: Path,
+        speaker_reviews: SpeakerReviewStore | None = None,
     ) -> None:
+        if speaker_reviews and (speaker_reviews.path.resolve() != store.path.resolve()
+                                or speaker_reviews.folder_id != folder_id):
+            raise ValueError("전사와 화자 확인은 같은 SQLite와 승인 폴더를 사용해야 합니다.")
         self._store = store
+        self._speaker_reviews = speaker_reviews
         self._api = api
         self._folder_id = folder_id
         self._backend = backend
@@ -33,9 +40,9 @@ class DriveTranscriber:
         self._audit = SpeechAudit(store.path)
 
     @contextmanager
-    def running(self) -> Iterator[None]:
+    def running(self, *, extract_one: Callable[[], bool] | None = None) -> Iterator[None]:
         stop = Event()
-        thread = Thread(target=self._drain, args=(stop,), name="drive-transcription")
+        thread = Thread(target=self._drain, args=(stop, extract_one), name="drive-transcription")
         thread.start()
         try:
             yield
@@ -44,23 +51,29 @@ class DriveTranscriber:
             stop.set()
             thread.join()
 
-    def _drain(self, stop: Event) -> None:
+    def _drain(self, stop: Event, extract_one: Callable[[], bool] | None) -> None:
         while not stop.is_set():
             try:
-                if self.run_one():
+                if (extract_one and extract_one()) or self.run_one():
                     continue
             except sqlite3.Error:
                 _LOG.warning("Drive 전사 상태를 SQLite에서 확인하지 못했습니다.")
             stop.wait(0.5)
 
     def run_one(self) -> bool:
-        job = self._store.claim_transcription(self._folder_id)
+        job = self._store.claim_transcription(self._folder_id, speaker_review=self._speaker_reviews is not None)
         if job is None:
             return False
         code = None
         try:
-            self._process(job)
-        except SpeechError as error:
+            run = self._process(job)
+            if self._speaker_reviews:
+                from .speaker_review import prepare_speaker_review
+
+                revision, samples = prepare_speaker_review(self._results / run.run_id, run)
+                self._speaker_reviews.finish_ready(run.run_id, revision, samples)
+                return True
+        except (SpeechError, ExtractionError) as error:
             code = error.code
         except Exception:
             # 외부 응답, 경로, 원문을 실패 메시지에 복제하지 않는다.
@@ -100,7 +113,7 @@ class DriveTranscriber:
         except OSError as error:
             raise SpeechError("drive_download_io_failed") from error
 
-    def _process(self, job: DriveTranscriptionJob) -> None:
+    def _process(self, job: DriveTranscriptionJob) -> SpeechRun:
         copy = job.copy
         if (not re.fullmatch(r"[0-9a-f]{32}", copy.run_id) or copy.mime_type not in AUDIO_TYPES
                 or not 0 < copy.size <= MAX_AUDIO_BYTES):
@@ -112,5 +125,5 @@ class DriveTranscriber:
             source = Path(temp) / ("original" + recording_suffix(copy.mime_type))
             trace.step("drive_download", lambda: self._download(job, source))
             self._results.mkdir(parents=True, exist_ok=True)
-            run_speech(source, self._results / copy.run_id, self._backend, scratch_root=work,
-                       record=self._audit.record, run_id=copy.run_id, expected_sha256=job.source_sha256)
+            return run_speech(source, self._results / copy.run_id, self._backend, scratch_root=work,
+                              record=self._audit.record, run_id=copy.run_id, expected_sha256=job.source_sha256)

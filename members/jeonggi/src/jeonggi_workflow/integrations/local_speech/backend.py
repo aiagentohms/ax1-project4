@@ -16,6 +16,7 @@ from ...workflow.speech import (
     AUDIO_FORMATS, AsrChunk, AsrWord, SpeakerTurn, SpeechError, SpeechResult, StageTrace, valid_span,
 )
 from ...workflow.speech_alignment import align_transcript
+from ...workflow.speaker_samples import make_samples
 
 SAMPLE_RATE = 16_000
 MAX_AUDIO_SECONDS = 7200
@@ -148,8 +149,9 @@ def _mount(source: Path, target: str, *, writable: bool = False) -> str:
 
 
 class LocalSpeechBackend:
-    def __init__(self, config: LocalSpeechConfig) -> None:
+    def __init__(self, config: LocalSpeechConfig, *, review_samples: bool = False) -> None:
         self.config = config
+        self._review_samples = review_samples
 
     def _prepare(self, source: Path, normalized: Path) -> int:
         # 로컬 파일 한 건의 오디오 스트림만 읽는다. https://ffmpeg.org/ffmpeg-protocols.html
@@ -229,4 +231,7 @@ class LocalSpeechBackend:
         turns = trace.step("diarize", lambda: self._diarize(normalized, workspace, audio_ms),
                            model=DIARIZEN_MODEL, audio_ms=audio_ms)
         segments = trace.step("align", lambda: align_transcript(audio_ms, chunks, turns), audio_ms=audio_ms)
-        return SpeechResult(audio_ms, segments)
+        samples = trace.step("speaker_samples", lambda: make_samples(normalized, turns, segments),
+                             audio_ms=audio_ms) if self._review_samples else ()
+        labels = tuple(dict.fromkeys(turn.speaker for turn in turns)) if self._review_samples else ()
+        return SpeechResult(audio_ms, segments, samples, labels)

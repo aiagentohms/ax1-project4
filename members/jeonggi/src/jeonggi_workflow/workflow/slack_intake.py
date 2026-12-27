@@ -124,6 +124,7 @@ class SlackIntake:
             folder_id = self._drive.folder_id if self._drive else None
             view_id = self._api.open_modal(trigger, intake_modal(
                 run_id, drive_folder_id=folder_id, transcribe=bool(self._drive and self._drive.transcribe),
+                speaker_review=bool(self._drive and self._drive.speaker_review),
             ))
             self._store.record_view(run_id, view_id)
         except (SlackRequestError, sqlite3.Error):
@@ -170,12 +171,14 @@ class SlackIntake:
             selected_id = _object(files[0]).get("id") if isinstance(files, list) and len(files) == 1 else None
             if not isinstance(selected_id, str) or not selected_id:
                 return _error(FILE_BLOCK, "녹음 한 파일을 첨부해 주세요.")
-            selected_date = _value(values, DATE_BLOCK, "datepicker").get("selected_date")
-            try:
-                if not isinstance(selected_date, str) or date.fromisoformat(selected_date).isoformat() != selected_date:
+            if not (self._drive and self._drive.speaker_review):
+                selected_date = _value(values, DATE_BLOCK, "datepicker").get("selected_date")
+                try:
+                    if not isinstance(selected_date, str) or date.fromisoformat(selected_date).isoformat() != selected_date:
+                        return _error(DATE_BLOCK, "회의 날짜를 선택해 주세요.")
+                    meeting_date = selected_date
+                except ValueError:
                     return _error(DATE_BLOCK, "회의 날짜를 선택해 주세요.")
-            except ValueError:
-                return _error(DATE_BLOCK, "회의 날짜를 선택해 주세요.")
             try:
                 uploaded = self._api.file_info(selected_id)
             except SlackRequestError:
@@ -186,7 +189,7 @@ class SlackIntake:
                 and 0 < uploaded.size <= MAX_AUDIO_BYTES
             ):
                 return _error(FILE_BLOCK, "본인이 올린 100 MB 이하의 지원 오디오 파일이 필요합니다.")
-            file_id, meeting_date = selected_id, selected_date
+            file_id = selected_id
             if self._drive:
                 if self._drive.approve(run, uploaded, meeting_date):
                     return self._after_decision(run_id, decision)

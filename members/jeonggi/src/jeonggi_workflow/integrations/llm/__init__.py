@@ -3,10 +3,11 @@ from collections.abc import Callable, Mapping
 from types import MappingProxyType
 
 from ...workflow.extract_contract import ExtractionBackend, ExtractionError, ModelProfile
+from .basalt import BasaltBackend
 from .ollama import OllamaBackend
 
 BackendFactory = Callable[[ModelProfile], ExtractionBackend]
-_ADAPTERS: Mapping[str, BackendFactory] = MappingProxyType({"ollama": OllamaBackend})
+_ADAPTERS: Mapping[str, BackendFactory] = MappingProxyType({"ollama": OllamaBackend, "basalt": BasaltBackend})
 
 
 def create_backend(profile: ModelProfile, adapters: Mapping[str, BackendFactory] = _ADAPTERS) -> ExtractionBackend:

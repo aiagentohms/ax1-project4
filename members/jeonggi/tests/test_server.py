@@ -63,6 +63,14 @@ class LocalServerTests(unittest.TestCase):
         for options, message in (
             (["--drive-transcribe"], "--drive-transcribe에는 --drive-intake가 필요합니다"),
             (["--slack-intake", "--drive-intake", "--drive-transcribe"], "local_model_arguments_missing"),
+            (["--slack-intake", "--drive-intake", "--drive-transcribe", "--speaker-review"],
+             "--speaker-review에는 --drive-transcribe, --llm-profile-file, --llm이 필요합니다"),
+            (["--slack-intake", "--drive-intake", "--drive-transcribe", "--speaker-review", "--port", "8000",
+              "--review-port", "8000", "--llm-profile-file", "not-opened.toml", "--llm", "example"],
+             "--review-port에는 콜백 포트와 다른 로컬 포트를 지정하세요"),
+            (["--basalt-exe", "not-opened.exe"], "--basalt-exe와 --basalt-pack은 함께 지정하세요"),
+            (["--basalt-exe", "not-opened.exe", "--basalt-pack", "not-opened.basalt"],
+             "Basalt 자동 실행은 --speaker-review에서 사용합니다"),
         ):
             with self.subTest(options=options), patch("jeonggi_workflow.server.SlackSettings.from_dotenv") as auth:
                 stderr = StringIO()
