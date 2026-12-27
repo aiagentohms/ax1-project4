@@ -45,6 +45,32 @@ def queue(reviews, intake):
     return nonce
 
 
+def test_default_registration_needs_no_individual_save_and_no_automatic_approval(review):
+    reviews, intake, _ = review
+    snapshot = reviews.snapshot(intake, "U1")
+    assert all(item["disposition"] == "REGISTER" for item in snapshot["items"])
+    modal = result_modal(reviews.jobs.get(intake), 0, snapshot)
+    assert any(element.get("action_id") == "review_final" for block in modal["blocks"]
+               for element in block.get("elements", []))
+    with reviews.store.connect() as db:
+        assert db.execute("SELECT count(*) FROM approvals").fetchone()[0] == 0
+    queue(reviews, intake)
+    assert reviews.snapshot(intake, "U1")["status"] == "APPROVAL_QUEUED"
+
+
+def test_legacy_pending_defaults_migrate_once_and_preserve_explicit_hold(review):
+    reviews, intake, _ = review
+    reviews.snapshot(intake, "U1")
+    with reviews.store.connect() as db:
+        db.execute("UPDATE human_review_items SET disposition='PENDING' WHERE intake=?", (intake,))
+    migrated = reviews.snapshot(intake, "U1")
+    assert migrated["version"] == 2
+    assert all(item["disposition"] == "REGISTER" for item in migrated["items"])
+    assert reviews.snapshot(intake, "U1")["version"] == 2
+    save(reviews, intake, disposition="HOLD")
+    assert Reviews(reviews.jobs).snapshot(intake, "U1")["items"][0]["disposition"] == "HOLD"
+
+
 def test_edits_preserve_ai_original_and_do_not_approve(review):
     reviews, intake, _ = review
     original = reviews.jobs.get(intake)["result"]
@@ -86,7 +112,7 @@ def test_invalid_registration_assignment_or_date_is_rejected(review, changes):
     reviews, intake, _ = review
     with pytest.raises(ValueError):
         save(reviews, intake, **changes)
-    assert reviews.snapshot(intake, "U1")["items"][0]["disposition"] == "PENDING"
+    assert reviews.snapshot(intake, "U1")["items"][0]["disposition"] == "REGISTER"
 
 
 @pytest.mark.parametrize("disposition", ["HOLD", "EXCLUDE"])
@@ -121,10 +147,9 @@ def test_submit_is_bound_to_actual_view_actor_and_server_nonce(review, field, va
         reviews.save_item(args["nonce"], args["view"], args["actor"], ItemEdit(text="검토", disposition="HOLD"))
 
 
-def test_unreviewed_items_and_stale_final_confirmation_cannot_be_approved(review):
+def test_default_selection_allows_final_review_but_stale_confirmation_is_rejected(review):
     reviews, intake, _ = review
-    with pytest.raises(ValueError):
-        reviews.open_form(intake, "U1", 1, "final", "V")
+    assert reviews.open_form(intake, "U1", 1, "final", "V")
     save(reviews, intake)
     nonce, _ = reviews.open_form(intake, "U1", 2, "final", "VFINAL")
     save(reviews, intake, disposition="EXCLUDE")
@@ -229,12 +254,12 @@ def test_notice_failure_keeps_approval_and_retries_notice_only(review):
         assert db.execute("SELECT count(*) FROM approvals").fetchone()[0] == 1
 
 
-def test_review_screen_shows_choices_and_only_offers_final_after_all_items_reviewed(review):
+def test_review_screen_shows_default_choices_and_final_confirmation(review):
     reviews, intake, _ = review
     snapshot = reviews.snapshot(intake, "U1")
     modal = result_modal(reviews.jobs.get(intake), review=snapshot)
     actions = [e["action_id"] for b in modal["blocks"] if b["type"] == "actions" for e in b["elements"]]
-    assert "review_edit" in actions and "review_final" not in actions
+    assert "review_edit" in actions and "review_final" in actions
     save(reviews, intake)
     snapshot = reviews.snapshot(intake, "U1")
     modal = result_modal(reviews.jobs.get(intake), review=snapshot)

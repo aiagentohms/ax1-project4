@@ -42,14 +42,16 @@ def result_modal(job: dict[str, Any], page: int = 0, review: dict[str, Any] | No
         raise ValueError("결과 페이지가 없습니다.")
     blocks: list[dict[str, Any]] = [
         {"type": "section", "text": plain(result["meeting"]["title"])},
-        {"type": "section", "text": plain(f"{page + 1}/{pages} 페이지\nAI 초안과 사람의 검토 내용입니다. 현재 어떤 업무도 외부 서비스에 등록하지 않았습니다.")},
+        {"type": "section", "text": plain(f"{page + 1}/{pages} 페이지\nAI 초안과 사람의 검토 내용입니다. 외부 반영 상태는 아래 처리 상태를 확인해 주세요.")},
     ]
     if review is not None:
         states = {"REVIEWING": "항목별 검토 중", "APPROVAL_QUEUED": "최종 승인 처리 중", "APPROVED": "최종 승인 완료 · 외부 등록 연결 대기", "APPROVAL_FAILED": "승인 처리 확인 필요"}
+        if review.get("execution_status"):
+            states["APPROVED"] = "최종 승인 완료 · 외부 처리 상태: " + review["execution_status"]
         counts = " · ".join(f"{label} {sum(i['disposition'] == key for i in review['items'])}개" for key, label in LABELS.items())
         blocks.append({"type": "section", "text": plain(states[review["status"]] + "\n" + counts)})
         if review["status"] == "REVIEWING":
-            blocks.append({"type": "section", "text": plain("지정된 승인자가 각 항목의 수정·배정과 등록 대상·보류·제외를 선택합니다. 임시 저장 후 전체 내용을 최종 승인하세요.")})
+            blocks.append({"type": "section", "text": plain("기본 선택은 등록 대상입니다. 내용을 확인하고 변경할 항목만 수정·보류·제외하세요. 마지막에 최종 승인·등록을 눌러야 외부 서비스에 반영됩니다.")})
     for offset, (kind, item) in enumerate(items[page * PAGE_SIZE:(page + 1) * PAGE_SIZE], page * PAGE_SIZE + 1):
         label = item.get("task", item.get("text", ""))
         text = f"{offset}. [{kind}] {label}"
@@ -75,8 +77,11 @@ def result_modal(job: dict[str, Any], page: int = 0, review: dict[str, Any] | No
         buttons.append(result_button(job["intake"], page - 1, "이전 페이지"))
     if page + 1 < pages:
         buttons.append(result_button(job["intake"], page + 1, "다음 페이지"))
-    if buttons:
-        blocks.append({"type": "actions", "elements": buttons})
+    # 같은 블록 안의 action_id는 고유해야 합니다. 중간 페이지에서는
+    # 이전·다음 버튼을 별도 블록에 두어 같은 라우팅 ID를 유지합니다.
+    # https://docs.slack.dev/reference/block-kit/block-elements/button-element/
+    for button in buttons:
+        blocks.append({"type": "actions", "elements": [button]})
     if review is not None and review["can_edit"] and review["status"] == "REVIEWING":
         if not any(i["disposition"] == "PENDING" for i in review["items"]):
             blocks.append({"type": "actions", "elements": [{"type": "button", "action_id": "review_final",

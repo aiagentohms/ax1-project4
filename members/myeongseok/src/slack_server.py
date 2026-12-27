@@ -13,6 +13,7 @@ from urllib.parse import parse_qs
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
+from dotenv import dotenv_values
 from starlette.concurrency import run_in_threadpool
 
 from .control import Store
@@ -26,6 +27,10 @@ from .live_extraction import LiveExtraction, LiveExtractor, live_openai_extracto
 from .review_store import Reviews
 from .review_ui import item_modal, final_modal, read_edit, queued_modal
 from .review_worker import review_one, notify_review
+from .service_config import ServiceSettings
+from .notion_api import NotionAPI
+from .calendar_api import CalendarAPI
+from .registration_worker import RegistrationRunner, register_one, notify_registration
 from .slack_api import SlackAPI, SlackFailure, verify_signature
 from .slack_config import SlackSettings
 from .slack_intake import IntakeStore
@@ -72,7 +77,7 @@ async def process_one(intakes: IntakeStore, api: Any) -> bool:
 
 def create_app(settings: SlackSettings | None = None, api: Any = None,
                store: Store | None = None, worker_enabled: bool = True, drive_api: Any = None,
-               extractor: LiveExtractor | None = None) -> FastAPI:
+               extractor: LiveExtractor | None = None, registration_settings: ServiceSettings | None = None) -> FastAPI:
     settings = settings or SlackSettings.load()
     store = store or Store(MEMBER / "data" / "control.sqlite3")
     intakes = IntakeStore(store, settings)
@@ -86,7 +91,17 @@ def create_app(settings: SlackSettings | None = None, api: Any = None,
             # 설정 전에는 승인된 요청을 대기 상태로 보존합니다.
             pass
     jobs = ExtractionStore(archives)
-    reviews = Reviews(jobs)
+    if registration_settings is None and worker_enabled:
+        if (dotenv_values(MEMBER / ".env", interpolate=False).get("REGISTRATION_ENABLED") or "false").lower() == "true":
+            registration_settings = ServiceSettings.load()
+    reviews = Reviews(jobs, registration_settings.target() if registration_settings else None)
+    registration_runner = None
+    if registration_settings:
+        registration_runner = RegistrationRunner(reviews.registrations, registration_settings.target(),
+            NotionAPI(registration_settings.notion_token.get_secret_value(), registration_settings.notion_source),
+            CalendarAPI(registration_settings.google_client_id.get_secret_value(),
+                registration_settings.google_client_secret.get_secret_value(),
+                registration_settings.calendar_token.get_secret_value(), registration_settings.calendar_id))
     if extractor is None and worker_enabled and drive_api is not None:
         try:
             extractor = live_openai_extractor(load_api_key())
@@ -107,6 +122,9 @@ def create_app(settings: SlackSettings | None = None, api: Any = None,
                     processed = await notify_extraction(jobs, api) or processed
                 processed = await review_one(reviews) or processed
                 processed = await notify_review(reviews, api) or processed
+                if registration_runner is not None:
+                    processed = await register_one(registration_runner) or processed
+                    processed = await notify_registration(reviews.registrations, intakes, api) or processed
             except Exception:
                 processed = False
             await asyncio.sleep(0.1 if processed else 1.0)
@@ -240,8 +258,9 @@ def create_app(settings: SlackSettings | None = None, api: Any = None,
                         selection = view["state"]["values"]["confirm"]["value"].get("selected_option") or {}
                         if selection.get("value") != "approve":
                             raise ValueError("최종 승인 확인을 선택해 주세요.")
-                        await quick(reviews.queue_approval, view["private_metadata"], view["id"], actor)
-                        response_view = queued_modal()
+                        intake = await quick(reviews.queue_approval, view["private_metadata"], view["id"], actor)
+                        snapshot = await quick(reviews.snapshot, intake, actor)
+                        response_view = queued_modal(bool(snapshot.get("execution_status")))
                     return JSONResponse({"response_action": "update", "view": response_view})
                 except (ValueError, KeyError, TypeError):
                     return JSONResponse({"response_action": "errors", "errors": {

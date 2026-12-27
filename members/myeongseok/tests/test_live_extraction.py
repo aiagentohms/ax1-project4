@@ -205,6 +205,24 @@ def test_expired_inflight_call_becomes_manual_without_recall(live):
     assert not calls
 
 
+def test_middle_page_navigation_has_unique_actions_per_block(live):
+    jobs, intake, _, _, pipeline, _ = live
+    asyncio.run(extract_one(jobs, pipeline))
+    job = jobs.get(intake)
+    result = json.loads(job["result"])
+    result["extraction"]["action_items"] *= 20
+    job["result"] = json.dumps(result)
+    modal = result_modal(job, 1)
+    navigation = []
+    for block in modal["blocks"]:
+        if block["type"] == "actions":
+            identifiers = [element["action_id"] for element in block["elements"]]
+            assert len(identifiers) == len(set(identifiers))
+            navigation.extend(element["text"]["text"] for element in block["elements"])
+    assert "이전 페이지" in navigation
+    assert "다음 페이지" in navigation
+
+
 def test_result_view_authorization_and_plain_text_pagination(live):
     jobs, intake, _, _, pipeline, _ = live
     asyncio.run(extract_one(jobs, pipeline))
