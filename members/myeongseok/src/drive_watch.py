@@ -2,16 +2,16 @@
 from __future__ import annotations
 
 import time
-from pathlib import PurePath
 from typing import Any
 
 from dotenv import dotenv_values
 from google.oauth2.credentials import Credentials
 from starlette.concurrency import run_in_threadpool
 
-from .drive_api import DriveAPI, DriveSettings, DriveFailure, MAX_BYTES, file_id
+from .drive_api import DriveAPI, DriveSettings, DriveFailure, file_id
 from .slack_intake import IntakeStore
 from .workflow import MEMBER
+from .audio_config import supported, maximum
 
 WATCH_SCOPE = "https://www.googleapis.com/auth/drive.readonly"
 
@@ -63,9 +63,9 @@ class DriveWatch:
                 raise ValueError("현재 직접 입력 폴더는 최대 1000파일까지 지원합니다.")
             for item in files:
                 name, digest = item.get("name", ""), item.get("md5Checksum")
-                if (PurePath(name).suffix.lower() not in {".txt", ".md"} or not digest
+                if (not supported(name) or not digest
                         or item.get("trashed") or self.folder not in item.get("parents", [])
-                        or not 0 < int(item.get("size", 0)) <= MAX_BYTES
+                        or not 0 < int(item.get("size", 0)) <= maximum(name)
                         or item.get("appProperties", {}).get("dispatch_intake")):
                     continue
                 with self.store.connect() as db:
@@ -73,6 +73,8 @@ class DriveWatch:
                     if db.execute("SELECT 1 FROM drive_inputs WHERE id=?", (item["id"],)).fetchone():
                         continue
                     duplicate = db.execute("SELECT 1 FROM drive_archives WHERE drive_id=? OR digest=?", (item["id"], digest)).fetchone()
+                    if not duplicate and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='audio_jobs'").fetchone():
+                        duplicate = db.execute("SELECT 1 FROM audio_jobs WHERE raw_id=? OR raw_digest=?", (item["id"], digest)).fetchone()
                     # 처음 켰을 때 이미 있는 파일은 기준선으로만 저장합니다.
                     intake = None
                     if state["initialized"] and not duplicate:

@@ -5,6 +5,7 @@ import time
 from typing import Any
 
 from .slack_intake import IntakeStore
+from .audio_config import is_audio
 
 
 class ArchiveStore:
@@ -57,7 +58,9 @@ class ArchiveStore:
             changed = db.execute("UPDATE drive_archives SET status='STORED',last_error=NULL WHERE intake=? AND status='RUNNING' AND drive_id IS NOT NULL", (intake,)).rowcount
             if changed != 1:
                 raise ValueError("보관 완료를 기록할 수 없습니다.")
-            db.execute("UPDATE slack_intakes SET status='ARCHIVED' WHERE id=? AND status='APPROVED_FOR_PROCESSING'", (intake,))
+            row = db.execute("SELECT filename FROM slack_intakes WHERE id=?", (intake,)).fetchone()
+            next_status = "WAITING_TRANSCRIPTION" if is_audio(row["filename"] or "") else "ARCHIVED"
+            db.execute("UPDATE slack_intakes SET status=? WHERE id=? AND status='APPROVED_FOR_PROCESSING'", (next_status, intake))
             self.store.log(db, "DRIVE_ARCHIVED", intake)
 
     def fail(self, row: dict[str, Any], kind: str, retryable: bool) -> None:

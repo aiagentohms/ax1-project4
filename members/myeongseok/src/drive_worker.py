@@ -2,14 +2,17 @@
 from __future__ import annotations
 
 import hashlib
-from pathlib import PurePath
 from typing import Any
+import httpx
 
 from starlette.concurrency import run_in_threadpool
 
 from .archive_store import ArchiveStore
 from .drive_api import DriveFailure, MAX_BYTES
 from .slack_api import SlackFailure
+from .audio_config import is_audio, supported, maximum
+from .audio_transfer import slack_download, upload_audio
+from .workflow import MEMBER
 
 
 async def archive_one(archives: ArchiveStore, slack: Any, drive: Any, watcher: Any = None) -> bool:
@@ -44,10 +47,22 @@ async def archive_one(archives: ArchiveStore, slack: Any, drive: Any, watcher: A
                 return True
         file = (await slack.call("files.info", file=row["file_id"]))["file"]
         name = file.get("name", "")
-        if (not isinstance(name, str) or PurePath(name).suffix.lower() not in {".txt", ".md"}
+        if (not isinstance(name, str) or not supported(name)
                 or file.get("is_external") or file.get("mode") not in {"hosted", "snippet"}
-                or not 0 < int(file.get("size", 0)) <= MAX_BYTES):
-            raise ValueError("Slack에 직접 올린 5MB 이하 전사본만 보관합니다.")
+                or not 0 < int(file.get("size", 0)) <= maximum(name)):
+            raise ValueError("지원 형식 또는 파일 크기를 확인해 주세요.")
+        if is_audio(name):
+            path = MEMBER / "data" / "audio" / (job["intake"] + ".audio")
+            digest = await run_in_threadpool(slack_download, slack, file, path)
+            if job["digest"] and job["digest"] != digest:
+                raise ValueError("승인한 음성 원본이 변경됐습니다.")
+            if not job["drive_id"]:
+                identity = await run_in_threadpool(drive.generate_id)
+                await run_in_threadpool(archives.prepare, job["intake"], identity, folder, digest)
+                job = await run_in_threadpool(archives.get, job["intake"])
+            await run_in_threadpool(upload_audio, drive, job["drive_id"], folder, name, path, job["intake"], digest)
+            await run_in_threadpool(archives.complete, job["intake"])
+            return True
         data = await slack.download(file.get("url_private_download") or file["url_private"], MAX_BYTES)
         text = data.decode("utf-8-sig")
         if not text.strip() or "\x00" in text:
@@ -64,6 +79,8 @@ async def archive_one(archives: ArchiveStore, slack: Any, drive: Any, watcher: A
         await run_in_threadpool(archives.complete, job["intake"])
     except (DriveFailure, SlackFailure) as exc:
         await run_in_threadpool(archives.fail, job, type(exc).__name__, exc.retryable)
+    except httpx.HTTPError as exc:
+        await run_in_threadpool(archives.fail, job, type(exc).__name__, True)
     except Exception as exc:
         await run_in_threadpool(archives.fail, job, type(exc).__name__, False)
     return True
@@ -76,7 +93,9 @@ async def notify_one(archives: ArchiveStore, slack: Any) -> bool:
     row = await run_in_threadpool(archives.intakes.get, job["intake"])
     try:
         await slack.call("chat.postMessage", channel=row["channel"], thread_ts=row["message_ts"],
-                         text="전사본을 Google Drive에 보관했습니다. AI 연결이 준비되면 추출 결과를 이 스레드로 안내합니다. 업무는 등록하지 않았습니다.",
+                         text=("음성 원본을 Drive에 보관했습니다. 로컬 전사 후 화자 확인 버튼을 안내합니다. 업무는 등록하지 않았습니다."
+                               if is_audio(row["filename"] or "") else
+                               "전사본을 Google Drive에 보관했습니다. AI 연결이 준비되면 추출 결과를 이 스레드로 안내합니다. 업무는 등록하지 않았습니다."),
                          unfurl_links=False, unfurl_media=False)
         await run_in_threadpool(archives.notice_done, job["intake"])
     except SlackFailure:

@@ -5,6 +5,7 @@ import json
 from typing import Any
 
 from .slack_intake import MeetingDetails
+from .audio_config import is_audio
 
 
 def plain(text: str) -> dict[str, str]:
@@ -16,7 +17,9 @@ def receipt(row: dict[str, Any], filename: str) -> dict[str, Any]:
     direct = row.get("file_id", "").startswith("drive:")
     return {"channel": row["channel"], "text": "Drive 전사본이 접수됐습니다. 관리자는 회의정보를 확인해 주세요." if direct else "전사본이 접수됐습니다. 업로더는 회의정보를 확인해 주세요.",
             "blocks": [
-                {"type": "section", "text": plain("전사본 접수: " + filename[:200])},
+                {"type": "section", "text": plain(("음성 접수: " if is_audio(filename) else "전사본 접수: ") + filename[:200])},
+                *([{"type": "section", "text": plain("500MB·3시간 이하 음성: 제출하면 Drive 원본 보관과 이 PC의 전사를 시작합니다. 전사 후 화자 이름을 사람이 확인하며 실제 업무 등록은 별도 승인합니다.")}]
+                  if is_audio(filename) else []),
                 {"type": "section", "text": plain("이미 Drive에 보관된 파일입니다. 관리자가 회의정보를 확인하고 분석 시작을 승인해 주세요." if direct else "업로더 또는 관리자가 회의정보를 확인하고 보관·분석 시작을 승인해 주세요.")},
                 {"type": "actions", "elements": [{"type": "button", "action_id": "intake_info",
                     "text": plain("회의정보 확인"), "value": json.dumps({"id": row["id"], "version": row["version"]})}]},
@@ -47,7 +50,8 @@ def meeting_modal(row: dict[str, Any], members: list[dict[str, Any]], project: s
         field("unlinked_candidates", "명단에 없는 수행 후보 이름 (계정 연결 전 배정 보류)",
               {"type": "plain_text_input", "multiline": True, "max_length": 2000}, True),
         field("approver", "최종 업무 등록 승인자", {"type": "static_select", "options": approvers}),
-        {"type": "section", "text": plain("제출은 Drive 보관·분석 시작에 대한 승인입니다. 업무 등록은 추출 이후 별도로 승인합니다.")},
+        {"type": "section", "text": plain("제출은 Drive 원본 보관·로컬 음성 전사·화자 확인 후 추출 시작에 대한 승인입니다. 업무 등록은 별도 승인합니다."
+            if is_audio(row["filename"] or "") else "제출은 Drive 보관·분석 시작에 대한 승인입니다. 업무 등록은 추출 이후 별도로 승인합니다.")},
     ]
     return {"type": "modal", "callback_id": "meeting_intake", "title": plain("회의정보 확인"),
             "submit": plain("보관·분석 시작"), "close": plain("취소"), "blocks": blocks}

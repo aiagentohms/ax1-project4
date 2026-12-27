@@ -206,7 +206,8 @@ def test_invalid_form_keeps_pending(setup, kind):
 
 
 @pytest.mark.parametrize("filename,external", [("recording.m4a", False), ("meeting.txt", True)])
-def test_unsupported_or_remote_file_is_not_accepted(setup, filename, external):
+def test_unsupported_or_remote_file_is_not_accepted(setup, filename, external, monkeypatch):
+    monkeypatch.setattr("members.myeongseok.src.audio_config.enabled", lambda: False)
     client, intakes, api = setup
     api.filename, api.external = filename, external
     post(client, "/slack/events", event())
