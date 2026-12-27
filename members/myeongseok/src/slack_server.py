@@ -7,7 +7,6 @@ import json
 import sqlite3
 import sys
 from contextlib import asynccontextmanager, suppress
-from pathlib import PurePath
 from typing import Any
 from urllib.parse import parse_qs
 
@@ -43,6 +42,11 @@ from .slack_config import SlackSettings
 from .slack_intake import IntakeStore
 from .slack_ui import accepted_modal, meeting_modal, read_details, receipt
 from .workflow import MEMBER, load_api_key
+from .audio_config import supported, maximum, enabled as audio_enabled
+from .audio_store import AudioStore
+from .audio_worker import audio_step, notify_audio
+from .audio_ui import handle_audio
+from .speech_api import SpeechAPI
 
 
 async def quick(function: Any, *args: Any) -> Any:
@@ -68,10 +72,12 @@ async def process_one(intakes: IntakeStore, api: Any, watcher: DriveWatch | None
             info = await api.call("files.info", file=row["file_id"])
             file = info.get("file", {})
         filename = file.get("name", "")
-        if not isinstance(filename, str) or PurePath(filename).suffix.lower() not in {".txt", ".md"}:
+        if not isinstance(filename, str) or not supported(filename):
             await api.call("chat.postMessage", channel=row["channel"],
                            text="현재 접수는 .txt·.md 전사본만 지원합니다. 녹음 파일은 전사본으로 변환해 올려 주세요.")
             raise ValueError("지원하는 전사본 확장자가 아닙니다.")
+        if not 0 < int(file.get("size", 0)) <= maximum(filename):
+            raise ValueError("입력 파일 크기 제한을 초과했습니다.")
         if file.get("is_external") or file.get("mode") == "external":
             raise ValueError("Slack에 직접 올린 파일만 접수합니다.")
         response = await api.call("chat.postMessage", **receipt(row, filename))
@@ -97,6 +103,8 @@ def create_app(settings: SlackSettings | None = None, api: Any = None,
     intakes.bootstrap()
     api = api or SlackAPI(settings.bot_token.get_secret_value())
     archives = ArchiveStore(intakes)
+    audio_jobs = AudioStore(archives)
+    speech = SpeechAPI.load() if worker_enabled and audio_enabled() else None
     watcher = None
     if worker_enabled and (dotenv_values(MEMBER / ".env", interpolate=False).get("DRIVE_WATCH_ENABLED") or "false").lower() == "true":
         watcher = DriveWatch(intakes, watch_api())
@@ -146,6 +154,10 @@ def create_app(settings: SlackSettings | None = None, api: Any = None,
                 if drive_api is not None:
                     processed = await archive_one(archives, api, drive_api, watcher) or processed
                     processed = await notify_one(archives, api) or processed
+                    if speech is not None:
+                        processed = await run_in_threadpool(audio_step, audio_jobs, speech, drive_api,
+                            watcher.api if watcher else drive_api) or processed
+                        processed = await notify_audio(audio_jobs, api) or processed
                 if pipeline is not None:
                     processed = await extract_one(jobs, pipeline) or processed
                     processed = await notify_extraction(jobs, api) or processed
@@ -176,6 +188,7 @@ def create_app(settings: SlackSettings | None = None, api: Any = None,
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.intakes = intakes
+    app.state.audio_jobs = audio_jobs
     app.state.extractions = jobs
     app.state.reviews = reviews
 
@@ -230,6 +243,13 @@ def create_app(settings: SlackSettings | None = None, api: Any = None,
             if payload.get("team", {}).get("id") != settings.team:
                 raise HTTPException(403, "허용된 워크스페이스가 아닙니다.")
             actor = payload["user"]["id"]
+            if speech is not None:
+                try:
+                    audio_response = await handle_audio(audio_jobs, api, payload, actor)
+                except (SlackFailure, asyncio.TimeoutError):
+                    raise HTTPException(503, "화자 확인 화면을 다시 열어 주세요.") from None
+                if audio_response is not None:
+                    return JSONResponse(audio_response)
             if followup_runner is not None:
                 try:
                     followup_response = await handle_followup(followup_runner.jobs, api, payload, actor)

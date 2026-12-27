@@ -1,0 +1,7 @@
+Source: https://github.com/aiagentohms/ax1-project4
+Author: hyeongu
+Commit: dd78d974d074bdf0900558acf62399c079f40fc5
+Path: members/hyeongu/speech
+Copied for isolated local speech integration; original teammate files unchanged.
+Local changes: batch size 1 for 8GB GPU; model-data allowlist including required Jinja template.
+Voice embeddings are not requested by the Dispatch integration.

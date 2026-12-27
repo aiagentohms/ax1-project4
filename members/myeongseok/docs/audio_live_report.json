@@ -1,0 +1,54 @@
+{
+  "date": "2026-12-28",
+  "source": "synthetic Korean Windows TTS; not a real meeting",
+  "local_test": {
+    "format": "m4a",
+    "duration_seconds": 21.880454,
+    "status": "done",
+    "processing_seconds": 2.6,
+    "device": "NVIDIA GeForce RTX 5060 Laptop GPU",
+    "models": [
+      {
+        "step": "stt",
+        "provider": "local",
+        "model": "CohereLabs/cohere-transcribe-2.0",
+        "version": "e7a14c4",
+        "params": "2B"
+      },
+      {
+        "step": "diarization",
+        "provider": "local",
+        "model": "nvidia/Nemotron-3-Diarization",
+        "version": "52a4326",
+        "params": "99.2M"
+      }
+    ],
+    "speaker_count": 1
+  },
+  "live_test": {
+    "path": "Drive direct input -> Slack metadata approval -> local STT -> human speaker mapping -> existing extraction -> human rejection",
+    "upload_approved_by_user": true,
+    "metadata_approval_user_reported": true,
+    "speaker_mapping_user_reported": true,
+    "final_rejection_user_reported": true,
+    "intake_status": "REJECTED",
+    "audio_status": "DONE",
+    "extraction_status": "REJECTED",
+    "review_status": "REJECTED",
+    "registration_batches": 0,
+    "original_preserved": true,
+    "separate_transcript": true,
+    "remote_transcript_digest_verified": true,
+    "local_working_audio_removed": true,
+    "upload_attempts": 1,
+    "polls": 1
+  },
+  "limits_not_verified": [
+    "real multi-speaker accuracy",
+    "long meeting GPU capacity",
+    "500MB production upload",
+    "1GB input",
+    "live Slack-origin audio upload"
+  ],
+  "privacy": "No tokens, user IDs, remote file IDs or real meeting text included."
+}

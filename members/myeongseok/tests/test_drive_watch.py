@@ -78,13 +78,24 @@ def test_new_direct_file_uses_common_receipt_without_slack_download_or_upload(wa
 
 @pytest.mark.parametrize("changes", [{"name": "회의.m4a"}, {"parents": ["elsewhere"]},
     {"trashed": True}, {"size": "999999999"}, {"appProperties": {"dispatch_intake": "existing"}}])
-def test_other_folder_audio_trash_oversize_and_slack_archive_are_not_enqueued(watch, changes):
+def test_other_folder_audio_trash_oversize_and_slack_archive_are_not_enqueued(watch, changes, monkeypatch):
+    monkeypatch.setattr("members.myeongseok.src.audio_config.enabled", lambda: False)
     archives, api, jobs = watch
     jobs.poll()
     api.files = [file(**changes)]
     poll(jobs)
     with archives.store.connect() as db:
         assert db.execute("SELECT count(*) FROM drive_inputs").fetchone()[0] == 0
+
+
+def test_enabled_audio_is_enqueued_with_separate_size_limit(watch, monkeypatch):
+    monkeypatch.setattr("members.myeongseok.src.audio_config.enabled", lambda: True)
+    archives, api, jobs = watch
+    jobs.poll()
+    api.files = [file(name="virtual.m4a", size="9000000")]
+    poll(jobs)
+    with archives.store.connect() as db:
+        assert db.execute("SELECT count(*) FROM slack_intakes WHERE file_id LIKE 'drive:%'").fetchone()[0] == 1
 
 
 def test_file_changed_after_receipt_is_blocked(watch):
