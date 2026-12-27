@@ -32,6 +32,12 @@ from .notion_api import NotionAPI
 from .calendar_api import CalendarAPI
 from .registration_worker import RegistrationRunner, register_one, notify_registration
 from .test_dm import TestDM, notify_test_dm
+from .followup_store import Followups
+from .followup_worker import FollowupRunner, followup_one
+from .followup_ui import handle as handle_followup
+from .drive_watch import DriveWatch, watch_api, poll_drive
+from .review_operations import ReviewOperations, reassign_modal
+from .status_canvas import StatusCanvas
 from .slack_api import SlackAPI, SlackFailure, verify_signature
 from .slack_config import SlackSettings
 from .slack_intake import IntakeStore
@@ -49,13 +55,18 @@ async def quick(function: Any, *args: Any) -> Any:
         raise HTTPException(503, "일시적인 저장소 오류입니다.") from None
 
 
-async def process_one(intakes: IntakeStore, api: Any) -> bool:
+async def process_one(intakes: IntakeStore, api: Any, watcher: DriveWatch | None = None) -> bool:
     row = await run_in_threadpool(intakes.claim)
     if row is None:
         return False
     try:
-        info = await api.call("files.info", file=row["file_id"])
-        file = info.get("file", {})
+        if row["file_id"].startswith("drive:"):
+            if watcher is None:
+                raise ValueError("Drive 직접 입력 연결이 필요합니다.")
+            file = await run_in_threadpool(watcher.metadata, row["id"])
+        else:
+            info = await api.call("files.info", file=row["file_id"])
+            file = info.get("file", {})
         filename = file.get("name", "")
         if not isinstance(filename, str) or PurePath(filename).suffix.lower() not in {".txt", ".md"}:
             await api.call("chat.postMessage", channel=row["channel"],
@@ -78,13 +89,17 @@ async def process_one(intakes: IntakeStore, api: Any) -> bool:
 
 def create_app(settings: SlackSettings | None = None, api: Any = None,
                store: Store | None = None, worker_enabled: bool = True, drive_api: Any = None,
-               extractor: LiveExtractor | None = None, registration_settings: ServiceSettings | None = None) -> FastAPI:
+               extractor: LiveExtractor | None = None, registration_settings: ServiceSettings | None = None,
+               followup_service: FollowupRunner | None = None) -> FastAPI:
     settings = settings or SlackSettings.load()
     store = store or Store(MEMBER / "data" / "control.sqlite3")
     intakes = IntakeStore(store, settings)
     intakes.bootstrap()
     api = api or SlackAPI(settings.bot_token.get_secret_value())
     archives = ArchiveStore(intakes)
+    watcher = None
+    if worker_enabled and (dotenv_values(MEMBER / ".env", interpolate=False).get("DRIVE_WATCH_ENABLED") or "false").lower() == "true":
+        watcher = DriveWatch(intakes, watch_api())
     if drive_api is None and worker_enabled:
         try:
             drive_api = DriveAPI(DriveSettings.load())
@@ -98,27 +113,38 @@ def create_app(settings: SlackSettings | None = None, api: Any = None,
     reviews = Reviews(jobs, registration_settings.target() if registration_settings else None)
     test_dm = (TestDM(store, settings.admin) if worker_enabled and
         (dotenv_values(MEMBER / ".env", interpolate=False).get("SLACK_TEST_DM_ENABLED") or "false").lower() == "true" else None)
+    review_operations = ReviewOperations(reviews, settings.admin) if test_dm is not None else None
     registration_runner = None
+    followup_runner = followup_service
+    status_canvas = None
     if registration_settings:
         registration_runner = RegistrationRunner(reviews.registrations, registration_settings.target(),
             NotionAPI(registration_settings.notion_token.get_secret_value(), registration_settings.notion_source),
             CalendarAPI(registration_settings.google_client_id.get_secret_value(),
                 registration_settings.google_client_secret.get_secret_value(),
                 registration_settings.calendar_token.get_secret_value(), registration_settings.calendar_id))
+        if test_dm is not None:
+            followups = Followups(reviews, settings.admin)
+            followup_runner = FollowupRunner(followups, registration_settings.target(),
+                registration_runner.services["notion"], registration_runner.services["calendar"])
+            if (dotenv_values(MEMBER / ".env", interpolate=False).get("SLACK_CANVAS_ENABLED") or "false").lower() == "true":
+                status_canvas = StatusCanvas(followups, settings.team)
     if extractor is None and worker_enabled and drive_api is not None:
         try:
             extractor = live_openai_extractor(load_api_key())
         except ValueError:
             pass
-    pipeline = (LiveExtraction(jobs, drive_api, extractor, store.path.with_name("live_checkpoints.sqlite3"))
+    pipeline = (LiveExtraction(jobs, watcher.api if watcher else drive_api, extractor, store.path.with_name("live_checkpoints.sqlite3"))
                 if drive_api is not None and extractor is not None else None)
 
     async def worker() -> None:
         while True:
             try:
-                processed = await process_one(intakes, api)
+                if watcher is not None:
+                    await poll_drive(watcher)
+                processed = await process_one(intakes, api, watcher)
                 if drive_api is not None:
-                    processed = await archive_one(archives, api, drive_api) or processed
+                    processed = await archive_one(archives, api, drive_api, watcher) or processed
                     processed = await notify_one(archives, api) or processed
                 if pipeline is not None:
                     processed = await extract_one(jobs, pipeline) or processed
@@ -129,7 +155,12 @@ def create_app(settings: SlackSettings | None = None, api: Any = None,
                     processed = await register_one(registration_runner) or processed
                     processed = await notify_registration(reviews.registrations, intakes, api) or processed
                 if test_dm is not None:
+                    await run_in_threadpool(review_operations.tick)
+                    if followup_runner is not None:
+                        processed = await followup_one(followup_runner) or processed
                     processed = await notify_test_dm(test_dm, api) or processed
+                if status_canvas is not None:
+                    processed = await status_canvas.update(api) or processed
             except Exception:
                 processed = False
             await asyncio.sleep(0.1 if processed else 1.0)
@@ -199,8 +230,30 @@ def create_app(settings: SlackSettings | None = None, api: Any = None,
             if payload.get("team", {}).get("id") != settings.team:
                 raise HTTPException(403, "허용된 워크스페이스가 아닙니다.")
             actor = payload["user"]["id"]
+            if followup_runner is not None:
+                try:
+                    followup_response = await handle_followup(followup_runner.jobs, api, payload, actor)
+                except (SlackFailure, asyncio.TimeoutError):
+                    raise HTTPException(503, "후속 관리 화면을 열지 못했습니다. 다시 열어 주세요.") from None
+                if followup_response is not None:
+                    return JSONResponse(followup_response)
             if payload.get("type") == "block_actions":
                 action = payload["actions"][0]
+                if action.get("action_id") in {"review_reassign", "review_reopen"}:
+                    if review_operations is None or payload.get("view", {}).get("callback_id") != "extraction_result":
+                        raise PermissionError("허용된 검토 화면이 아닙니다.")
+                    value = json.loads(action["value"])
+                    if action["action_id"] == "review_reopen":
+                        await quick(reviews.reopen_held, value["id"], actor, int(value["version"]))
+                        job = await quick(jobs.can_view, value["id"], actor)
+                        snapshot = await quick(reviews.snapshot, value["id"], actor)
+                        view = result_modal(job, 0, snapshot)
+                    else:
+                        view = await quick(reassign_modal, reviews, value["id"], actor, int(value["version"]))
+                        with store.connect() as db:
+                            db.execute("UPDATE human_review_views SET view_id=? WHERE nonce=?", (payload["view"]["id"], view["private_metadata"]))
+                    await asyncio.wait_for(api.call("views.update", view_id=payload["view"]["id"], hash=payload["view"]["hash"], view=view), 1.5)
+                    return JSONResponse({"ok": True})
                 if action.get("action_id") == "extraction_view":
                     channel = payload.get("channel", {}).get("id")
                     if ((channel is not None and channel != settings.channel)
@@ -249,6 +302,18 @@ def create_app(settings: SlackSettings | None = None, api: Any = None,
                     raise HTTPException(503, "입력창을 열지 못했습니다. 버튼을 다시 눌러 주세요.") from None
                 await quick(intakes.save_view, result["view"]["id"], row["id"], actor, row["version"])
                 return JSONResponse({"ok": True})
+            if payload.get("type") == "view_submission" and payload["view"].get("callback_id") == "review_reassign":
+                if review_operations is None:
+                    raise PermissionError("교체 기능이 활성화되지 않았습니다.")
+                view = payload["view"]
+                try:
+                    with store.connect() as db:
+                        bound = reviews.bound_view(db, view["private_metadata"], view["id"], actor, "reassign")
+                    selected = view["state"]["values"]["approver"]["value"]["selected_option"]["value"]
+                    await quick(review_operations.reassign, bound["intake"], actor, bound["version"], selected)
+                    return JSONResponse({"response_action": "clear"})
+                except ValueError:
+                    return JSONResponse({"response_action": "errors", "errors": {"approver": "새 승인 권한과 최신 검토 화면을 확인해 주세요."}})
             if payload.get("type") == "view_submission" and payload["view"].get("callback_id") in {"review_item", "review_final"}:
                 view = payload["view"]
                 mode = view["callback_id"]
@@ -261,11 +326,13 @@ def create_app(settings: SlackSettings | None = None, api: Any = None,
                         response_view = result_modal(job, 0, snapshot)
                     else:
                         selection = view["state"]["values"]["confirm"]["value"].get("selected_option") or {}
-                        if selection.get("value") != "approve":
+                        if selection.get("value") not in {"approve", "reject"}:
                             raise ValueError("최종 승인 확인을 선택해 주세요.")
-                        intake = await quick(reviews.queue_approval, view["private_metadata"], view["id"], actor)
+                        intake = await quick(reviews.queue_approval, view["private_metadata"], view["id"], actor, selection["value"])
                         snapshot = await quick(reviews.snapshot, intake, actor)
                         response_view = queued_modal(bool(snapshot.get("execution_status")))
+                        if selection["value"] == "reject":
+                            response_view["blocks"][0]["text"]["text"] = "전체 등록 거절 요청을 저장했습니다. 영속 결정 처리 후 안내하며 업무는 등록하지 않습니다."
                     return JSONResponse({"response_action": "update", "view": response_view})
                 except (ValueError, KeyError, TypeError):
                     return JSONResponse({"response_action": "errors", "errors": {

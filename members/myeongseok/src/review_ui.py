@@ -48,6 +48,7 @@ def final_modal(snapshot: dict[str, Any], nonce: str) -> dict[str, Any]:
     counts = {key: sum(item["disposition"] == key for item in snapshot["items"]) for key in LABELS}
     registering = bool(snapshot.get("registration_target"))
     choices = [{"text": plain("선택한 내용의 최종 승인·외부 등록에 동의합니다" if registering else "선택한 내용으로 최종 승인합니다"), "value": "approve"}]
+    choices.append({"text": plain("전체 등록을 거절합니다 (외부 업무 등록 없음)"), "value": "reject"})
     explanation = ("승인하면 등록 대상만 Dispatch 테스트 Notion DB와 전용 팀 캘린더에 반영합니다. 기한 없는 업무·결정·미결은 Notion에만 보관합니다. 중간 실패 시 이번 실행 내용을 복구합니다. 보류·제외 항목은 등록하지 않습니다."
                    if registering else "승인하면 지금까지 저장한 수정·배정·처리 선택을 확정합니다. 보류·제외 항목은 등록 대상에 포함되지 않습니다.\n현재는 승인 기록만 저장하며 Notion·Calendar 등록은 아직 연결되지 않았습니다.")
     return {"type": "modal", "callback_id": "review_final", "private_metadata": nonce,

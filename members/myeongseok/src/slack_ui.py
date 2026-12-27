@@ -13,10 +13,11 @@ def plain(text: str) -> dict[str, str]:
 
 def receipt(row: dict[str, Any], filename: str) -> dict[str, Any]:
     # https://docs.slack.dev/reference/block-kit/blocks/actions-block/
-    return {"channel": row["channel"], "text": "전사본이 접수됐습니다. 업로더는 회의정보를 확인해 주세요.",
+    direct = row.get("file_id", "").startswith("drive:")
+    return {"channel": row["channel"], "text": "Drive 전사본이 접수됐습니다. 관리자는 회의정보를 확인해 주세요." if direct else "전사본이 접수됐습니다. 업로더는 회의정보를 확인해 주세요.",
             "blocks": [
                 {"type": "section", "text": plain("전사본 접수: " + filename[:200])},
-                {"type": "section", "text": plain("업로더 또는 관리자가 회의정보를 확인하고 보관·분석 시작을 승인해 주세요.")},
+                {"type": "section", "text": plain("이미 Drive에 보관된 파일입니다. 관리자가 회의정보를 확인하고 분석 시작을 승인해 주세요." if direct else "업로더 또는 관리자가 회의정보를 확인하고 보관·분석 시작을 승인해 주세요.")},
                 {"type": "actions", "elements": [{"type": "button", "action_id": "intake_info",
                     "text": plain("회의정보 확인"), "value": json.dumps({"id": row["id"], "version": row["version"]})}]},
             ]}

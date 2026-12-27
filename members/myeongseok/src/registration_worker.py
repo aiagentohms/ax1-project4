@@ -99,6 +99,8 @@ async def notify_registration(jobs: Registrations, intakes: Any, slack: Any) -> 
         "COMPENSATED": "외부 등록 도중 오류가 발생해 이번 실행에서 반영한 내용을 되돌렸습니다. 원본과 승인 기록은 보존했습니다.",
         "MANUAL_REQUIRED": "외부 반영 상태를 확인해야 합니다. 중복 생성·불확실한 삭제를 중단했으며 관리자의 확인이 필요합니다.",
     }
+    if row["status"] == "SUCCEEDED" and not await run_in_threadpool(jobs.operations, row["approval"]):
+        messages["SUCCEEDED"] = "등록 대상 항목이 0개라 Notion·Calendar 업무 변경 없이 완료했습니다. 원본과 승인 기록은 보존했습니다."
     try:
         await slack.call("chat.postMessage", channel=intake["channel"], thread_ts=intake["message_ts"], text=messages[row["status"]])
         await run_in_threadpool(jobs.notice_done, row["approval"])

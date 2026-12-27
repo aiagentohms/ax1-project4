@@ -21,7 +21,7 @@ def apply_approval(reviews: Reviews, row: dict[str, Any]) -> None:
     if saved["status"] == "PENDING":
         # https://docs.langchain.com/oss/python/langgraph/interrupts
         approvals.start(row["approval"])
-        approvals.resume(row["approval"], row["approved_by"], 1, "approve")
+        approvals.resume(row["approval"], row["approved_by"], 1, saved["payload"].get("decision", "approve"))
     reviews.mark_approved(row["intake"])
 
 
@@ -39,7 +39,7 @@ async def review_one(reviews: Reviews) -> bool:
 async def notify_review(reviews: Reviews, slack: Any) -> bool:
     with reviews.store.connect() as db:
         db.execute("BEGIN IMMEDIATE")
-        row = db.execute("SELECT * FROM human_reviews WHERE status IN ('APPROVED','APPROVAL_FAILED') AND notified=0 AND notice_attempts<4 AND notice_due<=? LIMIT 1", (time.time(),)).fetchone()
+        row = db.execute("SELECT * FROM human_reviews WHERE status IN ('APPROVED','REJECTED','APPROVAL_FAILED') AND notified=0 AND notice_attempts<4 AND notice_due<=? LIMIT 1", (time.time(),)).fetchone()
         if row is None:
             return False
         db.execute("UPDATE human_reviews SET notice_attempts=notice_attempts+1,notice_due=? WHERE intake=?", (time.time() + 30 * 2 ** row["notice_attempts"], row["intake"]))
@@ -50,6 +50,8 @@ async def notify_review(reviews: Reviews, slack: Any) -> bool:
         approval = await run_in_threadpool(reviews.store.approval, row["approval"])
         if approval["payload"].get("registration_target"):
             text = "최종 승인을 기록했습니다. 승인 화면에서 동의한 Notion·Calendar 등록을 처리하고 별도로 결과를 안내합니다."
+    if row["status"] == "REJECTED":
+        text = "전체 등록 거절을 기록했습니다. 이번 요청으로 Notion·Calendar 업무를 등록하지 않았습니다."
     try:
         await slack.call("chat.postMessage", channel=intake["channel"], thread_ts=intake["message_ts"], text=text)
         with reviews.store.connect() as db:

@@ -103,7 +103,7 @@ class DriveAPI:
 
     def metadata(self, identity: str) -> dict[str, Any] | None:
         return self.request("GET", "files/" + file_id(identity), missing_ok=True,
-                            params={"fields": "id,mimeType,parents,trashed,md5Checksum,appProperties"})
+                            params={"fields": "id,name,size,mimeType,parents,trashed,md5Checksum,appProperties"})
 
     def check_folder(self, identity: str) -> None:
         metadata = self.metadata(identity)

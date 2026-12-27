@@ -106,8 +106,14 @@ class LiveExtraction:
         if archive["status"] != "STORED" or row["status"] != "ARCHIVED":
             raise PermissionError("보관 및 분석 승인이 완료된 파일만 분석합니다.")
         metadata = self.drive.metadata(archive["drive_id"])
+        linked = bool(metadata and metadata.get("appProperties", {}).get("dispatch_intake") == state["intake"])
+        if row["file_id"] == "drive:" + archive["drive_id"]:
+            with self.jobs.store.connect() as db:
+                original = db.execute("SELECT 1 FROM drive_inputs WHERE id=? AND intake=? AND digest=? AND folder=?",
+                                      (archive["drive_id"], state["intake"], archive["digest"], archive["folder_id"])).fetchone()
+            linked = bool(original)
         if (not metadata or metadata.get("trashed") or archive["folder_id"] not in metadata.get("parents", [])
-                or metadata.get("appProperties", {}).get("dispatch_intake") != state["intake"]
+                or not linked
                 or metadata.get("md5Checksum") != archive["digest"]):
             raise ValueError("보관한 Drive 원본이 변경됐습니다.")
         data = self.drive.download(archive["drive_id"])

@@ -60,6 +60,9 @@ class Reviews:
             columns = {row["name"] for row in db.execute("PRAGMA table_info(human_review_views)")}
             if "registration_target" not in columns:
                 db.execute("ALTER TABLE human_review_views ADD COLUMN registration_target TEXT")
+            item_columns = {row["name"] for row in db.execute("PRAGMA table_info(human_review_items)")}
+            if "locked" not in item_columns:
+                db.execute("ALTER TABLE human_review_items ADD COLUMN locked INTEGER NOT NULL DEFAULT 0")
 
     def is_approver(self, intake: str, actor: str) -> bool:
         row = self.jobs.archives.intakes.get(intake)
@@ -119,6 +122,7 @@ class Reviews:
         with self.store.connect() as db:
             execution = db.execute("SELECT status FROM registration_batches WHERE approval=?", (review["approval"],)).fetchone()
         return {**review, "items": items, "can_edit": self.is_approver(intake, actor), "roster": roster,
+                "can_admin": actor == self.jobs.archives.intakes.settings.admin,
                 "registration_target": self.registration_target, "execution_status": execution["status"] if execution else None}
 
     def open_form(self, intake: str, actor: str, version: int, mode: Literal["item", "final"],
@@ -127,7 +131,7 @@ class Reviews:
         snapshot = self.snapshot(intake, actor)
         if snapshot["status"] != "REVIEWING" or snapshot["version"] != version:
             raise ValueError("이미 처리했거나 오래된 검토 화면입니다. 결과를 다시 열어 주세요.")
-        if mode == "item" and not any(item["position"] == position for item in snapshot["items"]):
+        if mode == "item" and not any(item["position"] == position and not item["locked"] for item in snapshot["items"]):
             raise ValueError("항목이 없습니다.")
         if mode == "final" and any(item["disposition"] == "PENDING" for item in snapshot["items"]):
             raise ValueError("모든 항목의 등록 대상·보류·제외를 먼저 선택해 주세요.")
@@ -162,6 +166,8 @@ class Reviews:
             if review["status"] != "REVIEWING" or review["version"] != form["version"]:
                 raise ValueError("다른 화면에서 변경됐습니다. 결과를 다시 열어 주세요.")
             item = db.execute("SELECT * FROM human_review_items WHERE intake=? AND position=?", (form["intake"], form["position"])).fetchone()
+            if item["locked"]:
+                raise ValueError("이미 등록된 항목은 업무 후속 관리에서 변경해 주세요.")
             details = json.loads(db.execute("SELECT details FROM slack_intakes WHERE id=?", (form["intake"],)).fetchone()["details"])
             if item["kind"] == "action_items":
                 if edit.disposition == "REGISTER" and edit.owner is None:
@@ -179,7 +185,9 @@ class Reviews:
             self.store.log(db, "HUMAN_ITEM_SAVED", form["intake"], actor)
         return form["intake"]
 
-    def queue_approval(self, nonce: str, view_id: str, actor: str) -> str:
+    def queue_approval(self, nonce: str, view_id: str, actor: str, decision: str = "approve") -> str:
+        if decision not in {"approve", "reject"}:
+            raise ValueError("승인 또는 거절을 선택해 주세요.")
         with self.store.connect() as db:
             form = self.bound_view(db, nonce, view_id, actor, "final")
             self.check_actor(db, form["intake"], actor)
@@ -191,7 +199,7 @@ class Reviews:
             if form["consumed"]:
                 return form["intake"]
             approved_target = json.loads(form["registration_target"]) if form["registration_target"] else None
-            if approved_target != self.registration_target:
+            if decision == "approve" and approved_target != self.registration_target:
                 raise ValueError("저장 대상이 바뀌었습니다. 최신 승인 화면을 다시 열어 주세요.")
             review = db.execute("SELECT * FROM human_reviews WHERE intake=?", (form["intake"],)).fetchone()
             if review["status"] != "REVIEWING" or review["version"] != form["version"]:
@@ -204,21 +212,24 @@ class Reviews:
             payload_items = []
             for item in items:
                 edited = json.loads(item["edited"])
-                if item["kind"] == "action_items" and item["disposition"] == "REGISTER" and edited["owner"] not in members:
+                if item["locked"] and item["disposition"] == "REGISTER":
+                    raise ValueError("이미 등록된 항목은 다시 등록할 수 없습니다.")
+                if decision == "approve" and item["kind"] == "action_items" and item["disposition"] == "REGISTER" and edited["owner"] not in members:
                     raise ValueError("등록 대상 업무의 담당자 계정을 확인해 주세요.")
-                if item["kind"] == "action_items" and edited.get("due") and date.fromisoformat(edited["due"]) < date.fromisoformat(details["date"]):
+                if decision == "approve" and item["kind"] == "action_items" and edited.get("due") and date.fromisoformat(edited["due"]) < date.fromisoformat(details["date"]):
                     raise ValueError("기한은 회의 날짜보다 빠를 수 없습니다. 해당 항목을 수정해 주세요.")
                 payload_items.append({"position": item["position"], "kind": item["kind"], "disposition": item["disposition"],
                                       "edited": edited, "original": json.loads(item["original"])})
             approval = uuid4().hex
             payload = {"intake": form["intake"], "review_version": review["version"], "items": payload_items,
-                       "registration_items": [i for i in payload_items if i["disposition"] == "REGISTER"],
+                       "registration_items": [i for i in payload_items if i["disposition"] == "REGISTER"] if decision == "approve" else [],
+                       "decision": decision,
                        "registration_target": approved_target}
             project = self.jobs.archives.intakes.settings.project
             now = instant()
             db.execute("INSERT INTO approvals(id,project,approver,payload,created) VALUES(?,?,?,?,?)",
                        (approval, project, actor, json.dumps(payload, ensure_ascii=False), now.timestamp()))
-            if approved_target:
+            if approved_target and decision == "approve":
                 self.registrations.enqueue(db, approval, payload, approved_target)
             self.store.schedule(db, approval, 1, actor, self.jobs.archives.intakes.settings.admin, now)
             db.execute("UPDATE human_reviews SET status='APPROVAL_QUEUED',approval=?,approved_by=? WHERE intake=?", (approval, actor, form["intake"]))
@@ -227,6 +238,27 @@ class Reviews:
             db.execute("UPDATE slack_intakes SET status='APPROVAL_QUEUED' WHERE id=?", (form["intake"],))
             self.store.log(db, "HUMAN_FINAL_APPROVAL_SUBMITTED", form["intake"], actor)
         return form["intake"]
+
+    def reopen_held(self, intake: str, actor: str, version: int) -> None:
+        self.require_approver(intake, actor)
+        with self.store.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            self.check_actor(db, intake, actor)
+            review = db.execute("SELECT * FROM human_reviews WHERE intake=?", (intake,)).fetchone()
+            if review is None or review["status"] != "APPROVED" or review["version"] != version:
+                raise ValueError("완료된 최신 검토 건만 재심사할 수 있습니다.")
+            batch = db.execute("SELECT status FROM registration_batches WHERE approval=?", (review["approval"],)).fetchone()
+            held = db.execute("SELECT 1 FROM human_review_items WHERE intake=? AND disposition='HOLD' AND locked=0", (intake,)).fetchone()
+            if batch is None or batch[0] != "SUCCEEDED" or held is None:
+                raise ValueError("등록 완료 건의 보류 항목이 필요합니다.")
+            db.execute("UPDATE human_review_items SET locked=1,disposition='EXCLUDE' WHERE intake=? AND disposition='REGISTER'", (intake,))
+            db.execute("UPDATE human_reviews SET status='REVIEWING',version=version+1,approval=NULL,approved_by=NULL,attempts=0,due=0,lease=0,notified=0,notice_attempts=0,notice_due=0 WHERE intake=?", (intake,))
+            db.execute("UPDATE human_review_views SET consumed=1 WHERE intake=?", (intake,))
+            db.execute("UPDATE live_extractions SET status='WAITING_REVIEW' WHERE intake=?", (intake,))
+            db.execute("UPDATE slack_intakes SET status='WAITING_REVIEW' WHERE id=?", (intake,))
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='review_waits'").fetchone():
+                db.execute("UPDATE review_waits SET generation=generation+1,started=?,first_sent=0,escalation_sent=0 WHERE intake=?", (time.time(), intake))
+            self.store.log(db, "HELD_ITEMS_REOPENED", intake, actor)
 
     def claim(self) -> dict[str, Any] | None:
         now = time.time()
@@ -244,12 +276,13 @@ class Reviews:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT * FROM human_reviews WHERE intake=?", (intake,)).fetchone()
             approval = db.execute("SELECT * FROM approvals WHERE id=?", (row["approval"],)).fetchone()
-            if approval is None or approval["status"] != "APPROVED" or approval["decided_by"] != row["approved_by"]:
+            if approval is None or approval["status"] not in {"APPROVED", "REJECTED"} or approval["decided_by"] != row["approved_by"]:
                 raise ValueError("영속 승인 결과를 확인할 수 없습니다.")
-            db.execute("UPDATE human_reviews SET status='APPROVED',last_error=NULL WHERE intake=?", (intake,))
-            db.execute("UPDATE live_extractions SET status='APPROVED' WHERE intake=?", (intake,))
-            db.execute("UPDATE slack_intakes SET status='APPROVED' WHERE id=?", (intake,))
-            self.store.log(db, "HUMAN_REVIEW_APPROVED", intake, row["approved_by"])
+            status = approval["status"]
+            db.execute("UPDATE human_reviews SET status=?,last_error=NULL WHERE intake=?", (status, intake))
+            db.execute("UPDATE live_extractions SET status=? WHERE intake=?", (status, intake))
+            db.execute("UPDATE slack_intakes SET status=? WHERE id=?", (status, intake))
+            self.store.log(db, "HUMAN_REVIEW_" + status, intake, row["approved_by"])
 
     def fail(self, row: dict[str, Any], kind: str) -> None:
         with self.store.connect() as db:
