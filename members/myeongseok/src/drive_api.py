@@ -110,6 +110,28 @@ class DriveAPI:
         if not metadata or metadata.get("trashed") or metadata.get("mimeType") != FOLDER_MIME:
             raise DriveFailure()
 
+    def download(self, identity: str) -> bytes:
+        # https://developers.google.com/workspace/drive/api/guides/manage-downloads
+        try:
+            if not self.credentials.valid:
+                self.credentials.refresh(BoundedRequest())
+            with httpx.Client(timeout=30, follow_redirects=False) as client:
+                with client.stream("GET", "https://www.googleapis.com/drive/v3/files/" + file_id(identity),
+                                   params={"alt": "media"},
+                                   headers={"Authorization": "Bearer " + self.credentials.token}) as response:
+                    if response.status_code != 200:
+                        raise DriveFailure(response.status_code == 429 or response.status_code >= 500)
+                    data = bytearray()
+                    for part in response.iter_bytes():
+                        data.extend(part)
+                        if len(data) > MAX_BYTES:
+                            raise ValueError("전사본 크기 제한을 초과했습니다.")
+                    return bytes(data)
+        except GoogleAuthError:
+            raise DriveFailure() from None
+        except httpx.HTTPError:
+            raise DriveFailure(True) from None
+
     def create_folder(self, identity: str) -> None:
         # https://developers.google.com/workspace/drive/api/guides/folder
         if self.metadata(identity) is None:

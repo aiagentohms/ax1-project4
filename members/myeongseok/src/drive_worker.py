@@ -64,7 +64,7 @@ async def notify_one(archives: ArchiveStore, slack: Any) -> bool:
     row = await run_in_threadpool(archives.intakes.get, job["intake"])
     try:
         await slack.call("chat.postMessage", channel=row["channel"], thread_ts=row["message_ts"],
-                         text="전사본을 Google Drive에 보관했습니다. AI 분석 연결 대기 상태이며, 업무는 등록하지 않았습니다.",
+                         text="전사본을 Google Drive에 보관했습니다. AI 연결이 준비되면 추출 결과를 이 스레드로 안내합니다. 업무는 등록하지 않았습니다.",
                          unfurl_links=False, unfurl_media=False)
         await run_in_threadpool(archives.notice_done, job["intake"])
     except SlackFailure:
