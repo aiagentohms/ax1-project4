@@ -110,6 +110,12 @@ $env:PYTHONIOENCODING='utf-8'; uv run --project members/hyeongu python -m hyeong
 uv run --project members/hyeongu hyeongu P1 --trial 1 --audio C:/recordings/P1.m4a
 ```
 
+Slack에서 올려 승인한 실행의 성공률과 처리 시간. DB는 읽기만 하고, `--since`로 집계를 시작할 시각을 바꾼다:
+
+```powershell
+uv run --project members/hyeongu python -m hyeongu.evaluation.metrics
+```
+
 결과 파일 검사:
 
 ```powershell
