@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import asdict
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, TypedDict
 
@@ -15,25 +15,33 @@ from .budget import MAXIMUM_REQUEST_USD
 from .extraction_store import ExtractionStore
 from .slack_intake import MeetingDetails
 from .workflow import Extraction, MEMBER, MODEL, Reply, cost_usd
+from .evidence_sources import (ReferenceExtraction, EvidenceMismatchError,
+                               EvidenceReferenceError, source_catalog, resolve_evidence)
 
 # 메타데이터·전사본을 포함한 입력 바이트 제한. 큰 파일은 자동 분할·추가 호출하지 않습니다.
 MAX_INPUT_BYTES = 600_000
 LiveExtractor = Callable[[dict[str, Any], str], Reply]
 
 
+@dataclass
+class ReferenceReply(Reply):
+    evidence_mode: str = "source-ids-v1"
+
+
 def live_openai_extractor(key: str) -> LiveExtractor:
     def extract(meeting: dict[str, Any], transcript: str) -> Reply:
+        sources = source_catalog(transcript)
         # https://developers.openai.com/api/docs/guides/structured-outputs
         # https://developers.openai.com/api/docs/models/gpt-6-luna
         with OpenAI(api_key=key, max_retries=0, timeout=90.0) as client:
             response = client.responses.create(
                 model=MODEL, instructions=(MEMBER / "src" / "live_prompt.txt").read_text(encoding="utf-8"),
-                input=json.dumps({"meeting": meeting, "transcript": transcript}, ensure_ascii=False),
+                input=json.dumps({"meeting": meeting, "transcript_sources": sources}, ensure_ascii=False),
                 text={"format": {"type": "json_schema", "name": "live_meeting_extraction",
-                                 "schema": Extraction.model_json_schema(), "strict": True}},
+                                 "schema": ReferenceExtraction.model_json_schema(), "strict": True}},
                 reasoning={"effort": "medium"}, max_output_tokens=8000, service_tier="default", store=False)
         usage = response.usage
-        return Reply(text=response.output_text, model=response.model,
+        return ReferenceReply(text=response.output_text, model=response.model,
                      input_tokens=usage.input_tokens if usage else None,
                      output_tokens=usage.output_tokens if usage else None,
                      cached_tokens=usage.input_tokens_details.cached_tokens if usage else 0,
@@ -78,7 +86,7 @@ def validate_live(reply: Reply, meeting: dict[str, Any], transcript: str) -> Ext
                 not any(part.strip() in line for line in transcript.splitlines())
                 for part in item.evidence.splitlines() if part.strip()
             ):
-                raise ValueError("전사본에 없는 근거입니다.")
+                raise EvidenceMismatchError("전사본에 없는 근거입니다.")
     for item in result.action_items:
         if item.owner is not None and item.owner not in names:
             raise ValueError("연결된 참석자·수행 후보 명단에 없는 담당자입니다.")
@@ -132,23 +140,35 @@ class LiveExtraction:
         job = self.jobs.get(state["intake"])
         if job["reply"]:
             return {"reply": json.loads(job["reply"])}
-        reservation = self.jobs.store.reserve(self.jobs.archives.intakes.settings.project,
-            "live-extraction:" + state["intake"], MAXIMUM_REQUEST_USD)
+        generation = job.get("generation", "original")
+        request_id = "live-extraction:" + state["intake"] + (":" + generation if generation != "original" else "")
+        reservation = self.jobs.store.reserve(self.jobs.archives.intakes.settings.project, request_id, MAXIMUM_REQUEST_USD)
         self.jobs.begin_call(state["intake"], reservation)
         reply = self.extractor(state["meeting"], state["transcript"])
         self.jobs.save_reply(state["intake"], asdict(reply))
         return {"reply": asdict(reply)}
 
     def validate(self, state: LiveState) -> dict[str, Any]:
-        reply = Reply(**state["reply"])
+        saved_reply = dict(state["reply"])
+        mode = saved_reply.pop("evidence_mode", "verbatim")
+        reply = Reply(**saved_reply)
         job = self.jobs.get(state["intake"])
         with self.jobs.store.connect() as db:
             reservation = db.execute("SELECT status FROM reservations WHERE id=?", (job["reservation"],)).fetchone()
         if reservation and reservation["status"] == "RESERVED":
             self.jobs.store.settle(job["reservation"], cost_usd(reply))
+        if mode == "source-ids-v1":
+            # 원본 응답은 DB·체크포인트에 그대로 보존하고 검증용 인용문만 복원한다.
+            if (not reply.complete or not reply.text or reply.input_tokens is None or reply.output_tokens is None
+                    or reply.input_tokens < 0 or reply.output_tokens < 0):
+                raise ValueError("응답 또는 사용량을 확인할 수 없습니다.")
+            resolved = resolve_evidence(reply.text, state["transcript"])
+            reply = replace(reply, text=json.dumps(resolved, ensure_ascii=False))
+        elif mode != "verbatim":
+            raise EvidenceReferenceError("지원하지 않는 근거 참조 방식입니다.")
         result = validate_live(reply, state["meeting"], state["transcript"])
         return {"result": {"meeting": state["meeting"], "extraction": result.model_dump(mode="json"),
-                           "model": reply.model, "input_tokens": reply.input_tokens,
+                           "evidence_mode": mode, "model": reply.model, "input_tokens": reply.input_tokens,
                            "output_tokens": reply.output_tokens, "cost_usd": cost_usd(reply)}}
 
     def finish(self, state: LiveState) -> dict[str, Any]:
@@ -166,6 +186,8 @@ class LiveExtraction:
             for source, target in (("load", "extract"), ("extract", "validate"), ("validate", "save"), ("save", END)):
                 builder.add_edge(source, target)
             graph = builder.compile(checkpointer=saver)
-            config = {"configurable": {"thread_id": intake}, "recursion_limit": 8}
+            generation = self.jobs.get(intake).get("generation", "original")
+            thread_id = intake if generation == "original" else intake + ":" + generation
+            config = {"configurable": {"thread_id": thread_id}, "recursion_limit": 8}
             saved = graph.get_state(config)
             graph.invoke(None if saved.values else {"intake": intake}, config)

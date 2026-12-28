@@ -283,3 +283,6 @@ def test_live_sdk_request_is_single_structured_no_store_call(monkeypatch):
     assert captured["store"] is False and captured["max_output_tokens"] == 8000
     assert captured["text"]["format"]["strict"] is True
     assert reply.input_tokens == 10
+    assert reply.evidence_mode == "source-ids-v1"
+    assert json.loads(captured["input"])["transcript_sources"][0]["id"] == "S00001"
+    assert captured["text"]["format"]["schema"]["$defs"]["ReferenceAction"]["properties"]["evidence"]["type"] == "array"

@@ -17,7 +17,11 @@ def result_button(intake: str, page: int, label: str = "추출 결과 보기") -
 
 def result_notice(job: dict[str, Any], channel: str, thread: str) -> dict[str, Any]:
     if job["status"] != "WAITING_REVIEW":
-        text = ("AI 추출을 중단했습니다. 자동 재호출하지 않습니다. 관리자가 예산·입력·실행 상태를 확인해 주세요. "
+        reason = {"EvidenceMismatchError": "AI 근거 인용이 전사본 원문과 일치하지 않아 중단했습니다.",
+                  "EvidenceReferenceError": "AI가 선택한 근거 구간을 확인할 수 없어 중단했습니다.",
+                  "BudgetExceeded": "설정된 추출 예산 한도에 도달해 중단했습니다."}.get(job.get("last_error"),
+                    "AI 추출을 중단했습니다. 관리자가 예산·입력·실행 상태를 확인해 주세요.")
+        text = (reason + " 자동 재호출하지 않습니다. "
                 "Drive 원본은 보존했으며 업무는 등록하지 않았습니다.")
         return {"channel": channel, "thread_ts": thread, "text": text}
     result = json.loads(job["result"])

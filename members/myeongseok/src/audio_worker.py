@@ -49,7 +49,11 @@ def audio_step(jobs: Any, speech: Any, drive: Any, source_drive: Any) -> bool:
                     raise ValueError("게시 중 전사본 내용이 변경됐습니다.")
             drive.upload(identity, job["folder"], "Dispatch_" + intake + "_transcript.txt", data, intake, digest)
             jobs.publish_complete(intake)
-            path.unlink(missing_ok=True)
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                # 원격 게시·DB 완료 뒤 캐시 정리만 실패해도 완료 결과를 되돌리지 않는다.
+                jobs.update(intake, last_error="LocalAudioCleanupFailed")
             return True
         state = speech.request("GET", job["job_id"])
         if state["status"] == "missing":
