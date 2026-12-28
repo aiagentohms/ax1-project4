@@ -1,7 +1,7 @@
 # youngmin — 회의록 오케스트레이션
 
 회의 전사본에서 할 일 · 결정 · 미결을 뽑아 초안을 만들고, 사람이 승인한 뒤에만 Notion · Google Calendar · Slack 에 등록하는 워크플로우입니다.
-지금은 **5단계의 첫 묶음(되돌리기)** 까지 있습니다. Slack 에 전사본을 올리고 버튼으로 승인하면 Notion · Google Calendar 에 쓰고 담당자에게 DM 을 보냅니다. 도중에 막히면 만든 것을 되돌립니다. 2026-12-28 에 테스트 계정으로 회의 1건(P2)을 끝까지 등록했습니다 (확인한 것과 남은 것: [docs/ACCOUNTS.md](docs/ACCOUNTS.md) 4절). `--dry` 로 켜면 계정 없이 연습할 수 있습니다.
+지금은 **5단계의 둘째 묶음(감사 기록)** 까지 있습니다. Slack 에 전사본을 올리고 버튼으로 승인하면 Notion · Google Calendar 에 쓰고 담당자에게 DM 을 보냅니다. 도중에 막히면 만든 것을 되돌립니다. 실행마다 있었던 일은 감사 기록 파일에 남습니다. 2026-12-28 에 테스트 계정으로 회의 1건(P2)을 끝까지 등록했습니다 (확인한 것과 남은 것: [docs/ACCOUNTS.md](docs/ACCOUNTS.md) 4절). `--dry` 로 켜면 계정 없이 연습할 수 있습니다.
 
 ## 문서
 
@@ -40,12 +40,16 @@ uv run --project members/youngmin python -m meeting_note_agent.approval_run appr
 uv run --project members/youngmin python -m meeting_note_agent.approval_run show <실행ID>                       # 상태 · 초안 · 등록 대장 · 누름 기록
 uv run --project members/youngmin python -m meeting_note_agent.approval_run recover                             # 꺼져서 멈춘 실행 잇기
 
+uv run --project members/youngmin python -m meeting_note_agent.audit                                           # 마지막 실행의 감사 기록 보기 (읽기만 한다)
+uv run --project members/youngmin python -m meeting_note_agent.audit <실행ID> --dry                             # 실행을 골라서. --dry 는 연습의 기록
+
 bash members/youngmin/scripts/verify.sh                                                # 올리기 전 확인 (API 호출 없음)
 ```
 
 - 결과는 `results/youngmin/<회의ID>_transcript_r<회차>.json` 에 씁니다. 연습용(P1 ~ P3)은 `results/youngmin/practice/` 아래입니다.
 - 같은 이름의 결과가 이미 있으면 API 를 부르기 전에 멈춥니다. 실패한 실행의 결과도 지우지 않습니다.
 - `approval_run` 은 결과 파일을 쓰지 않습니다. 실행 기록은 `members/youngmin/data/dry.db` 에 남습니다. 연습(`slack_door --dry`)도 이 파일을 쓰고, 실제 등록은 `runs.db` 를 씁니다. 둘 다 커밋되지 않습니다. `start` · `approve` · `reject` 는 각각 다른 프로세스입니다.
+- 감사 기록은 저장소 옆에 남습니다: 실제는 `data/runs.audit.jsonl`, 연습은 `data/dry.audit.jsonl`. 이것도 커밋되지 않습니다. 평가 실행(`eval_run`)은 감사 기록을 남기지 않습니다.
 - 실행이 끝나면 방금 쓴 파일을 팀 검사기(`shared/tools/validate.py`)로 검사해 ✅ / ❌ 를 찍습니다.
 
 ## 2. 도구 · 모델 · 기술 스택
@@ -113,6 +117,7 @@ flowchart TB
 - 멤버 ID 를 아는 담당자에게는 맡은 일을 DM 으로 보냅니다. 기한이 빠른 일이 위에 옵니다. 승인자에게는 승인한 뒤 할 일을 한 통에 모아 보냅니다: 본인이 맡은 일 · 직접 전할 사람(외부 인원과 Slack 을 쓰지 않는 사람) · 담당자를 정할 일.
 - 등록은 쓰기마다 대장에 "보내는 중" 을 먼저 적고, 쓴 뒤에 받은 ID 를 적습니다. 도중에 꺼지면 대장을 보고 끝난 것은 건너뛰고, 보내다 만 것은 밖에 있는지 찾아본 뒤에 이어 갑니다. 갔는지 모르는 Slack 알림만은 다시 보내지 않고 승인자에게 이름을 알려 줍니다.
 - 회의록 · 할 일 · 캘린더를 쓰다 막히면 만든 것을 거꾸로 되돌립니다. Notion 줄은 휴지통으로 보내고 캘린더 일정은 지웁니다. 모두 없어진 것을 다시 본 뒤에만 "되돌렸습니다" 라고 하고, 같은 파일을 다시 올릴 수 있습니다. 하나라도 남거나 모르면 `MANUAL_REQUIRED` 로 끝내고 남은 것의 종류 · 건수 · 링크를 스레드에 적습니다. 알림이 나간 뒤에는 되돌리지 않습니다 (D-052).
+- 상태가 바뀔 때, 버튼을 누를 때, LLM 이나 바깥 서비스를 부를 때마다 감사 기록에 한 줄을 덧붙입니다. 실패한 줄은 지우거나 고치지 않습니다. 회의 내용은 적지 않고, 멤버 ID 와 외부 ID 는 끝 네 자리만, 오류는 종류와 코드만 적습니다. 기록을 남기지 못해도 등록은 계속합니다. 실습용 기록이고 위변조를 막지는 않습니다 (D-053).
 - 평가 실행은 초안에서 멈춥니다. 채점은 사람이 고치기 전 초안으로 하기 때문입니다.
 
 구조와 이유는 [ARCHITECTURE.md](ARCHITECTURE.md) 와 [DECISIONS.md](DECISIONS.md) 에 있습니다.
@@ -129,10 +134,10 @@ flowchart TB
 - 실제 Slack 에서 아직 확인하지 못한 것 (봇을 끈 동안 올린 파일, 채널에 있는 사람의 `@` 등): [docs/SLACK.md](docs/SLACK.md) 4절
 - 승인 화면에서 빠진 할 일을 두 건 이상 더하거나, 규칙 검사가 뺀 결정을 되살리는 것
 - 녹음부터 돌리는 `audio` 방식
-- 감사 기록 파일과 시나리오 실행기 (T1 ~ T8)
+- 시나리오 실행기 (T1 ~ T8)
 - 최종용 27회의 채점과 보고서. 프롬프트는 연습용 P1 · P2 로 고친 뒤 `8c69deb` 에서 고정했습니다 (D-037)
 
 ## 코드 읽는 순서
 
-`src/meeting_note_agent/` 는 이 순서로 읽습니다: `config` → `transcript` → `schemas` → `prompt` → `usage` → `llm` → `rules` → `graph` → `eval_run`, 이어서 `store` → `approval` → `approval_run`, 그다음 `slack_view` → `slack_door`, 그리고 `registration` (이어서 `store` 의 맨 아래와 `graph` 의 등록 노드), 마지막으로 `web` → `notion` → `gcal` → `gdrive` → `slack_notice` → `google_login`. 되돌리기는 `registration` 의 `compensate` → `graph` → `notion` · `gcal` 의 `remove` 와 `tidy` → `slack_view` 의 `closing` 순서로 읽습니다.
+`src/meeting_note_agent/` 는 이 순서로 읽습니다: `config` → `transcript` → `schemas` → `prompt` → `usage` → `llm` → `rules` → `graph` → `eval_run`, 이어서 `store` → `approval` → `approval_run`, 그다음 `slack_view` → `slack_door`, 그리고 `registration` (이어서 `store` 의 맨 아래와 `graph` 의 등록 노드), 마지막으로 `web` → `notion` → `gcal` → `gdrive` → `slack_notice` → `google_login`. 되돌리기는 `registration` 의 `compensate` → `graph` → `notion` · `gcal` 의 `remove` 와 `tidy` → `slack_view` 의 `closing` 순서로 읽습니다. 감사 기록은 `audit` → `store` 의 `note` → `registration` 의 `audited` → `approval` 순서로 읽습니다.
 `#:` 로 시작하는 줄은 읽고 지우는 학습 주석입니다.

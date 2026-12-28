@@ -424,3 +424,17 @@
 - 한계: Notion 연결에 고치기(Update content) 권한이 있어야 하고, 켤 때 이 권한을 확인하지 못한다. 없으면 되돌리기가 403 으로 막혀 `MANUAL_REQUIRED` 가 된다. 사람이 그 사이에 고친 줄도 휴지통에 간다. 새 캘린더가 비었는지 보고 지우는 사이에 다른 회의가 거기에 쓰면 그 일정도 사라진다 (그 회의의 마지막 확인이 잡는다). 휴지통에 있는 줄을 읽으면 무엇이 오는지는 문서에 없다. 실제 계정에서는 아직 돌려 보지 않았다
 - 확인한 문서: [Notion 휴지통](https://developers.notion.com/reference/archive-a-page) · [Notion 권한](https://developers.notion.com/reference/capabilities) · [일정 지우기](https://developers.google.com/workspace/calendar/api/v3/reference/events/delete) · [캘린더 지우기](https://developers.google.com/workspace/calendar/api/v3/reference/calendars/delete)
 - 지키는 장치: `tests/test_registration.py` · `tests/test_tools.py` · `tests/test_slack.py`
+
+### D-053 [arch] 실행마다 있었던 일을 감사 기록 파일에 한 줄씩 덧붙인다. 글과 비밀 값은 적지 않는다 (2026-12-28)
+- 상태: 유효 · 정한 사람: 덧붙이기만 하는 파일로 남기고 전사본과 할 일의 글 · 토큰 · 오류 글을 적지 않으며 외부 ID 는 끝 네 자리만 쓴다는 것은 영민의 설계 (① 9절), "세부" 로 적은 것은 **AI 가 정함 · 확인 전**. 코드에 있음
+- 네 가지를 적는다: 상태가 바뀜(`status`) · 버튼을 누름(`press`, 받아들이지 않은 것도) · LLM 요청(`llm`) · 바깥 호출(`tool`). 실행 안에서 번호(`seq`)가 이어지고 봇을 껐다 켜도 이어진다
+- 세부 · 파일 자리: 설계의 `data/audit.jsonl` 대신 저장소 옆에 둔다 (`runs.db` → `runs.audit.jsonl`, `dry.db` → `dry.audit.jsonl`). 연습의 기록이 실제 기록에 섞이지 않는다
+- 세부 · 칸: 설계의 예시에 있던 `node` 는 뺐다. 무엇을 하던 중인지는 `action` 과 항목 키로 알 수 있다. `retry` 는 1부터 세는 `attempt` 로 바꿨다
+- 세부 · 전사본과 초안: 설계는 길이와 해시를 남기기로 했는데 해시만 남긴다 (회의 키, 초안의 판). 같은 것인지 가리는 데는 해시로 충분하다
+- 세부 · 사람: 누른 사람의 멤버 ID 도 끝 네 자리만 적는다. 온전한 값은 저장소의 `presses` 에 있다
+- 세부 · 사유와 고친 내용: 거절 사유는 적지 않고, 고친 것은 몇 곳인지만 적는다. 회의 내용이기 때문이다
+- 세부 · 기록하지 못하면: 터미널에 오류를 남기고 등록과 되돌리기는 계속한다. 이미 밖에 쓴 뒤에 멈추면 반쯤 등록된 채로 남는다. 이어 가기에 필요한 것은 모두 저장소에 있다
+- 세부 · 기계가 일한 시간: `VALIDATED` · `EXECUTING` · `COMPENSATING` 에 머문 시간의 합이다. 승인 대기와 함께 [접수] 를 누르기 전의 시간도 뺀다
+- 버린 안: DB 표로 남기기 — 고쳐 쓸 수 있고, 그대로 제출하기 어렵다. 도구마다 스스로 적기 — 새 도구를 붙일 때 빠뜨린다
+- 한계: 저장이 끝난 뒤에 적으므로 그 사이에 꺼지면 한 줄이 빠질 수 있다. 연결 층(`web`)이 스스로 다시 보낸 것(호출 한도, 읽기 실패)은 한 줄로 합쳐져 보이고 걸린 시간에만 드러난다. 접수 전에 돌려보낸 파일(같은 파일, 읽을 수 없는 파일)과 평가 실행은 적지 않는다. 봇이 꺼져 있던 시간은 일한 시간에서 빠지지 않는다. 실습용 기록이고 위변조를 막지 않는다
+- 지키는 장치: `tests/test_audit.py`
