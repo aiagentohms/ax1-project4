@@ -1,4 +1,5 @@
 """사람 두 명의 교차 채점용 빈 판정 칸을 만듭니다. 정답 파일은 읽지 않습니다."""
+
 import csv
 import json
 import sys
@@ -16,15 +17,38 @@ def main() -> None:
             path = ROOT / "results" / "myeongseok" / f"{identity}_transcript_r{trial}.json"
             result = json.loads(path.read_text(encoding="utf-8"))
             for item in result["action_items"] or [{}]:
-                rows.append({"meeting_id": identity, "trial": trial, "run_status": result["run"]["final_status"],
-                    "predicted_task": item.get("task", "(출력 없음)"), "predicted_owner": item.get("owner"),
-                    "predicted_due": item.get("due"), "evidence": item.get("evidence")})
-    fields = ["meeting_id", "trial", "run_status", "predicted_task", "predicted_owner", "predicted_due", "evidence",
-              "judge_1_answer_id", "judge_1_complete", "judge_2_answer_id", "judge_2_complete", "consensus", "notes"]
+                rows.append(
+                    {
+                        "meeting_id": identity,
+                        "trial": trial,
+                        "run_status": result["run"]["final_status"],
+                        "predicted_task": item.get("task", "(출력 없음)"),
+                        "predicted_owner": item.get("owner"),
+                        "predicted_due": item.get("due"),
+                        "evidence": item.get("evidence"),
+                    }
+                )
+    fields = [
+        "meeting_id",
+        "trial",
+        "run_status",
+        "predicted_task",
+        "predicted_owner",
+        "predicted_due",
+        "evidence",
+        "judge_1_answer_id",
+        "judge_1_complete",
+        "judge_2_answer_id",
+        "judge_2_complete",
+        "consensus",
+        "notes",
+    ]
+
     def safe(value: object) -> object:
         if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")):
             return "'" + value
         return value
+
     output = MEMBER / "docs" / "cross_review.csv"
     with output.open("x", encoding="utf-8-sig", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=fields)

@@ -1,4 +1,5 @@
 """.env 토큰으로 ngrok의 계정 고정 개발 주소를 실행합니다."""
+
 from __future__ import annotations
 
 import os
@@ -47,13 +48,26 @@ def main() -> int:
     environment.pop("NGROK_API_KEY", None)
     environment["NGROK_AUTHTOKEN"] = token.strip()
     config = MEMBER / "data" / "ngrok-local.yml"
-    config.write_text('version: "3"\nagent:\n  console_ui: false\n  web_addr: 127.0.0.1:4040\n', encoding="utf-8")
+    config.write_text(
+        'version: "3"\nagent:\n  console_ui: false\n  web_addr: 127.0.0.1:4040\n', encoding="utf-8"
+    )
     # https://ngrok.com/docs/gateway/agent/cli
     # --url을 지정하지 않으면 계정에 배정된 고정 개발 주소를 사용합니다.
-    process = subprocess.Popen([str(binary), "http", "http://127.0.0.1:8000", "--inspect=false",
-        "--log=false", "--config", str(config)], env=environment,
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+    process = subprocess.Popen(
+        [
+            str(binary),
+            "http",
+            "http://127.0.0.1:8000",
+            "--inspect=false",
+            "--log=false",
+            "--config",
+            str(config),
+        ],
+        env=environment,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+    )
     try:
         endpoint = ""
         print("ngrok 고정 개발 주소에 연결 중입니다.")
@@ -61,7 +75,9 @@ def main() -> int:
         with httpx.Client(timeout=2, trust_env=False) as client:
             for _ in range(60):
                 if process.poll() is not None:
-                    raise RuntimeError("ngrok 연결에 실패했습니다. 계정 인증·토큰·동시 실행 상태를 확인해 주세요.")
+                    raise RuntimeError(
+                        "ngrok 연결에 실패했습니다. 계정 인증·토큰·동시 실행 상태를 확인해 주세요."
+                    )
                 try:
                     response = client.get("http://127.0.0.1:4040/api/endpoints")
                     response.raise_for_status()
@@ -74,16 +90,28 @@ def main() -> int:
                     pass
                 time.sleep(1)
         target = urlsplit(endpoint)
-        if (target.scheme != "https" or not target.hostname or target.username or target.password
-                or target.port not in {None, 443} or target.path not in {"", "/"}
-                or not target.hostname.endswith((".ngrok-free.app", ".ngrok-free.dev", ".ngrok.app", ".ngrok.dev"))):
+        if (
+            target.scheme != "https"
+            or not target.hostname
+            or target.username
+            or target.password
+            or target.port not in {None, 443}
+            or target.path not in {"", "/"}
+            or not target.hostname.endswith(
+                (".ngrok-free.app", ".ngrok-free.dev", ".ngrok.app", ".ngrok.dev")
+            )
+        ):
             raise RuntimeError("계정의 HTTPS 개발 주소를 확인할 수 없습니다.")
         endpoint = endpoint.rstrip("/")
         previous = values.get("NGROK_DEV_URL")
         if previous and previous != endpoint:
-            raise RuntimeError("저장된 개발 주소와 연결된 계정 주소가 다릅니다. 계정 설정을 확인해 주세요.")
+            raise RuntimeError(
+                "저장된 개발 주소와 연결된 계정 주소가 다릅니다. 계정 설정을 확인해 주세요."
+            )
         with httpx.Client(timeout=15, follow_redirects=False) as client:
-            response = client.get(endpoint + "/healthz", headers={"ngrok-skip-browser-warning": "1"})
+            response = client.get(
+                endpoint + "/healthz", headers={"ngrok-skip-browser-warning": "1"}
+            )
             if response.status_code != 200 or response.json().get("scope") != "slack-intake":
                 raise RuntimeError("공개 주소에서 Slack 서버를 확인하지 못했습니다.")
         set_key(str(path), "NGROK_DEV_URL", endpoint)
@@ -97,7 +125,11 @@ def main() -> int:
         return 0
     except Exception as exc:
         # HTTP·인증 오류 원문은 출력하지 않습니다.
-        print(str(exc) if isinstance(exc, RuntimeError) else "터널 실행 중 오류가 발생했습니다. 설정과 연결을 확인해 주세요.")
+        print(
+            str(exc)
+            if isinstance(exc, RuntimeError)
+            else "터널 실행 중 오류가 발생했습니다. 설정과 연결을 확인해 주세요."
+        )
         return 1
     finally:
         if process.poll() is None:

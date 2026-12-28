@@ -1,4 +1,5 @@
 """음성 파일은 디스크로 스트리밍하고 Drive에는 제한된 크기의 조각으로 보낸다."""
+
 from __future__ import annotations
 
 import hashlib
@@ -53,20 +54,38 @@ def slack_download(slack: Any, info: dict[str, Any], path: Path) -> str:
     # https://docs.slack.dev/reference/objects/file-object/#authentication
     url = info.get("url_private_download") or info.get("url_private") or ""
     target = urlsplit(url)
-    if (target.scheme != "https" or target.hostname != "files.slack.com" or target.username
-            or target.password or target.port not in {None, 443}):
+    if (
+        target.scheme != "https"
+        or target.hostname != "files.slack.com"
+        or target.username
+        or target.password
+        or target.port not in {None, 443}
+    ):
         raise ValueError("Slack 파일 주소가 아닙니다.")
     return download_audio(url, {"Authorization": "Bearer " + slack.token}, path, int(info["size"]))
 
 
 def drive_download(drive: Any, identity: str, path: Path, size: int) -> str:
     # https://developers.google.com/workspace/drive/api/guides/manage-downloads
-    return download_audio("https://www.googleapis.com/drive/v3/files/" + file_id(identity) + "?alt=media",
-                          drive_headers(drive), path, size)
+    return download_audio(
+        "https://www.googleapis.com/drive/v3/files/" + file_id(identity) + "?alt=media",
+        drive_headers(drive),
+        path,
+        size,
+    )
 
 
-def upload_audio(drive: Any, identity: str, folder: str, name: str, path: Path,
-                 intake: str, digest: str, *, input_demo: bool = False) -> None:
+def upload_audio(
+    drive: Any,
+    identity: str,
+    folder: str,
+    name: str,
+    path: Path,
+    intake: str,
+    digest: str,
+    *,
+    input_demo: bool = False,
+) -> None:
     # https://developers.google.com/workspace/drive/api/guides/manage-uploads#resumable
     # 재시도는 호출 장부가 최대 4회로 제한한다. 완료 응답 유실 시 같은 파일 ID를 재조회한다.
     size = path.stat().st_size
@@ -76,32 +95,60 @@ def upload_audio(drive: Any, identity: str, folder: str, name: str, path: Path,
     marker = "dispatch_input_demo" if input_demo else "dispatch_intake"
     if remote is None:
         headers = drive_headers(drive)
-        info = {"id": file_id(identity), "name": name, "parents": [file_id(folder)],
-                "mimeType": mimetypes.guess_type(name)[0] or "application/octet-stream",
-                "appProperties": {marker: intake, "content_md5": digest}}
+        info = {
+            "id": file_id(identity),
+            "name": name,
+            "parents": [file_id(folder)],
+            "mimeType": mimetypes.guess_type(name)[0] or "application/octet-stream",
+            "appProperties": {marker: intake, "content_md5": digest},
+        }
         with httpx.Client(timeout=60, follow_redirects=False) as client:
-            response = client.post("https://www.googleapis.com/upload/drive/v3/files",
-                params={"uploadType": "resumable", "fields": "id"}, json=info,
-                headers={**headers, "X-Upload-Content-Length": str(size), "X-Upload-Content-Type": info["mimeType"]})
+            response = client.post(
+                "https://www.googleapis.com/upload/drive/v3/files",
+                params={"uploadType": "resumable", "fields": "id"},
+                json=info,
+                headers={
+                    **headers,
+                    "X-Upload-Content-Length": str(size),
+                    "X-Upload-Content-Type": info["mimeType"],
+                },
+            )
             if response.status_code not in {200, 201}:
                 raise DriveFailure(response.status_code == 429 or response.status_code >= 500)
             location = response.headers.get("Location", "")
             target = urlsplit(location)
-            if (target.scheme != "https" or target.hostname != "www.googleapis.com"
-                    or target.username or target.password or target.port not in {None, 443}
-                    or not target.path.startswith("/upload/drive/v3/files")):
+            if (
+                target.scheme != "https"
+                or target.hostname != "www.googleapis.com"
+                or target.username
+                or target.password
+                or target.port not in {None, 443}
+                or not target.path.startswith("/upload/drive/v3/files")
+            ):
                 raise DriveFailure()
             with path.open("rb") as stream:
                 for offset in range(0, size, 8 * 1024 * 1024):
                     chunk = stream.read(8 * 1024 * 1024)
-                    response = client.put(location, content=chunk, headers={**headers,
-                        "Content-Length": str(len(chunk)),
-                        "Content-Range": f"bytes {offset}-{offset + len(chunk) - 1}/{size}"})
+                    response = client.put(
+                        location,
+                        content=chunk,
+                        headers={
+                            **headers,
+                            "Content-Length": str(len(chunk)),
+                            "Content-Range": f"bytes {offset}-{offset + len(chunk) - 1}/{size}",
+                        },
+                    )
                     expected = {200, 201} if offset + len(chunk) == size else {308}
                     if response.status_code not in expected:
-                        raise DriveFailure(response.status_code == 429 or response.status_code >= 500)
+                        raise DriveFailure(
+                            response.status_code == 429 or response.status_code >= 500
+                        )
             remote = drive.metadata(identity)
-    if (not remote or remote.get("trashed") or folder not in remote.get("parents", [])
-            or remote.get("md5Checksum") != digest
-            or remote.get("appProperties", {}).get(marker) != intake):
+    if (
+        not remote
+        or remote.get("trashed")
+        or folder not in remote.get("parents", [])
+        or remote.get("md5Checksum") != digest
+        or remote.get("appProperties", {}).get(marker) != intake
+    ):
         raise DriveFailure()

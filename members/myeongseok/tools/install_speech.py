@@ -1,12 +1,13 @@
 """별도 GPU 환경과 검증한 출처의 FFmpeg를 명석 data/ 안에 설치한다."""
+
 from __future__ import annotations
 
 import hashlib
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import zipfile
+from pathlib import Path
 
 import httpx
 
@@ -20,10 +21,17 @@ def main() -> None:
     # https://www.gyan.dev/ffmpeg/builds/
     uv = shutil.which("uv") or str(Path.home() / ".local/bin/uv.exe")
     environment = os.environ.copy()
-    environment.update({"UV_PROJECT_ENVIRONMENT": str(ROOT / "data/speech-venv"),
-                        "UV_CACHE_DIR": str(ROOT / "data/uv-speech-cache")})
-    subprocess.run([uv, "sync", "--project", str(ROOT / "speech_service"), "--locked"],
-                   env=environment, check=True)
+    environment.update(
+        {
+            "UV_PROJECT_ENVIRONMENT": str(ROOT / "data/speech-venv"),
+            "UV_CACHE_DIR": str(ROOT / "data/uv-speech-cache"),
+        }
+    )
+    subprocess.run(
+        [uv, "sync", "--project", str(ROOT / "speech_service"), "--locked"],
+        env=environment,
+        check=True,
+    )
     folder = ROOT / "data/bin"
     folder.mkdir(parents=True, exist_ok=True)
     if (folder / "ffmpeg.exe").exists() and (folder / "ffprobe.exe").exists():
@@ -57,7 +65,9 @@ def main() -> None:
             # 압축 경로를 그대로 풀지 않고 명시한 목적 파일만 쓴다.
             with bundle.open(entries[0]) as source, (folder / executable).open("wb") as target:
                 shutil.copyfileobj(source, target)
-    (folder / "ffmpeg-source.txt").write_text(FFMPEG + "\nsha256=" + actual + "\n", encoding="utf-8")
+    (folder / "ffmpeg-source.txt").write_text(
+        FFMPEG + "\nsha256=" + actual + "\n", encoding="utf-8"
+    )
     print("GPU 실행 환경과 로컬 FFmpeg 설치를 완료했습니다.")
 
 

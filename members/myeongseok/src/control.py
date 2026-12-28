@@ -1,4 +1,5 @@
 """승인·알림·비용을 로컬 DB에 보존하는 운영 기반."""
+
 from __future__ import annotations
 
 import json
@@ -6,7 +7,7 @@ import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from decimal import Decimal, ROUND_CEILING
+from decimal import ROUND_CEILING, Decimal
 from pathlib import Path
 from typing import Any, Literal
 from uuid import uuid4
@@ -92,8 +93,10 @@ class Store:
     @staticmethod
     def log(db: sqlite3.Connection, action: str, subject: str, actor: str | None = None) -> None:
         # 원문·키·API 오류 본문은 감사 기록에 넣지 않습니다.
-        db.execute("INSERT INTO audit(at, action, subject, actor) VALUES(?,?,?,?)",
-                   (datetime.now(timezone.utc).isoformat(), action, subject, actor))
+        db.execute(
+            "INSERT INTO audit(at, action, subject, actor) VALUES(?,?,?,?)",
+            (datetime.now(timezone.utc).isoformat(), action, subject, actor),
+        )
 
     def create_project(self, project: str, admin: str) -> None:
         if not project.strip() or not admin.strip():
@@ -125,14 +128,20 @@ class Store:
         limit = micros(usd)
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            result = db.execute("UPDATE projects SET daily_limit=? WHERE id=? AND admin=?",
-                                (limit, project, actor))
+            result = db.execute(
+                "UPDATE projects SET daily_limit=? WHERE id=? AND admin=?", (limit, project, actor)
+            )
             if result.rowcount != 1:
                 raise PermissionError("관리자만 비용 상한을 변경할 수 있습니다.")
             self.log(db, "LIMIT_CHANGED", project, actor)
 
-    def reserve(self, project: str, request_key: str, maximum_usd: Decimal | str,
-                now: datetime | None = None) -> str:
+    def reserve(
+        self,
+        project: str,
+        request_key: str,
+        maximum_usd: Decimal | str,
+        now: datetime | None = None,
+    ) -> str:
         """동시 요청도 사용액+예약액 합계를 넘지 못하게 선예약합니다."""
         day = instant(now).astimezone(KST).date().isoformat()
         maximum = micros(maximum_usd)
@@ -141,18 +150,24 @@ class Store:
             config = db.execute("SELECT * FROM projects WHERE id=?", (project,)).fetchone()
             if config is None:
                 raise ValueError("먼저 프로젝트를 등록해 주세요.")
-            if db.execute("SELECT 1 FROM reservations WHERE project=? AND request_key=?",
-                          (project, request_key)).fetchone():
+            if db.execute(
+                "SELECT 1 FROM reservations WHERE project=? AND request_key=?",
+                (project, request_key),
+            ).fetchone():
                 raise ValueError("이미 요청한 실행 ID입니다. 자동 재호출하지 않습니다.")
             used = db.execute(
                 "SELECT COALESCE(SUM(COALESCE(charged, maximum)),0) FROM reservations WHERE project=? AND day=?",
                 (project, day),
             ).fetchone()[0]
             if used + maximum > config["daily_limit"]:
-                raise BudgetExceeded("프로젝트의 한국 날짜 기준 하루 LLM 예산이 부족합니다. 요청하지 않았습니다.")
+                raise BudgetExceeded(
+                    "프로젝트의 한국 날짜 기준 하루 LLM 예산이 부족합니다. 요청하지 않았습니다."
+                )
             reservation = uuid4().hex
-            db.execute("INSERT INTO reservations VALUES(?,?,?,?,?,?,?)",
-                       (reservation, project, request_key, day, maximum, None, "RESERVED"))
+            db.execute(
+                "INSERT INTO reservations VALUES(?,?,?,?,?,?,?)",
+                (reservation, project, request_key, day, maximum, None, "RESERVED"),
+            )
             self.log(db, "BUDGET_RESERVED", reservation)
         return reservation
 
@@ -165,7 +180,10 @@ class Store:
             if row is None or row["status"] != "RESERVED":
                 raise ValueError("이미 정산했거나 없는 예약입니다.")
             status = "UNKNOWN" if charged is None else "SETTLED"
-            db.execute("UPDATE reservations SET charged=?, status=? WHERE id=?", (charged, status, reservation))
+            db.execute(
+                "UPDATE reservations SET charged=?, status=? WHERE id=?",
+                (charged, status, reservation),
+            )
             self.log(db, "BUDGET_" + status, reservation)
             if charged is not None and charged > row["maximum"]:
                 self.log(db, "BUDGET_ESTIMATE_EXCEEDED", reservation)
@@ -178,11 +196,15 @@ class Store:
                 "SELECT COALESCE(SUM(COALESCE(charged, maximum)),0) FROM reservations WHERE project=? AND day=?",
                 (project, day),
             ).fetchone()[0]
-        return {"day": day, "limit_usd": config["daily_limit"] / 1_000_000,
-                "spent_or_reserved_usd": used / 1_000_000}
+        return {
+            "day": day,
+            "limit_usd": config["daily_limit"] / 1_000_000,
+            "spent_or_reserved_usd": used / 1_000_000,
+        }
 
-    def import_charge(self, project: str, actor: str, request_key: str,
-                      actual_usd: float, occurred: datetime) -> None:
+    def import_charge(
+        self, project: str, actor: str, request_key: str, actual_usd: float, occurred: datetime
+    ) -> None:
         """기존 실행 기록을 날짜 그대로 이관합니다. 다시 이관해도 중복 합산하지 않습니다."""
         charged = micros(actual_usd)
         day = instant(occurred).astimezone(KST).date().isoformat()
@@ -191,36 +213,61 @@ class Store:
             config = db.execute("SELECT * FROM projects WHERE id=?", (project,)).fetchone()
             if config is None or config["admin"] != actor:
                 raise PermissionError("관리자만 과거 비용을 이관할 수 있습니다.")
-            previous = db.execute("SELECT * FROM reservations WHERE project=? AND request_key=?",
-                                  (project, request_key)).fetchone()
+            previous = db.execute(
+                "SELECT * FROM reservations WHERE project=? AND request_key=?",
+                (project, request_key),
+            ).fetchone()
             if previous:
                 if previous["charged"] != charged or previous["day"] != day:
                     raise ValueError("기존 비용 기록과 이관 값이 다릅니다.")
                 return
-            db.execute("INSERT INTO reservations VALUES(?,?,?,?,?,?,?)",
-                       (uuid4().hex, project, request_key, day, charged, charged, "SETTLED"))
+            db.execute(
+                "INSERT INTO reservations VALUES(?,?,?,?,?,?,?)",
+                (uuid4().hex, project, request_key, day, charged, charged, "SETTLED"),
+            )
             self.log(db, "HISTORICAL_COST_IMPORTED", request_key, actor)
 
     @staticmethod
-    def schedule(db: sqlite3.Connection, approval: str, version: int, approver: str,
-                 admin: str, now: datetime) -> None:
-        for kind, recipient, seconds in [("REMIND_APPROVER", approver, 3600),
-                                          ("ESCALATE_ADMIN", admin, 86400)]:
-            db.execute("INSERT INTO notifications(id,approval,version,kind,recipient,due) VALUES(?,?,?,?,?,?)",
-                       (uuid4().hex, approval, version, kind, recipient, now.timestamp() + seconds))
+    def schedule(
+        db: sqlite3.Connection,
+        approval: str,
+        version: int,
+        approver: str,
+        admin: str,
+        now: datetime,
+    ) -> None:
+        for kind, recipient, seconds in [
+            ("REMIND_APPROVER", approver, 3600),
+            ("ESCALATE_ADMIN", admin, 86400),
+        ]:
+            db.execute(
+                "INSERT INTO notifications(id,approval,version,kind,recipient,due) VALUES(?,?,?,?,?,?)",
+                (uuid4().hex, approval, version, kind, recipient, now.timestamp() + seconds),
+            )
 
-    def create_approval(self, project: str, approver: str, payload: dict[str, Any],
-                        now: datetime | None = None) -> str:
+    def create_approval(
+        self, project: str, approver: str, payload: dict[str, Any], now: datetime | None = None
+    ) -> str:
         now = instant(now)
         config = self.project(project)
         if not approver.strip():
             raise ValueError("승인자가 필요합니다.")
         approval = uuid4().hex
         with self.connect() as db:
-            if not db.execute("SELECT 1 FROM approvers WHERE project=? AND user_id=?", (project, approver)).fetchone():
+            if not db.execute(
+                "SELECT 1 FROM approvers WHERE project=? AND user_id=?", (project, approver)
+            ).fetchone():
                 raise PermissionError("등록된 승인자만 선택할 수 있습니다.")
-            db.execute("INSERT INTO approvals(id,project,approver,payload,created) VALUES(?,?,?,?,?)",
-                       (approval, project, approver, json.dumps(payload, ensure_ascii=False), now.timestamp()))
+            db.execute(
+                "INSERT INTO approvals(id,project,approver,payload,created) VALUES(?,?,?,?,?)",
+                (
+                    approval,
+                    project,
+                    approver,
+                    json.dumps(payload, ensure_ascii=False),
+                    now.timestamp(),
+                ),
+            )
             self.schedule(db, approval, 1, approver, config["admin"], now)
             self.log(db, "APPROVAL_CREATED", approval)
         return approval
@@ -234,30 +281,41 @@ class Store:
         result["payload"] = json.loads(result["payload"])
         return result
 
-    def reassign(self, approval: str, actor: str, approver: str, now: datetime | None = None) -> None:
+    def reassign(
+        self, approval: str, actor: str, approver: str, now: datetime | None = None
+    ) -> None:
         now = instant(now)
         if not approver.strip():
             raise ValueError("승인자가 필요합니다.")
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT a.*, p.admin FROM approvals a JOIN projects p ON p.id=a.project WHERE a.id=?",
-                             (approval,)).fetchone()
+            row = db.execute(
+                "SELECT a.*, p.admin FROM approvals a JOIN projects p ON p.id=a.project WHERE a.id=?",
+                (approval,),
+            ).fetchone()
             if row is None or row["admin"] != actor:
                 raise PermissionError("관리자만 승인자를 바꿀 수 있습니다.")
             if row["status"] != "PENDING":
                 raise ValueError("이미 결정된 요청입니다.")
-            if not db.execute("SELECT 1 FROM approvers WHERE project=? AND user_id=?",
-                              (row["project"], approver)).fetchone():
+            if not db.execute(
+                "SELECT 1 FROM approvers WHERE project=? AND user_id=?", (row["project"], approver)
+            ).fetchone():
                 raise PermissionError("등록된 승인자만 선택할 수 있습니다.")
             version = row["version"] + 1
-            db.execute("UPDATE approvals SET approver=?,version=? WHERE id=?", (approver, version, approval))
-            db.execute("UPDATE notifications SET status='CANCELLED' WHERE approval=? AND status NOT IN ('SENT','CANCELLED')",
-                       (approval,))
+            db.execute(
+                "UPDATE approvals SET approver=?,version=? WHERE id=?",
+                (approver, version, approval),
+            )
+            db.execute(
+                "UPDATE notifications SET status='CANCELLED' WHERE approval=? AND status NOT IN ('SENT','CANCELLED')",
+                (approval,),
+            )
             self.schedule(db, approval, version, approver, row["admin"], now)
             self.log(db, "APPROVER_CHANGED", approval, actor)
 
-    def decide(self, approval: str, actor: str, version: int,
-               decision: Literal["approve", "reject"]) -> str:
+    def decide(
+        self, approval: str, actor: str, version: int, decision: Literal["approve", "reject"]
+    ) -> str:
         if decision not in {"approve", "reject"}:
             raise ValueError("승인 또는 거절만 가능합니다.")
         status = "APPROVED" if decision == "approve" else "REJECTED"
@@ -270,13 +328,19 @@ class Store:
                 if row["status"] == status and row["decided_by"] == actor:
                     return status
                 raise ValueError("이미 다른 결정으로 처리했습니다.")
-            db.execute("UPDATE approvals SET status=?,decided_by=? WHERE id=?", (status, actor, approval))
-            db.execute("UPDATE notifications SET status='CANCELLED' WHERE approval=? AND status NOT IN ('SENT','CANCELLED')",
-                       (approval,))
+            db.execute(
+                "UPDATE approvals SET status=?,decided_by=? WHERE id=?", (status, actor, approval)
+            )
+            db.execute(
+                "UPDATE notifications SET status='CANCELLED' WHERE approval=? AND status NOT IN ('SENT','CANCELLED')",
+                (approval,),
+            )
             self.log(db, "APPROVAL_" + status, approval, actor)
         return status
 
-    def dispatch(self, sender: Callable[[dict[str, Any]], None], now: datetime | None = None) -> int:
+    def dispatch(
+        self, sender: Callable[[dict[str, Any]], None], now: datetime | None = None
+    ) -> int:
         """워커가 주기적으로 호출합니다. Slack 전송기는 후속 연동 단계에서 주입합니다."""
         moment = instant(now).timestamp()
         sent = 0
@@ -284,22 +348,29 @@ class Store:
         for _ in range(100):
             with self.connect() as db:
                 db.execute("BEGIN IMMEDIATE")
-                db.execute("""UPDATE notifications SET status='DEAD',last_error='LeaseExpired'
+                db.execute(
+                    """UPDATE notifications SET status='DEAD',last_error='LeaseExpired'
                               WHERE status='SENDING' AND attempts>=? AND lease_until<=?""",
-                           (MAX_DELIVERY_ATTEMPTS, moment))
-                row = db.execute("""
+                    (MAX_DELIVERY_ATTEMPTS, moment),
+                )
+                row = db.execute(
+                    """
                     SELECT n.* FROM notifications n JOIN approvals a ON a.id=n.approval
                     WHERE n.version=a.version AND a.status='PENDING' AND n.due<=?
                     AND n.attempts<? AND (n.status IN ('QUEUED','RETRY')
                         OR (n.status='SENDING' AND n.lease_until<=?))
                     ORDER BY n.due,n.id LIMIT 1
-                """, (moment, MAX_DELIVERY_ATTEMPTS, moment)).fetchone()
+                """,
+                    (moment, MAX_DELIVERY_ATTEMPTS, moment),
+                ).fetchone()
                 if row is None:
                     break
                 job = dict(row)
                 job["attempts"] += 1
-                db.execute("UPDATE notifications SET status='SENDING',attempts=?,lease_until=? WHERE id=?",
-                           (job["attempts"], moment + 60, job["id"]))
+                db.execute(
+                    "UPDATE notifications SET status='SENDING',attempts=?,lease_until=? WHERE id=?",
+                    (job["attempts"], moment + 60, job["id"]),
+                )
             current = self.approval(job["approval"])
             if current["status"] != "PENDING" or current["version"] != job["version"]:
                 continue
@@ -308,13 +379,23 @@ class Store:
             except Exception as exc:
                 status = "DEAD" if job["attempts"] >= MAX_DELIVERY_ATTEMPTS else "RETRY"
                 with self.connect() as db:
-                    db.execute("""UPDATE notifications SET status=?,due=?,last_error=?
+                    db.execute(
+                        """UPDATE notifications SET status=?,due=?,last_error=?
                                   WHERE id=? AND status='SENDING'""",
-                               (status, moment + 30 * 2 ** (job["attempts"] - 1), type(exc).__name__, job["id"]))
+                        (
+                            status,
+                            moment + 30 * 2 ** (job["attempts"] - 1),
+                            type(exc).__name__,
+                            job["id"],
+                        ),
+                    )
                     self.log(db, "NOTIFICATION_" + status, job["id"])
             else:
                 with self.connect() as db:
-                    db.execute("UPDATE notifications SET status='SENT' WHERE id=? AND status='SENDING'", (job["id"],))
+                    db.execute(
+                        "UPDATE notifications SET status='SENT' WHERE id=? AND status='SENDING'",
+                        (job["id"],),
+                    )
                     self.log(db, "NOTIFICATION_SENT", job["id"])
                 sent += 1
         return sent

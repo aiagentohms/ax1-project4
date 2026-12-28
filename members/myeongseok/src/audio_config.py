@@ -1,4 +1,5 @@
 """음성 입력의 명시적 활성화와 파일 한도."""
+
 from pathlib import PurePath
 
 from dotenv import dotenv_values
@@ -14,7 +15,9 @@ def is_audio(name: str) -> bool:
 
 
 def enabled() -> bool:
-    return (dotenv_values(MEMBER / ".env", interpolate=False).get("STT_ENABLED") or "false").lower() == "true"
+    return (
+        dotenv_values(MEMBER / ".env", interpolate=False).get("STT_ENABLED") or "false"
+    ).lower() == "true"
 
 
 def supported(name: str) -> bool:

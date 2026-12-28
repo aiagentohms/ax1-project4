@@ -1,4 +1,5 @@
 """입력 처리와 승인된 업무 처리를 독립 실행하고 오류는 비밀값 없이 기록한다."""
+
 from __future__ import annotations
 
 import asyncio
@@ -28,8 +29,10 @@ async def worker_loop(name: str, cycle: Cycle) -> None:
 
 @asynccontextmanager
 async def worker_group(cycles: Mapping[str, Cycle]) -> AsyncIterator[None]:
-    tasks = [asyncio.create_task(worker_loop(name, cycle), name="dispatch-" + name)
-             for name, cycle in cycles.items()]
+    tasks = [
+        asyncio.create_task(worker_loop(name, cycle), name="dispatch-" + name)
+        for name, cycle in cycles.items()
+    ]
     try:
         yield
     finally:

@@ -1,4 +1,5 @@
 """Slack 설정 확인과 로컬 프로젝트 명단 준비."""
+
 from __future__ import annotations
 
 import argparse
@@ -49,7 +50,9 @@ def main() -> int:
             print("프로젝트 명단을 저장했습니다. 외부 서비스는 변경하지 않았습니다.")
         else:
             with store.connect() as db:
-                rows = db.execute("SELECT status,COUNT(*) AS count FROM slack_intakes GROUP BY status").fetchall()
+                rows = db.execute(
+                    "SELECT status,COUNT(*) AS count FROM slack_intakes GROUP BY status"
+                ).fetchall()
             print("프로젝트 참여자:", len(intakes.members()))
             for row in rows:
                 print(row["status"], row["count"])

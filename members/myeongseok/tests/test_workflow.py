@@ -1,4 +1,5 @@
 """실제 API를 호출하지 않고 성공·실패 경로와 요청 형식을 검사합니다."""
+
 from __future__ import annotations
 
 import json
@@ -24,7 +25,8 @@ def test_input_uses_only_allowed_files(tmp_path: Path, monkeypatch: pytest.Monke
     (folder / "input.json").write_text(original.model_dump_json(), encoding="utf-8")
     (folder / "script.md").write_text(
         "# 안내\n[U99] 안내: 넣지 마세요.\n## 대본\n\n[U01] 배수현: 안녕하세요.\n"
-        "## 다른 부분\n[U02] 안내: 넣지 마세요.\n", encoding="utf-8",
+        "## 다른 부분\n[U02] 안내: 넣지 마세요.\n",
+        encoding="utf-8",
     )
     read_text = Path.read_text
     accessed = []
@@ -81,12 +83,20 @@ def test_success_and_no_overwrite(tmp_path: Path, sample: dict[str, Any]) -> Non
     assert calls == ["P1"] and output.read_bytes() == before
 
 
-@pytest.mark.parametrize("field,value", [
-    ("owner", "명단에없는사람"), ("due", "2020-01-01"),
-    ("evidence", "이 문장은 전사본에 없습니다."), ("status", "알수없는상태"),
-])
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("owner", "명단에없는사람"),
+        ("due", "2020-01-01"),
+        ("evidence", "이 문장은 전사본에 없습니다."),
+        ("status", "알수없는상태"),
+    ],
+)
 def test_invalid_response_stops_without_retry(
-    tmp_path: Path, sample: dict[str, Any], field: str, value: str,
+    tmp_path: Path,
+    sample: dict[str, Any],
+    field: str,
+    value: str,
 ) -> None:
     sample["action_items"][0][field] = value
     calls = []
@@ -113,14 +123,18 @@ def test_unusable_response(tmp_path: Path, text: str, complete: bool) -> None:
 
 def test_missing_usage_is_not_invented(tmp_path: Path, sample: dict[str, Any]) -> None:
     state = wf.run(
-        "P1", 1, tmp_path / "practice" / "P1_transcript_r1.json",
+        "P1",
+        1,
+        tmp_path / "practice" / "P1_transcript_r1.json",
         lambda *_: wf.Reply(json.dumps(sample)),
     )
     assert state["result"].run.final_status == "FAILED"
     assert state["result"].run.metrics.cost_usd is None
 
 
-def test_api_failure_is_recorded_and_redacted(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_api_failure_is_recorded_and_redacted(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     calls = []
 
     def fail(*_: Any) -> wf.Reply:
@@ -137,28 +151,51 @@ def test_api_failure_is_recorded_and_redacted(tmp_path: Path, capsys: pytest.Cap
 
 
 def test_demo_has_no_llm_calls(tmp_path: Path) -> None:
-    state = wf.run("P1", 1, tmp_path / "practice" / "P1_transcript_r1.json", wf.demo_extractor, demo=True)
+    state = wf.run(
+        "P1", 1, tmp_path / "practice" / "P1_transcript_r1.json", wf.demo_extractor, demo=True
+    )
     assert state["passed"]
     assert state["result"].run.metrics.llm_calls == 0
     assert state["result"].run.models[0].provider == "local"
     assert "실제 LLM 결과가 아니" in state["result"].run.notes
 
 
-def test_openai_sdk_request_without_network(monkeypatch: pytest.MonkeyPatch, sample: dict[str, Any]) -> None:
+def test_openai_sdk_request_without_network(
+    monkeypatch: pytest.MonkeyPatch, sample: dict[str, Any]
+) -> None:
     requests = []
 
     def respond(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
         requests.append(body)
-        return httpx.Response(200, json={
-            "id": "resp_test", "object": "response", "created_at": 0,
-            "status": "completed", "model": wf.MODEL,
-            "output": [{"id": "msg_test", "type": "message", "role": "assistant", "status": "completed",
-                        "content": [{"type": "output_text", "text": json.dumps(sample), "annotations": []}]}],
-            "usage": {"input_tokens": 1000, "output_tokens": 200, "total_tokens": 1200,
-                      "input_tokens_details": {"cached_tokens": 100},
-                      "output_tokens_details": {"reasoning_tokens": 20}},
-        })
+        return httpx.Response(
+            200,
+            json={
+                "id": "resp_test",
+                "object": "response",
+                "created_at": 0,
+                "status": "completed",
+                "model": wf.MODEL,
+                "output": [
+                    {
+                        "id": "msg_test",
+                        "type": "message",
+                        "role": "assistant",
+                        "status": "completed",
+                        "content": [
+                            {"type": "output_text", "text": json.dumps(sample), "annotations": []}
+                        ],
+                    }
+                ],
+                "usage": {
+                    "input_tokens": 1000,
+                    "output_tokens": 200,
+                    "total_tokens": 1200,
+                    "input_tokens_details": {"cached_tokens": 100},
+                    "output_tokens_details": {"reasoning_tokens": 20},
+                },
+            },
+        )
 
     def client(**kwargs: Any) -> OpenAI:
         assert kwargs["max_retries"] == 0 and kwargs["timeout"] == 90
@@ -177,4 +214,6 @@ def test_openai_sdk_request_without_network(monkeypatch: pytest.MonkeyPatch, sam
 
 
 def test_long_context_price() -> None:
-    assert wf.cost_usd(wf.Reply("", input_tokens=300_000, output_tokens=1000)) == pytest.approx(0.06075)
+    assert wf.cost_usd(wf.Reply("", input_tokens=300_000, output_tokens=1000)) == pytest.approx(
+        0.06075
+    )

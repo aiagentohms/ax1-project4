@@ -1,4 +1,5 @@
 """실제 Google·Slack 없이 보관 승인 경계와 장애 복구를 검사합니다."""
+
 from __future__ import annotations
 
 import asyncio
@@ -10,7 +11,7 @@ import pytest
 
 from members.myeongseok.src.archive_store import ArchiveStore
 from members.myeongseok.src.control import Store
-from members.myeongseok.src.drive_api import DriveAPI, DriveFailure, DriveSettings, MAX_BYTES
+from members.myeongseok.src.drive_api import MAX_BYTES, DriveAPI, DriveFailure, DriveSettings
 from members.myeongseok.src.drive_worker import archive_one, notify_one
 from members.myeongseok.src.slack_api import SlackAPI, SlackFailure
 from members.myeongseok.src.slack_config import SlackSettings
@@ -26,8 +27,14 @@ class Slack:
 
     async def call(self, method, **kwargs):
         if method == "files.info":
-            return {"file": {"name": "meeting.txt", "size": len(self.data), "mode": self.mode,
-                             "url_private": "https://files.slack.com/test"}}
+            return {
+                "file": {
+                    "name": "meeting.txt",
+                    "size": len(self.data),
+                    "mode": self.mode,
+                    "url_private": "https://files.slack.com/test",
+                }
+            }
         if self.notice_fails:
             raise SlackFailure(True)
         return {"ok": True, "ts": "1"}
@@ -59,25 +66,35 @@ class Drive:
         self.uploads += 1
         if self.failure:
             raise self.failure
-        self.files[identity] = {"parents": [folder], "md5Checksum": digest,
-                                "appProperties": {"dispatch_intake": intake}}
+        self.files[identity] = {
+            "parents": [folder],
+            "md5Checksum": digest,
+            "appProperties": {"dispatch_intake": intake},
+        }
         if self.lose_response:
             raise DriveFailure(True)
 
 
 @pytest.fixture
 def archive(tmp_path):
-    settings = SlackSettings(bot_token="test", signing_secret="test", team="T1", channel="C1", admin="U1")
+    settings = SlackSettings(
+        bot_token="test", signing_secret="test", team="T1", channel="C1", admin="U1"
+    )
     intakes = IntakeStore(Store(tmp_path / "control.sqlite3"), settings)
     intakes.bootstrap()
-    intake = intakes.enqueue("E1", {"type": "file_shared", "channel_id": "C1", "file_id": "F1", "user_id": "U1"})
+    intake = intakes.enqueue(
+        "E1", {"type": "file_shared", "channel_id": "C1", "file_id": "F1", "user_id": "U1"}
+    )
     return ArchiveStore(intakes), intake, Slack(), Drive()
 
 
 def approve(archives, intake):
     # 모달의 승인 검증은 test_slack_intake에서 별도로 검사합니다.
     with archives.store.connect() as db:
-        db.execute("UPDATE slack_intakes SET status='APPROVED_FOR_PROCESSING',message_ts='1' WHERE id=?", (intake,))
+        db.execute(
+            "UPDATE slack_intakes SET status='APPROVED_FOR_PROCESSING',message_ts='1' WHERE id=?",
+            (intake,),
+        )
 
 
 def due(archives):
@@ -208,21 +225,38 @@ def test_drive_upload_uses_multipart_and_same_preallocated_id(monkeypatch):
             assert data in request.content
             assert request.headers["content-type"].startswith("multipart/related;")
             return httpx.Response(200, json={"id": "fixed-id"})
-        return httpx.Response(200, json={"parents": ["folder1"], "md5Checksum": digest,
-            "appProperties": {"dispatch_intake": "intake1"}})
+        return httpx.Response(
+            200,
+            json={
+                "parents": ["folder1"],
+                "md5Checksum": digest,
+                "appProperties": {"dispatch_intake": "intake1"},
+            },
+        )
 
     def client(**kwargs):
         assert kwargs["follow_redirects"] is False
         return original(**kwargs, transport=httpx.MockTransport(handler))
 
     monkeypatch.setattr(httpx, "Client", client)
-    api = DriveAPI(DriveSettings(client_id="id", client_secret="secret", refresh_token="refresh", folder_id="folder1"))
+    api = DriveAPI(
+        DriveSettings(
+            client_id="id", client_secret="secret", refresh_token="refresh", folder_id="folder1"
+        )
+    )
     api.credentials = SimpleNamespace(valid=True, token="test-token")
     api.upload("fixed-id", "folder1", "meeting.txt", data, "intake1", digest)
     assert len(requests) == 3
 
 
-@pytest.mark.parametrize("url", ["https://evil.invalid/file", "http://files.slack.com/file", "https://files.slack.com.evil.invalid/file"])
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://evil.invalid/file",
+        "http://files.slack.com/file",
+        "https://files.slack.com.evil.invalid/file",
+    ],
+)
 def test_slack_download_rejects_other_hosts(url):
     with pytest.raises(ValueError):
         asyncio.run(SlackAPI("secret").download(url, 100))
@@ -234,8 +268,14 @@ def test_slack_download_enforces_stream_size_and_never_follows_redirects(monkeyp
 
     def client(**kwargs):
         assert kwargs["follow_redirects"] is False
-        return original(**kwargs, transport=httpx.MockTransport(lambda request:
-            httpx.Response(status[0], content=b"too large", headers={"Location": "https://evil.invalid"})))
+        return original(
+            **kwargs,
+            transport=httpx.MockTransport(
+                lambda request: httpx.Response(
+                    status[0], content=b"too large", headers={"Location": "https://evil.invalid"}
+                )
+            ),
+        )
 
     monkeypatch.setattr(httpx, "AsyncClient", client)
     with pytest.raises(ValueError):

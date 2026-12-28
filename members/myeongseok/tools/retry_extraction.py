@@ -1,4 +1,5 @@
 """실패한 운영 추출 1건을 고정해 준비하고, 사람 승인 뒤에만 새 추출을 예약한다."""
+
 from __future__ import annotations
 
 import argparse
@@ -29,8 +30,17 @@ def main() -> None:
                 WHERE status='FAILED' AND reply IS NOT NULL ORDER BY rowid DESC LIMIT 1""").fetchone()
         if row is None:
             raise SystemExit("저장 응답이 있는 실패 건이 없습니다.")
-        path.write_text(json.dumps({"intake": row["intake"], "prepared": time.time(),
-            "reply_digest": hashlib.sha256(row["reply"].encode()).hexdigest()}, indent=2), encoding="utf-8")
+        path.write_text(
+            json.dumps(
+                {
+                    "intake": row["intake"],
+                    "prepared": time.time(),
+                    "reply_digest": hashlib.sha256(row["reply"].encode()).hexdigest(),
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
         print("최신 실패 1건을 고정했습니다. 사람 승인 전에는 재추출하지 않습니다.")
         return
     if not args.approve_one_call:

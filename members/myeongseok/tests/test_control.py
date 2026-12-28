@@ -1,9 +1,10 @@
 """시간·프로세스 경계와 중복 요청에 대한 운영 기반 검사."""
+
+import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-import subprocess
-import sys
 from typing import Any
 
 import pytest
@@ -43,7 +44,9 @@ def test_settlement_and_unknown_preserve_budget(store: Store) -> None:
     store.settle(first, 0.001)
     unknown = store.reserve("dispatch", "unknown", "0.216", NOW)
     store.settle(unknown, None)
-    assert Store(store.path).budget("dispatch", NOW)["spent_or_reserved_usd"] == pytest.approx(0.217)
+    assert Store(store.path).budget("dispatch", NOW)["spent_or_reserved_usd"] == pytest.approx(
+        0.217
+    )
     with pytest.raises(ValueError):
         store.settle(first, 0)
     with pytest.raises(ValueError):
@@ -107,7 +110,9 @@ def test_only_allowed_approvers_can_be_selected(store: Store) -> None:
 
 
 @pytest.mark.parametrize("decision,status", [("approve", "APPROVED"), ("reject", "REJECTED")])
-def test_approval_resumes_after_reconstruction(store: Store, tmp_path: Path, decision: str, status: str) -> None:
+def test_approval_resumes_after_reconstruction(
+    store: Store, tmp_path: Path, decision: str, status: str
+) -> None:
     approval_id = store.create_approval("dispatch", "reviewer", {"tasks": ["검토할 일"]}, NOW)
     path = tmp_path / "checkpoints.sqlite3"
     state = Approvals(store, path).start(approval_id)
@@ -170,11 +175,18 @@ def test_notification_failure_has_three_retries_and_redacts_errors(store: Store)
 def test_expired_final_send_is_marked_dead(store: Store) -> None:
     store.create_approval("dispatch", "reviewer", {}, NOW)
     with store.connect() as db:
-        db.execute("UPDATE notifications SET status='SENDING',attempts=4,lease_until=? WHERE kind='REMIND_APPROVER'",
-                   (NOW.timestamp(),))
+        db.execute(
+            "UPDATE notifications SET status='SENDING',attempts=4,lease_until=? WHERE kind='REMIND_APPROVER'",
+            (NOW.timestamp(),),
+        )
     store.dispatch(lambda _: pytest.fail("재전송 금지"), NOW + timedelta(hours=2))
     with store.connect() as db:
-        assert db.execute("SELECT status FROM notifications WHERE kind='REMIND_APPROVER'").fetchone()[0] == "DEAD"
+        assert (
+            db.execute("SELECT status FROM notifications WHERE kind='REMIND_APPROVER'").fetchone()[
+                0
+            ]
+            == "DEAD"
+        )
 
 
 def test_naive_time_is_rejected(store: Store) -> None:
@@ -210,9 +222,24 @@ def test_budget_block_saves_failed_run_with_zero_calls(store: Store, tmp_path: P
 
 def test_cli_permission_error_is_utf8(store: Store) -> None:
     result = subprocess.run(
-        [sys.executable, "-m", "members.myeongseok.src.control_cli", "--data-dir", str(store.path.parent),
-         "limit", "--project", "dispatch", "--actor", "outsider", "--usd", "5"],
-        capture_output=True, text=True, encoding="utf-8", check=False,
+        [
+            sys.executable,
+            "-m",
+            "members.myeongseok.src.control_cli",
+            "--data-dir",
+            str(store.path.parent),
+            "limit",
+            "--project",
+            "dispatch",
+            "--actor",
+            "outsider",
+            "--usd",
+            "5",
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
     )
     assert result.returncode == 1
     assert "관리자만 비용 상한을 변경" in result.stderr

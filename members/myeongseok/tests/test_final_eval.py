@@ -1,4 +1,5 @@
 """최종 평가는 허용 입력만 읽고 설정 변경을 감지하며 외부 등록하지 않습니다."""
+
 import json
 from datetime import datetime, timezone
 from time import perf_counter
@@ -42,11 +43,26 @@ def test_freeze_is_immutable_and_changed_settings_are_detected(tmp_path, monkeyp
 
 def test_final_result_is_not_marked_practice_or_human_approved(tmp_path):
     def extractor(*_):
-        return Reply(json.dumps({"action_items": [], "decisions": [], "open_items": []}), input_tokens=1, output_tokens=1)
+        return Reply(
+            json.dumps({"action_items": [], "decisions": [], "open_items": []}),
+            input_tokens=1,
+            output_tokens=1,
+        )
+
     output = tmp_path / "S2_transcript_r1.json"
-    state = build_graph(extractor, reader=final_eval.read_final).invoke({"meeting_id": "S2", "trial": 1,
-        "output": output, "demo": False, "practice": False, "run_note": "manifest=test",
-        "errors": [], "started_at": datetime.now(timezone.utc), "clock": perf_counter()})
+    state = build_graph(extractor, reader=final_eval.read_final).invoke(
+        {
+            "meeting_id": "S2",
+            "trial": 1,
+            "output": output,
+            "demo": False,
+            "practice": False,
+            "run_note": "manifest=test",
+            "errors": [],
+            "started_at": datetime.now(timezone.utc),
+            "clock": perf_counter(),
+        }
+    )
     assert state["passed"]
     assert state["result"].run.practice is False
     assert state["result"].run.final_status == "PLANNED"

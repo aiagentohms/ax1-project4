@@ -1,4 +1,5 @@
 """추출 작업과 결과 안내를 분리한 단일 PC 워커."""
+
 from __future__ import annotations
 
 import sqlite3
@@ -35,8 +36,12 @@ async def notify_extraction(jobs: ExtractionStore, slack: Any) -> bool:
         return False
     row = await run_in_threadpool(jobs.archives.intakes.get, job["intake"])
     try:
-        await slack.call("chat.postMessage", **result_notice(job, row["channel"], row["message_ts"]),
-                         unfurl_links=False, unfurl_media=False)
+        await slack.call(
+            "chat.postMessage",
+            **result_notice(job, row["channel"], row["message_ts"]),
+            unfurl_links=False,
+            unfurl_media=False,
+        )
         await run_in_threadpool(jobs.notice_done, job["intake"])
     except SlackFailure:
         pass

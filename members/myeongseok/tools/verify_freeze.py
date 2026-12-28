@@ -1,4 +1,5 @@
 """결과·동결 원본을 수정하지 않고 다른 OS의 줄바꿈 차이만 구분합니다."""
+
 from __future__ import annotations
 
 import hashlib

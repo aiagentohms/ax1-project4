@@ -1,4 +1,5 @@
 """외부 등록 설정과 승인 대상의 검증."""
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -19,7 +20,9 @@ def notion_id(value: str) -> str:
 
 class ServiceFailure(Exception):
     def __init__(self, retryable: bool = False, uncertain: bool = False, manual: bool = False):
-        super().__init__("외부 서비스 요청을 완료하지 못했습니다. 원문과 인증정보는 출력하지 않습니다.")
+        super().__init__(
+            "외부 서비스 요청을 완료하지 못했습니다. 원문과 인증정보는 출력하지 않습니다."
+        )
         self.retryable, self.uncertain, self.manual = retryable, uncertain, manual
 
 
@@ -34,9 +37,14 @@ class ServiceSettings(BaseModel):
     @classmethod
     def load(cls, path: Path = MEMBER / ".env") -> "ServiceSettings":
         values = dotenv_values(path, interpolate=False)
-        fields = {"notion_token": "NOTION_TOKEN", "notion_source": "NOTION_DATA_SOURCE_ID",
-                  "google_client_id": "GOOGLE_CLIENT_ID", "google_client_secret": "GOOGLE_CLIENT_SECRET",
-                  "calendar_token": "GOOGLE_CALENDAR_REFRESH_TOKEN", "calendar_id": "GOOGLE_CALENDAR_ID"}
+        fields = {
+            "notion_token": "NOTION_TOKEN",
+            "notion_source": "NOTION_DATA_SOURCE_ID",
+            "google_client_id": "GOOGLE_CLIENT_ID",
+            "google_client_secret": "GOOGLE_CLIENT_SECRET",
+            "calendar_token": "GOOGLE_CALENDAR_REFRESH_TOKEN",
+            "calendar_id": "GOOGLE_CALENDAR_ID",
+        }
         missing = [name for name in fields.values() if not values.get(name)]
         if missing:
             raise ValueError("등록 설정 누락: " + ", ".join(missing))

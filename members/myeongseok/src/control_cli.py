@@ -1,4 +1,5 @@
 """외부 서비스 없이 운영 기반을 확인하는 개발용 명령입니다."""
+
 from __future__ import annotations
 
 import argparse
@@ -66,18 +67,31 @@ def main() -> int:
             print("승인 가능자 등록 완료.")
         elif args.command == "import-practice":
             count = 0
-            for path in sorted((ROOT / "results" / "myeongseok" / "practice").glob("*_transcript_r*.json")):
+            for path in sorted(
+                (ROOT / "results" / "myeongseok" / "practice").glob("*_transcript_r*.json")
+            ):
                 result = ResultFile.model_validate_json(path.read_text(encoding="utf-8"))
                 if not any(model.provider == "openai" for model in result.run.models):
                     continue
                 if result.run.metrics.cost_usd is None:
                     raise ValueError("미확정 비용 기록이 있어 자동 이관을 중단했습니다.")
-                store.import_charge(args.project, args.actor, str(path.relative_to(ROOT)),
-                                    result.run.metrics.cost_usd, result.run.started_at)
+                store.import_charge(
+                    args.project,
+                    args.actor,
+                    str(path.relative_to(ROOT)),
+                    result.run.metrics.cost_usd,
+                    result.run.started_at,
+                )
                 count += 1
             print(f"기존 연습 실행 {count}개 비용 이관 확인 완료. 중복 실행은 합산하지 않습니다.")
         elif args.command == "request":
-            path = ROOT / "results" / "myeongseok" / "practice" / f"{args.meeting}_transcript_r{args.trial}.json"
+            path = (
+                ROOT
+                / "results"
+                / "myeongseok"
+                / "practice"
+                / f"{args.meeting}_transcript_r{args.trial}.json"
+            )
             result = ResultFile.model_validate_json(path.read_text(encoding="utf-8"))
             if result.run.errors or result.run.final_status != "PLANNED":
                 raise ValueError("오류 없는 PLANNED 결과만 승인 검토할 수 있습니다.")
@@ -86,7 +100,9 @@ def main() -> int:
             state = approvals.start(approval_id)
             print(f"승인 요청 ID: {approval_id}")
             print(f"상태: {state['status']}; 요청 버전: 1")
-            print("프로그램 종료 후에도 대기 상태를 보존합니다. 아직 외부 서비스에는 등록하지 않았습니다.")
+            print(
+                "프로그램 종료 후에도 대기 상태를 보존합니다. 아직 외부 서비스에는 등록하지 않았습니다."
+            )
         elif args.command == "status":
             print(json.dumps(store.approval(args.approval), ensure_ascii=False, indent=2))
         elif args.command == "reassign":

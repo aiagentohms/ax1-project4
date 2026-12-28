@@ -1,4 +1,5 @@
 """권한·수정·보류·중복 승인과 영속 승인 재개를 검사합니다."""
+
 from __future__ import annotations
 
 import asyncio
@@ -14,8 +15,8 @@ from fastapi.testclient import TestClient
 from members.myeongseok.src.extraction_ui import result_modal
 from members.myeongseok.src.extraction_worker import extract_one
 from members.myeongseok.src.review_store import ItemEdit, Reviews
-from members.myeongseok.src.review_ui import item_modal, final_modal
-from members.myeongseok.src.review_worker import apply_approval, review_one, notify_review
+from members.myeongseok.src.review_ui import final_modal, item_modal
+from members.myeongseok.src.review_worker import apply_approval, notify_review, review_one
 from members.myeongseok.src.slack_server import create_app
 from members.myeongseok.tests.test_drive_archive import archive
 from members.myeongseok.tests.test_live_extraction import live
@@ -32,8 +33,18 @@ def save(reviews, intake, position=0, **changes):
     snapshot = reviews.snapshot(intake, "U1")
     nonce, _ = reviews.open_form(intake, "U1", snapshot["version"], "item", "V1", position)
     item = snapshot["items"][position]["edited"]
-    edit = ItemEdit(**({"text": item["text"], "owner": item["owner"], "due": item["due"],
-                       "reason": item["reason"], "disposition": "REGISTER"} | changes))
+    edit = ItemEdit(
+        **(
+            {
+                "text": item["text"],
+                "owner": item["owner"],
+                "due": item["due"],
+                "reason": item["reason"],
+                "disposition": "REGISTER",
+            }
+            | changes
+        )
+    )
     reviews.save_item(nonce, "V1", "U1", edit)
     return nonce, edit
 
@@ -50,8 +61,11 @@ def test_default_registration_needs_no_individual_save_and_no_automatic_approval
     snapshot = reviews.snapshot(intake, "U1")
     assert all(item["disposition"] == "REGISTER" for item in snapshot["items"])
     modal = result_modal(reviews.jobs.get(intake), 0, snapshot)
-    assert any(element.get("action_id") == "review_final" for block in modal["blocks"]
-               for element in block.get("elements", []))
+    assert any(
+        element.get("action_id") == "review_final"
+        for block in modal["blocks"]
+        for element in block.get("elements", [])
+    )
     with reviews.store.connect() as db:
         assert db.execute("SELECT count(*) FROM approvals").fetchone()[0] == 0
     queue(reviews, intake)
@@ -99,7 +113,9 @@ def test_admin_cannot_override_different_designated_approver(review):
     reviews, intake, _ = review
     reviews.store.allow_approver("dispatch", "U1", "U2")
     with reviews.store.connect() as db:
-        data = json.loads(db.execute("SELECT details FROM slack_intakes WHERE id=?", (intake,)).fetchone()[0])
+        data = json.loads(
+            db.execute("SELECT details FROM slack_intakes WHERE id=?", (intake,)).fetchone()[0]
+        )
         data["approver"] = "U2"
         db.execute("UPDATE slack_intakes SET details=? WHERE id=?", (json.dumps(data), intake))
     with pytest.raises(PermissionError):
@@ -138,13 +154,17 @@ def test_old_edit_form_cannot_overwrite_new_version_and_duplicate_submit_is_idem
         reviews.save_item(second, "VSECOND", "U1", edit)
 
 
-@pytest.mark.parametrize("field,value", [("actor", "U2"), ("view", "VFORGED"), ("nonce", "not-issued")])
+@pytest.mark.parametrize(
+    "field,value", [("actor", "U2"), ("view", "VFORGED"), ("nonce", "not-issued")]
+)
 def test_submit_is_bound_to_actual_view_actor_and_server_nonce(review, field, value):
     reviews, intake, _ = review
     nonce, _ = reviews.open_form(intake, "U1", 1, "item", "V", 0)
     args = {"nonce": nonce, "view": "V", "actor": "U1"} | {field: value}
     with pytest.raises(PermissionError):
-        reviews.save_item(args["nonce"], args["view"], args["actor"], ItemEdit(text="검토", disposition="HOLD"))
+        reviews.save_item(
+            args["nonce"], args["view"], args["actor"], ItemEdit(text="검토", disposition="HOLD")
+        )
 
 
 def test_default_selection_allows_final_review_but_stale_confirmation_is_rejected(review):
@@ -176,7 +196,10 @@ def test_final_submit_is_durable_idempotent_and_approval_graph_resumes_after_res
     assert not asyncio.run(review_one(reopened))
     assert asyncio.run(notify_review(reopened, slack))
     with reopened.store.connect() as db:
-        assert db.execute("SELECT count(*) FROM notifications WHERE status!='CANCELLED'").fetchone()[0] == 0
+        assert (
+            db.execute("SELECT count(*) FROM notifications WHERE status!='CANCELLED'").fetchone()[0]
+            == 0
+        )
     assert not asyncio.run(notify_review(reopened, slack))
 
 
@@ -207,7 +230,9 @@ def test_register_hold_exclude_are_distinct_in_immutable_approval_payload(review
     result["extraction"]["decisions"] = [{"text": "가상 결정", "evidence": evidence}]
     result["extraction"]["open_items"] = [{"text": "가상 미결", "evidence": evidence}]
     with reviews.store.connect() as db:
-        db.execute("UPDATE live_extractions SET result=? WHERE intake=?", (json.dumps(result), intake))
+        db.execute(
+            "UPDATE live_extractions SET result=? WHERE intake=?", (json.dumps(result), intake)
+        )
     save(reviews, intake, 0, disposition="HOLD", owner=None)
     save(reviews, intake, 1, disposition="REGISTER", text="사람이 확인한 결정")
     save(reviews, intake, 2, disposition="EXCLUDE")
@@ -222,10 +247,13 @@ def test_register_hold_exclude_are_distinct_in_immutable_approval_payload(review
 
 def test_approval_worker_has_bounded_retries_and_no_second_approval(review, monkeypatch):
     import members.myeongseok.src.review_worker as worker
+
     reviews, intake, _ = review
     save(reviews, intake)
     queue(reviews, intake)
-    monkeypatch.setattr(worker, "apply_approval", lambda *args: (_ for _ in ()).throw(OSError("private details")))
+    monkeypatch.setattr(
+        worker, "apply_approval", lambda *args: (_ for _ in ()).throw(OSError("private details"))
+    )
     for _ in range(4):
         assert asyncio.run(review_one(reviews))
         with reviews.store.connect() as db:
@@ -258,43 +286,80 @@ def test_review_screen_shows_default_choices_and_final_confirmation(review):
     reviews, intake, _ = review
     snapshot = reviews.snapshot(intake, "U1")
     modal = result_modal(reviews.jobs.get(intake), review=snapshot)
-    actions = [e["action_id"] for b in modal["blocks"] if b["type"] == "actions" for e in b["elements"]]
+    actions = [
+        e["action_id"] for b in modal["blocks"] if b["type"] == "actions" for e in b["elements"]
+    ]
     assert "review_edit" in actions and "review_final" in actions
     save(reviews, intake)
     snapshot = reviews.snapshot(intake, "U1")
     modal = result_modal(reviews.jobs.get(intake), review=snapshot)
-    assert any(e["action_id"] == "review_final" for b in modal["blocks"] if b["type"] == "actions" for e in b["elements"])
+    assert any(
+        e["action_id"] == "review_final"
+        for b in modal["blocks"]
+        if b["type"] == "actions"
+        for e in b["elements"]
+    )
     assert item_modal(snapshot, 0, "nonce")["submit"]["text"] == "임시 저장"
     assert final_modal(snapshot, "nonce")["submit"]["text"] == "최종 승인"
     readonly = reviews.snapshot(intake, "U2")
     modal = result_modal(reviews.jobs.get(intake), review=readonly)
-    assert not any(e["action_id"].startswith("review_") for b in modal["blocks"] if b["type"] == "actions" for e in b["elements"])
+    assert not any(
+        e["action_id"].startswith("review_")
+        for b in modal["blocks"]
+        if b["type"] == "actions"
+        for e in b["elements"]
+    )
 
 
 def post(client, payload):
     body = urlencode({"payload": json.dumps(payload)}).encode()
     timestamp = str(int(time.time()))
-    signature = "v0=" + hmac.new(b"test", b"v0:" + timestamp.encode() + b":" + body, hashlib.sha256).hexdigest()
-    return client.post("/slack/interactions", content=body, headers={
-        "x-slack-request-timestamp": timestamp, "x-slack-signature": signature})
+    signature = (
+        "v0="
+        + hmac.new(b"test", b"v0:" + timestamp.encode() + b":" + body, hashlib.sha256).hexdigest()
+    )
+    return client.post(
+        "/slack/interactions",
+        content=body,
+        headers={"x-slack-request-timestamp": timestamp, "x-slack-signature": signature},
+    )
 
 
 def test_signed_item_submission_and_final_confirmation_route(review):
     reviews, intake, slack = review
-    client = TestClient(create_app(reviews.jobs.archives.intakes.settings, slack, reviews.store, worker_enabled=False))
+    client = TestClient(
+        create_app(
+            reviews.jobs.archives.intakes.settings, slack, reviews.store, worker_enabled=False
+        )
+    )
     nonce, _ = reviews.open_form(intake, "U1", 1, "item", "V", 0)
-    payload = {"type": "view_submission", "team": {"id": "T1"}, "user": {"id": "U1"},
-               "view": {"id": "V", "callback_id": "review_item", "private_metadata": nonce,
-               "state": {"values": {
-                   "text": {"value": {"value": "보류할 테스트 업무"}},
-                   "disposition": {"value": {"selected_option": {"value": "HOLD"}}}}}}}
+    payload = {
+        "type": "view_submission",
+        "team": {"id": "T1"},
+        "user": {"id": "U1"},
+        "view": {
+            "id": "V",
+            "callback_id": "review_item",
+            "private_metadata": nonce,
+            "state": {
+                "values": {
+                    "text": {"value": {"value": "보류할 테스트 업무"}},
+                    "disposition": {"value": {"selected_option": {"value": "HOLD"}}},
+                }
+            },
+        },
+    }
     response = post(client, payload)
     assert response.status_code == 200
     assert response.json()["response_action"] == "update"
     assert reviews.snapshot(intake, "U1")["items"][0]["disposition"] == "HOLD"
     nonce, _ = reviews.open_form(intake, "U1", 2, "final", "VFINAL")
-    payload["view"] = {"id": "VFINAL", "callback_id": "review_final", "private_metadata": nonce,
-                       "state": {"values": {"confirm": {"value": {"selected_option": {"value": "approve"}}}}}}
+    payload["view"] = {
+        "id": "VFINAL",
+        "callback_id": "review_final",
+        "private_metadata": nonce,
+        "state": {"values": {"confirm": {"value": {"selected_option": {"value": "approve"}}}}},
+    }
     response = post(client, payload)
     assert response.status_code == 200 and response.json()["response_action"] == "update"
     assert reviews.snapshot(intake, "U1")["status"] == "APPROVAL_QUEUED"
@@ -311,10 +376,23 @@ def test_signed_edit_button_updates_modal_with_bound_nonce(review, actor, status
         return await original(method, **kwargs)
 
     slack.call = record
-    client = TestClient(create_app(reviews.jobs.archives.intakes.settings, slack, reviews.store, worker_enabled=False))
-    payload = {"type": "block_actions", "team": {"id": "T1"}, "user": {"id": actor},
-               "view": {"id": "V", "hash": "h1", "callback_id": "extraction_result"},
-               "actions": [{"action_id": "review_edit", "value": json.dumps({"id": intake, "version": 1, "position": 0})}]}
+    client = TestClient(
+        create_app(
+            reviews.jobs.archives.intakes.settings, slack, reviews.store, worker_enabled=False
+        )
+    )
+    payload = {
+        "type": "block_actions",
+        "team": {"id": "T1"},
+        "user": {"id": actor},
+        "view": {"id": "V", "hash": "h1", "callback_id": "extraction_result"},
+        "actions": [
+            {
+                "action_id": "review_edit",
+                "value": json.dumps({"id": intake, "version": 1, "position": 0}),
+            }
+        ],
+    }
     response = post(client, payload)
     assert response.status_code == status
     if status == 200:
@@ -322,6 +400,11 @@ def test_signed_edit_button_updates_modal_with_bound_nonce(review, actor, status
         assert calls[-1][1]["hash"] == "h1"
         nonce = calls[-1][1]["view"]["private_metadata"]
         with reviews.store.connect() as db:
-            assert db.execute("SELECT view_id FROM human_review_views WHERE nonce=?", (nonce,)).fetchone()[0] == "V"
+            assert (
+                db.execute(
+                    "SELECT view_id FROM human_review_views WHERE nonce=?", (nonce,)
+                ).fetchone()[0]
+                == "V"
+            )
     else:
         assert not calls
