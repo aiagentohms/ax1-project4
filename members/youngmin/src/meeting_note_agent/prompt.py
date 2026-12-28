@@ -110,6 +110,9 @@ def build_user_message(meeting: Meeting, utterances: list[Utterance], absent_rec
     #: (평가셋 1.1 에는 "회의에 없는 사람에게 맡긴 일" 이 없고, 팀 검사기는 담당자가 참석자인지만 본다)
     if absent_recipients:
         lines.append(f"- 참석하지 않았지만 할 일을 맡을 수 있는 사람: {', '.join(absent_recipients)}")
+        #: 불참자는 그 자리에서 대답할 수 없어, SYSTEM_PROMPT 의 "하겠다고 했거나 받아들였다" 를 그대로 대면 모두 '확인 필요' 가 된다 (D-034).
+        #: 고정한 SYSTEM_PROMPT 가 아니라 여기에 붙인다. 그래서 불참 수신자가 없는 평가 실행의 입력은 한 글자도 바뀌지 않는다.
+        lines.append('  이 사람들은 회의에 없어 대답할 수 없습니다. 참석자가 분명히 맡겼으면 "확정", "한번 물어보죠" 처럼 맡겼는지 분명하지 않으면 "확인 필요" 입니다.')
     lines += [
         "",
         "# 달력 (한 주는 월요일에 시작)",
