@@ -65,23 +65,62 @@ class CalendarTool:
 
     def find(self, step: Step) -> str | None:
         calendar = self.store.calendar(_name(step))
-        if calendar is None:
-            return None
+        return f"{calendar}/{_event_id(step)}" if calendar and self._exists(calendar, _event_id(step)) else None
+
+    def _exists(self, calendar: str, event: str) -> bool:
         try:
-            event = self.api.call("GET", f"/calendars/{quote(calendar, safe='')}/events/{_event_id(step)}")
+            #: 지운 일정은 404 가 아니라 status 가 cancelled 인 채로 읽힌다.
+            return self.api.call("GET", f"{_path(calendar)}/events/{event}").get("status") != "cancelled"
         except HttpRefused as e:
             if e.status in (404, 410):
-                return None
+                return False
             raise
-        return None if event.get("status") == "cancelled" else f"{calendar}/{event['id']}"
+
+    def remove(self, step: Step, external_id: str | None) -> None:
+        """일정을 지운다. 일정 ID 가 항목 키에서 나오므로 다른 등록이나 사람이 만든 일정일 수 없다."""
+        #: https://developers.google.com/workspace/calendar/api/v3/reference/events/delete
+        if (external_id := external_id or self.find(step)) is None:
+            return
+        calendar, event = external_id.rsplit("/", 1)
+        self._delete(f"{_path(calendar)}/events/{event}", params={"sendUpdates": "none"})
+        if self._exists(calendar, event):
+            raise Unclear("지웠지만 그대로 있음")
+
+    def tidy(self, run_id: str) -> None:
+        """이 실행이 새로 만든 캘린더가 비었으면 지운다. 전부터 있던 캘린더는 손대지 않는다."""
+        #: ponytail: 비었는지 보고 지우는 사이에 다른 회의가 여기에 쓰면 그 일정도 사라진다. 그 회의의 verify 가 잡아 사람에게 넘긴다. 잦아지면 이름마다 잠근다.
+        for name in self.store.made_calendars(run_id):
+            if calendar := self.store.calendar(name) or self._listed(name):
+                if self._has_events(calendar):
+                    continue
+                self._delete(_path(calendar))
+            self.store.drop_calendar(name)
+
+    def _has_events(self, calendar: str) -> bool:
+        page = {"nextPageToken": None}
+        while "nextPageToken" in page:
+            #: 빈 쪽이 와도 다음 쪽이 있을 수 있다. https://developers.google.com/workspace/calendar/api/v3/reference/events/list
+            token = {"pageToken": page["nextPageToken"]} if page["nextPageToken"] else {}
+            page = self.api.call("GET", f"{_path(calendar)}/events", params=token)
+            if page.get("items"):
+                return True
+        return False
+
+    def _delete(self, path: str, **request) -> None:
+        """지운다. 이미 없으면(404 · 410) 지운 것과 같다."""
+        try:
+            self.api.call("DELETE", path, **request)
+        except HttpRefused as e:
+            if e.status not in (404, 410):
+                raise
 
     def create(self, step: Step, ids: dict[str, str]) -> str:
         name, event = _name(step), _event(step, self.link(ids[minutes_key(step)]))
         for again in (False, True):
-            calendar = self._calendar(name)
+            calendar = self._calendar(name, step.key.split(":")[0])
             try:
                 self.api.call(
-                    "POST", f"/calendars/{quote(calendar, safe='')}/events", write=True,
+                    "POST", f"{_path(calendar)}/events", write=True,
                     params={"sendUpdates": "none"}, json=event,
                 )
                 return f"{calendar}/{event['id']}"
@@ -92,12 +131,14 @@ class CalendarTool:
                     raise
                 self.store.drop_calendar(name)
 
-    def _calendar(self, name: str) -> str:
+    def _calendar(self, name: str, run_id: str) -> str:
         """이 이름의 캘린더 ID. 저장소 → 구글의 목록 → 새로 만들기 순서로 찾는다."""
         if saved := self.store.calendar(name):
             return saved
         calendar = self._listed(name)
         if calendar is None:
+            #: 만들기 전에 적는다. 만들고 답을 놓쳐 나중에 목록에서 찾아도, 이 실행이 만든 것임을 안다 (되돌릴 때 tidy 가 본다).
+            self.store.making_calendar(name, run_id)
             try:
                 calendar = self.api.call("POST", "/calendars", write=True, json={"summary": name, "description": _MARK})["id"]
             except Unclear:
@@ -116,6 +157,10 @@ class CalendarTool:
                     return c["id"]
             if "nextPageToken" not in page:
                 return None
+
+
+def _path(calendar: str) -> str:
+    return f"/calendars/{quote(calendar, safe='')}"
 
 
 def _name(step: Step) -> str:

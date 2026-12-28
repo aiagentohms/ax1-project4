@@ -3,6 +3,7 @@ import pytest
 
 from meeting_note_agent.approval import ApprovalService
 from meeting_note_agent.registration import Refused, Registrar, Unclear, build_plan, count, outcome
+from meeting_note_agent.store import AlreadyRunning
 
 from test_approval import start
 from test_graph import fake_ok
@@ -17,6 +18,9 @@ class FakeWorld:
         self.sent = []
         self.trouble = {}
         self.blind = set()
+        self.held = {}
+        self.removed = []
+        self.tidied = 0
         self.closed = None
 
     def on(self, kind, *what):
@@ -46,6 +50,18 @@ class FakeWorld:
         if what == "crash":
             raise KeyboardInterrupt
         return f"id-{step.key}"
+
+    def remove(self, step, external_id):
+        """held 에 적은 종류는 차례로 그 오류를 낸다. 쓰였는지 모르는 것(external_id 없음)은 찾아보고, 못 찾으면 모른다고 한다."""
+        if self.held.get(step.kind):
+            raise self.held[step.kind].pop(0)
+        if external_id is None and (step.kind in self.blind or step.key not in self.made):
+            raise Unclear("찾지 못함")
+        self.removed.append(step.key)
+        self.made = [k for k in self.made if k != step.key]
+
+    def tidy(self, run_id):
+        self.tidied += 1
 
 
 def service(tmp_path, world):
@@ -141,8 +157,9 @@ def test_lost_request_is_resent_only_once(tmp_path):
     svc = service(tmp_path / "둘째", world)
     run = approve(svc)
     assert run["status"] == "MANUAL_REQUIRED" and "Notion 할 일: 쓰였는지 알 수 없음" in run["reason"]
-    #: 막힌 뒤의 것은 보내지 않는다.
-    assert kinds(world.sent) == ["minutes", "task", "task"]
+    #: 막힌 뒤의 것은 보내지 않는다. 쓰인 회의록은 되돌리지만, 쓰였는지 모르는 할 일이 있어 되돌렸다고 말하지 않는다.
+    assert kinds(world.sent) == ["minutes", "task", "task"] and world.made == []
+    assert [r["state"] for r in svc.store.ledger(run["run_id"])] == ["undone", "unknown"]
 
 
 def test_nothing_written_is_failed_and_the_meeting_can_start_again(tmp_path):
@@ -181,7 +198,7 @@ def test_failed_notice_keeps_what_was_registered(tmp_path):
     assert svc.store.ledger(run["run_id"])[-1]["state"] == "failed"
     result = outcome(run["run_id"], svc.review(run["run_id"]), svc.store.ledger(run["run_id"]))
     #: 등록은 다 됐고 알리지 못한 사람의 이름만 남는다.
-    assert result["untold"] and "handover" not in result["counts"] and result["counts"]["task"] == 1
+    assert result["untold"] and "handover" not in result["counts"] and result["counts"]["task"] == 1 and result["remains"] == []
 
 
 def test_success_is_not_claimed_for_something_that_disappeared(tmp_path):
@@ -208,3 +225,93 @@ def test_writes_are_refused_without_a_matching_approval(tmp_path):
     with pytest.raises(RuntimeError):
         registrar.write(run["run_id"], {**state, "draft_version": "다른판"}, ("minutes",))
     assert world.sent == []
+
+
+def last(svc, run):
+    return outcome(run["run_id"], svc.review(run["run_id"]), svc.store.ledger(run["run_id"]))
+
+
+def test_blocked_registration_is_undone_backwards(tmp_path):
+    #: T7: Calendar 가 거절한다. 그 앞에 쓴 것이 거꾸로 없어지고, 같은 회의를 다시 올릴 수 있다.
+    world = FakeWorld()
+    world.on("due", "refused")
+    svc = service(tmp_path, world)
+    steps = []
+    svc.registrar.progress = lambda run_id, n, total: steps.append((svc.store.get_run(run_id)["status"], n, total))
+    run = approve(svc)
+    assert run["status"] == "COMPENSATED" and "담당자 캘린더의 기한: 쓰지 못함" in run["reason"]
+    assert kinds(world.removed) == ["meeting", "task", "minutes"] and world.made == [] and world.tidied == 2
+    #: 막힌 뒤에는 알리지 않는다. 진행 표시는 도구가 바뀔 때마다 "되돌리는 중" 으로 나간다.
+    assert "handover" not in kinds(world.sent) and steps[-2:] == [("COMPENSATING", 0, 3), ("COMPENSATING", 1, 3)]
+    assert [e["status"] for e in svc.review(run["run_id"])["effects"]] == ["compensated"] * 3 + ["failed"]
+    assert last(svc, run)["counts"] == {} and last(svc, run)["remains"] == []
+    assert approve(svc)["status"] == "SUCCEEDED"
+
+
+def test_what_could_not_be_undone_is_left_to_a_person(tmp_path):
+    #: T8: 회의록을 휴지통에 넣지 못한다. 하나가 막혀도 나머지는 없애고, 되돌렸다고 말하지 않는다.
+    world = FakeWorld()
+    world.on("due", "refused")
+    world.held["task"] = [Refused("403")]
+    svc = service(tmp_path, world)
+    run = approve(svc)
+    assert run["status"] == "MANUAL_REQUIRED" and "Notion 할 일: 되돌리지 못함 (403)" in run["reason"]
+    assert kinds(world.removed) == ["meeting", "minutes"] and kinds(world.made) == ["task"]
+    assert [e["status"] for e in svc.review(run["run_id"])["effects"]] == ["compensated", "compensation_failed", "compensated", "failed"]
+    assert last(svc, run)["remains"] == [("Notion 할 일", f"id-{run['run_id']}:task:1")]
+    #: 밖에 남은 것이 있는 회의는 다시 시작하지 않는다.
+    with pytest.raises(AlreadyRunning):
+        start(svc)
+
+
+def test_leftover_calendar_is_not_called_undone(tmp_path):
+    world = FakeWorld()
+    world.on("due", "refused")
+
+    def tidy(run_id):
+        raise Unclear("시간 초과")
+
+    world.tidy = tidy
+    run = approve(service(tmp_path, world))
+    assert run["status"] == "MANUAL_REQUIRED" and "새로 만든 빈 캘린더: 지우지 못함" in run["reason"]
+
+
+def test_write_that_may_have_landed_is_looked_for_and_undone(tmp_path):
+    #: 답을 두 번 다 놓쳤는데 사실은 쓰였다. 되돌릴 때 찾아서 없앤다.
+    world = FakeWorld()
+    world.on("task", "lost")
+    world.blind = {"task"}
+    svc = service(tmp_path, world)
+    seen, world.remove = world.remove, lambda step, external_id: (world.blind.clear(), seen(step, external_id))
+    run = approve(svc)
+    assert run["status"] == "COMPENSATED" and kinds(world.removed) == ["task", "minutes"] and world.made == []
+
+
+@pytest.mark.parametrize("kind", ["meeting", "task", "minutes"])
+def test_turned_off_while_undoing_continues(tmp_path, kind):
+    world = FakeWorld()
+    world.on("due", "refused")
+    world.held[kind] = [KeyboardInterrupt()]
+    svc = service(tmp_path, world)
+    run = start(svc)
+    with pytest.raises(KeyboardInterrupt):
+        svc.decide(run["run_id"], "영민", "approve", run["draft_version"])
+    assert svc.store.get_run(run["run_id"])["status"] == "COMPENSATING"
+    #: 되돌리기 시작한 실행은 더 쓰지 못한다.
+    with pytest.raises(RuntimeError):
+        svc.registrar.write(run["run_id"], svc.review(run["run_id"]), ("task",))
+    svc = service(tmp_path, world)
+    assert svc.recover() == [run["run_id"]]
+    #: 이미 없앤 것은 다시 부르지 않는다.
+    assert svc.store.get_run(run["run_id"])["status"] == "COMPENSATED" and kinds(world.removed) == ["meeting", "task", "minutes"]
+
+
+def test_nothing_is_undone_once_people_were_told(tmp_path):
+    #: 알림이 나간 뒤에 무언가를 다시 찾지 못해도 등록은 그대로 둔다. 간 알림은 거둘 수 없다.
+    world = FakeWorld()
+    seen = world.find
+    world.find = lambda step: None if step.kind == "task" else seen(step)
+    svc = service(tmp_path, world)
+    run = approve(svc)
+    assert run["status"] == "MANUAL_REQUIRED" and world.removed == [] and kinds(world.made) == ALL
+    assert last(svc, run)["remains"] == [("Notion 할 일", f"id-{run['run_id']}:task:1")]

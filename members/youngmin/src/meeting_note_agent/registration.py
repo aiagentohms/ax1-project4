@@ -1,4 +1,6 @@
-"""등록: 승인된 초안을 쓰기 목록으로 펴고, 대장에 적으면서 하나씩 쓴다."""
+"""등록: 승인된 초안을 쓰기 목록으로 펴고, 대장에 적으면서 하나씩 쓴다. 도중에 막히면 쓴 것을 거꾸로 되돌린다."""
+#: 5단계 첫 묶음(되돌리기) 읽는 순서 1/5 — 이 파일의 compensate → graph → notion.remove → gcal.remove · tidy → slack_view.closing
+#: 되돌리기는 "없었던 일" 로 만드는 것이 아니라, 만든 것을 없애는 호출을 새로 보내는 것이다. 그래서 되돌리기도 실패할 수 있다.
 from __future__ import annotations
 
 from collections import Counter
@@ -36,6 +38,13 @@ class Tool(Protocol):
 
     def create(self, step: Step, ids: dict[str, str]) -> str:
         """쓰고 ID 를 돌려준다. ids 는 이 실행이 지금까지 쓴 것의 항목 키 → ID (할 일이 회의록을 가리킬 때 쓴다)."""
+
+    def remove(self, step: Step, external_id: str | None) -> None:
+        """쓴 것을 없애고 없어진 것을 다시 본다. 이미 없으면 그대로 끝낸다. 없어졌는지 모르면 Unclear, 막히면 Refused."""
+        #: external_id 가 None 이면 쓰였는지 모르는 것이다. 항목 키로 찾아서 있으면 없앤다.
+
+    def tidy(self, run_id: str) -> None:
+        """이 실행이 쓰면서 새로 만든 그릇(캘린더)을 치운다. 없으면 아무것도 하지 않는다."""
 
 
 _KINDS = {
@@ -96,6 +105,7 @@ def count(steps: list[Step]) -> dict[str, int]:
 def outcome(run_id: str, state: dict, rows: list[dict]) -> dict:
     """끝 안내에 적을 것. 계획이 아니라 대장에 "끝남" 으로 적힌 것만 센다."""
     done = {r["item_key"]: r["external_id"] for r in rows if r["state"] == "done"}
+    unsure = {r["item_key"]: r["external_id"] for r in rows if r["state"] in ("stuck", "unknown")}
     plan = build_plan(run_id, state)
     left = [s for s in plan if s.key not in done]
     counts = count(plan)
@@ -105,6 +115,8 @@ def outcome(run_id: str, state: dict, rows: list[dict]) -> dict:
         "minutes_id": done.get(f"{run_id}:minutes:1"),
         #: 등록은 다 됐는데 알림만 남았으면 그 사람들의 이름. 등록이 남았으면 비운다.
         "untold": [who for s in left for who in _told(s)] if all(s.tool == "slack" for s in left) else [],
+        #: 밖에 남아 있거나 남았는지 모르는 것. (이름, Notion 이면 그 ID)
+        "remains": [(_label(s), unsure[s.key] if s.tool == "notion" else None) for s in plan if s.key in unsure and s.tool != "slack"],
         "dry": any(i.startswith(_DRY) for i in done.values()),
     }
 
@@ -148,8 +160,39 @@ class Registrar:
         rows = self.store.ledger(run_id)
         update = {"effects": _effects(rows), "errors": problems}
         if stopped:
-            update["status"] = "FAILED" if all(r["state"] == "failed" for r in rows) else "MANUAL_REQUIRED"
+            #: 밖에 아무것도 없는 것이 확실하면 되돌릴 것도 없다. 하나라도 있거나 모르면 되돌리러 간다.
+            update["status"] = "FAILED" if all(r["state"] == "failed" for r in rows) else "COMPENSATING"
         return update
+
+    def compensate(self, run_id: str, state: dict) -> dict:
+        """이 실행이 쓴 것을 만든 순서의 거꾸로 없앤다. 모두 없어진 것을 봤을 때만 COMPENSATED."""
+        #: 저장소의 상태를 먼저 바꾼다. 이때부터 write 는 거절당하고(_require_approval), 도중에 꺼져도 켤 때 여기로 다시 온다.
+        self.store.transition(run_id, "EXECUTING", "COMPENSATING")
+        #: 여기 오는 것은 알림을 보내기 전에 막힌 실행뿐이라 대장에 Slack 줄이 없다. 쓰이지 않은 것이 확실한 줄(failed)은 건너뛴다.
+        rows = [r for r in reversed(self.store.ledger(run_id)) if r["state"] != "failed"]
+        steps, problems, tool = {s.key: s for s in build_plan(run_id, state)}, [], None
+        for n, row in enumerate(rows):
+            if row["tool"] != tool:
+                tool = row["tool"]
+                self.progress(run_id, n, len(rows))
+            if row["state"] == "undone":
+                continue
+            step, external_id = steps[row["item_key"]], row["external_id"]
+            #: 하나가 막혀도 나머지는 계속 없앤다. 쓸 때와 반대다. 많이 없앨수록 사람이 치울 것이 줄어든다.
+            try:
+                self.tools[tool].remove(step, external_id)
+                self.store.ledger_end(step.key, "undone", external_id)
+            except (Unclear, Refused) as e:
+                self.store.ledger_end(step.key, "stuck" if external_id else "unknown", external_id)
+                problems.append(f"{_label(step)}: 되돌리지 못함 ({e})")
+        #: 여기는 failed 도 본다. 새 캘린더를 만든 뒤 첫 일정이 거절당하면, 일정은 없어도 빈 캘린더가 남아 있다.
+        for name in dict.fromkeys(r["tool"] for r in self.store.ledger(run_id)):
+            try:
+                self.tools[name].tidy(run_id)
+            except (Unclear, Refused) as e:
+                problems.append(f"새로 만든 빈 캘린더: 지우지 못함 ({e})")
+        status = "MANUAL_REQUIRED" if problems else "COMPENSATED"
+        return {"status": status, "errors": problems, "effects": _effects(self.store.ledger(run_id))}
 
     def verify(self, run_id: str, state: dict) -> dict:
         """계획한 것이 모두 끝났고 밖에서도 보일 때만 SUCCEEDED."""
@@ -225,7 +268,7 @@ def _label(step: Step) -> str:
 
 def _effects(rows: list[dict]) -> list[dict]:
     """대장을 팀 결과 형식(shared/schemas/result.py 의 Effect)으로 바꾼다."""
-    states = {"done": "ok", "failed": "failed"}
+    states = {"done": "ok", "failed": "failed", "undone": "compensated", "stuck": "compensation_failed"}
     return [{"tool": r["tool"], "action": r["action"], "external_id": r["external_id"], "status": states.get(r["state"], "unknown")} for r in rows]
 
 
@@ -245,6 +288,12 @@ class DryTool:
     def create(self, step: Step, ids: dict[str, str]) -> str:
         print(f"  [가짜 등록] {_KINDS[step.kind][2]} · {step.key}")
         return f"{_DRY}{step.key}"
+
+    def remove(self, step: Step, external_id: str | None) -> None:
+        print(f"  [가짜 되돌리기] {_KINDS[step.kind][2]} · {step.key}")
+
+    def tidy(self, run_id: str) -> None:
+        pass
 
 
 def dry_tools() -> dict[str, Tool]:

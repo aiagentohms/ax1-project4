@@ -49,6 +49,9 @@ class Api:
                         raise Unclear(f"서버 오류 {r.status_code}")
                 elif not r.is_success:
                     raise HttpRefused(r.status_code, _message(r))
+                elif method == "DELETE":
+                    #: 지웠다는 답에는 본문이 없다. 아래에서 JSON 으로 읽으면 "모름" 이 된다.
+                    return {}
                 else:
                     try:
                         return r.json()

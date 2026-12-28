@@ -74,6 +74,10 @@ CREATE TABLE IF NOT EXISTS calendars (
     name        TEXT PRIMARY KEY,
     calendar_id TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS calendar_makers (
+    name   TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL REFERENCES runs(run_id)
+);
 """
 
 _PRESS = {
@@ -214,7 +218,7 @@ class Store:
     def unfinished(self) -> list[str]:
         """그래프를 이어서 돌려야 하는 실행. 접수 대기와 승인 대기는 사람을 기다리는 중이므로 뺀다."""
         with closing(self._connect()) as db:
-            return [r["run_id"] for r in db.execute("SELECT run_id FROM runs WHERE status IN ('VALIDATED', 'EXECUTING') ORDER BY created_at")]
+            return [r["run_id"] for r in db.execute("SELECT run_id FROM runs WHERE status IN ('VALIDATED', 'EXECUTING', 'COMPENSATING') ORDER BY created_at")]
 
     #: ── 여기부터 3단계(Slack 문)에서 더한 것 ──
 
@@ -311,6 +315,16 @@ class Store:
             db.execute("INSERT OR REPLACE INTO calendars VALUES (?, ?)", (name, calendar_id))
 
     def drop_calendar(self, name: str) -> None:
-        """적어 둔 ID 를 잊는다. 사람이 Google 에서 그 캘린더를 지웠을 때 쓴다."""
+        """적어 둔 ID 를 잊는다. 사람이 Google 에서 그 캘린더를 지웠거나 되돌리면서 지웠을 때 쓴다."""
         with closing(self._connect()) as db, db:
             db.execute("DELETE FROM calendars WHERE name = ?", (name,))
+
+    def making_calendar(self, name: str, run_id: str) -> None:
+        """이 실행이 이 이름의 캘린더를 새로 만들려 한다."""
+        with closing(self._connect()) as db, db:
+            db.execute("INSERT OR REPLACE INTO calendar_makers VALUES (?, ?)", (name, run_id))
+
+    def made_calendars(self, run_id: str) -> list[str]:
+        """이 실행이 만들었거나 만들려던 캘린더의 이름."""
+        with closing(self._connect()) as db:
+            return [r["name"] for r in db.execute("SELECT name FROM calendar_makers WHERE run_id = ? ORDER BY rowid", (run_id,))]

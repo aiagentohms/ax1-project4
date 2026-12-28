@@ -55,6 +55,27 @@ class NotionTool:
         self._urls[page["id"]] = page["url"]
         return page["id"]
 
+    def remove(self, step: Step, external_id: str | None) -> None:
+        """줄을 휴지통으로 보낸다. 사람이 Notion 에서 되살릴 수 있다."""
+        #: 휴지통 보내기: https://developers.notion.com/reference/archive-a-page (연결에 고치기 Update content 권한이 필요하다)
+        page_id = external_id or self.find(step)
+        if page_id is None:
+            #: 찾아보기에는 방금 쓴 줄이 늦게 나올 수 있다. "없다" 고 말하면 거짓 되돌림이 될 수 있어 모른다고 한다.
+            raise Unclear("쓰였는지 알 수 없고 찾지 못함")
+        page = self.api.call("GET", f"/pages/{page_id}")
+        if page["in_trash"]:
+            return
+        #: 지우기 직전에 이 등록이 만든 줄인지 본다. 사람이 항목 키를 고쳤어도 손대지 않고 사람에게 넘긴다.
+        if "".join(t["plain_text"] for t in page["properties"].get("항목 키", {}).get("rich_text", [])) != step.key:
+            raise Refused("항목 키가 이 등록의 것이 아니어서 지우지 않음")
+        #: 두 번 보내도 결과가 같은 요청이라 write 가 아니다. 답을 못 받으면 web 이 다시 보낸다.
+        self.api.call("PATCH", f"/pages/{page_id}", json={"in_trash": True})
+        if not self.api.call("GET", f"/pages/{page_id}")["in_trash"]:
+            raise Unclear("휴지통으로 보냈지만 그대로 있음")
+
+    def tidy(self, run_id: str) -> None:
+        pass
+
     def page_url(self, page_id: str) -> str:
         """사람이 열 주소. 캘린더 설명과 Slack 알림에 넣는다."""
         if page_id not in self._urls:
