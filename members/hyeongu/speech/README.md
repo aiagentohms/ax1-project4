@@ -10,20 +10,53 @@
 
 > 2026-12-24 RTX 5080에서 이 서버로 86초짜리 합성 음성 1개를 처리했다. 같은 모델과 처리 순서를 쓴 비교 스크립트는 RTX 5080에서 58분 녹음을 30초, GPU 메모리 최대 5.7GB로 끝냈다.
 
+## 설치
+
+NVIDIA GPU가 있는 Windows PC에서 처음 한 번만 한다.
+
+1. NVIDIA 드라이버를 최신으로 올리고, uv와 ffmpeg를 설치한 뒤 터미널을 새로 연다.
+
+   ```powershell
+   winget install --id astral-sh.uv -e
+   ```
+   ```powershell
+   winget install --id Gyan.FFmpeg -e
+   ```
+
+2. 이 폴더를 그 PC에 두고, 폴더 안에서 패키지를 설치한다. Python 3.12와 CUDA 12.8용 PyTorch도 함께 받는다.
+
+   ```powershell
+   uv sync
+   ```
+
+3. GPU를 쓸 수 있는지 본다. `True`가 나와야 한다.
+
+   ```powershell
+   uv run python -c "import torch; print(torch.cuda.is_available())"
+   ```
+
+4. 회의 서버가 다른 PC에 있으면 두 PC를 같은 Tailscale 계정에 연결한다. 전사 서버 PC의 IP는 `tailscale ip -4`로 본다.
+
+모델은 처음 켤 때 약 5GB를 내려받는다. Hugging Face 로그인은 필요 없다.
+
 ## 켜기
 
-NVIDIA GPU, uv, ffmpeg가 필요하다. 처음 켤 때 모델 약 5GB를 내려받는다. 이 폴더를 PC에 복사한 뒤 폴더 안에서 실행한다.
+이 폴더 안에서 실행한다. `SPEECH_HOST`에는 **IP만** 넣는다. `http://`나 포트를 붙이면 `getaddrinfo` 오류가 난다.
 
-```powershell
-uv sync
-```
 ```powershell
 $env:SPEECH_TOKEN='직접 정한 긴 값'; $env:SPEECH_HOST='이 PC의 Tailscale IP'; uv run python server.py
 ```
 
+- 토큰은 `.env`에서 읽지 않는다. 터미널을 새로 열면 다시 넣는다.
 - `SPEECH_HOST`를 빼면 이 PC에서만 부를 수 있다. 녹음이 오가므로 `0.0.0.0`, 포트 포워딩, 공개 터널은 쓰지 않는다.
 - 포트는 8100이다. `SPEECH_PORT`로 바꾼다.
 - 회의 서버의 `.env`에 `SPEECH_URL`(`http://주소:8100`)과 같은 `SPEECH_TOKEN`을 넣는다.
+
+회의 서버 PC에서 아래 명령을 실행해 모델과 GPU 이름이 나오면 연결된 것이다. 응답이 없으면 전사 서버가 켜져 있는지, Windows 방화벽이 8100 포트를 막는지 본다.
+
+```powershell
+Invoke-RestMethod 'http://주소:8100/health' -Headers @{Authorization='Bearer 직접 정한 긴 값'}
+```
 
 ## API
 

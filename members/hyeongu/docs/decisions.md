@@ -46,7 +46,7 @@ src/hyeongu/
   integrations/  Notion, Calendar, Slack (나중)
   core/          설정, DB, 감사로그 (나중)
   workflow/      LangGraph State, 노드, 연결과 분기, 승인
-  evaluation/    팀 평가셋 읽기(loader), 결과 파일 저장(result)
+  evaluation/    팀 평가셋 읽기(loader), 결과 파일 저장(result), 최종용 실행(final), 발제 지표 집계(metrics)
   models.py      여러 폴더가 함께 쓰는 타입
   server.py      Slack 웹훅 (나중)
   cli.py         실행 명령
