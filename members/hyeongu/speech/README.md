@@ -41,13 +41,33 @@ NVIDIA GPU가 있는 Windows PC에서 처음 한 번만 한다.
 
 ## 켜기
 
-이 폴더 안에서 실행한다. `SPEECH_HOST`에는 **IP만** 넣는다. `http://`나 포트를 붙이면 `getaddrinfo` 오류가 난다.
+이 폴더의 파일을 더블클릭한다. Tailscale IP는 스크립트가 찾는다.
+
+| 파일 | 하는 일 |
+|---|---|
+| `start.cmd` | 지금 켠다 |
+| `register.cmd` | Windows에 로그인할 때마다 최소화한 창으로 켜지게 등록한다. 한 번만 하면 된다 |
+
+처음 한 번은 토큰을 묻는다. 회의 서버 `.env`의 `SPEECH_TOKEN`과 같은 값을 붙여 넣으면 이 PC의 사용자 환경 변수에 저장한다. 창을 닫으면 서버가 꺼진다. 켜져 있는 동안 GPU 메모리를 계속 쓴다.
+
+등록을 취소하거나, 회의 서버와 같은 PC에서만 쓸 때는 터미널에서 실행한다.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File start.ps1 -Unregister
+```
+```powershell
+powershell -ExecutionPolicy Bypass -File start.ps1 -Local
+```
+
+### 스크립트 없이 켜기
+
+`SPEECH_HOST`에는 **IP만** 넣는다. `http://`나 포트를 붙이면 `getaddrinfo` 오류가 난다.
 
 ```powershell
 $env:SPEECH_TOKEN='직접 정한 긴 값'; $env:SPEECH_HOST='이 PC의 Tailscale IP'; uv run python server.py
 ```
 
-- 토큰은 `.env`에서 읽지 않는다. 터미널을 새로 열면 다시 넣는다.
+- 토큰은 `.env`에서 읽지 않는다. 저장해 두지 않았으면 터미널을 새로 열 때마다 넣는다.
 - `SPEECH_HOST`를 빼면 이 PC에서만 부를 수 있다. 녹음이 오가므로 `0.0.0.0`, 포트 포워딩, 공개 터널은 쓰지 않는다.
 - 포트는 8100이다. `SPEECH_PORT`로 바꾼다.
 - 회의 서버의 `.env`에 `SPEECH_URL`(`http://주소:8100`)과 같은 `SPEECH_TOKEN`을 넣는다.
