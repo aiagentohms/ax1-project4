@@ -454,11 +454,13 @@ def handover_message(data: dict, link: str) -> tuple[str, list[dict]]:
     return text, [*top, *blocks[:-1], _foot("이 메시지는 승인자에게만 갑니다.")]
 
 
-def closing(run: dict, result: dict | None = None, link: str | None = None) -> str:
-    """끝난 실행을 접수 스레드에 알리는 말. result 는 승인한 실행의 결과다 (registration.outcome)."""
+def closing(run: dict, result: dict | None = None, link: str | None = None, archived: bool = False) -> str:
+    """끝난 실행을 접수 스레드에 알리는 말. result 는 승인한 실행의 결과다 (registration.outcome). archived 는 원본을 Drive 에 보관했는가."""
     reason = f"\n사유: {esc(run['reason'])}" if run["reason"] else ""
     if result is None:
-        return _CLOSING[run["status"]] + reason
+        #: 등록하지 않았어도 보관본은 남는다. 지우는 것은 사람이 정한다.
+        kept = " 올린 파일의 보관본은 Drive 에 남아 있습니다." if archived else ""
+        return _CLOSING[run["status"]] + kept + reason
     call = f"<@{run['approver']}> 님, "
     made = _made(result["counts"])
     minutes = f"\n<{link}|회의록 보기>" if link else ""

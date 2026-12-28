@@ -11,7 +11,7 @@ from langgraph.types import Command
 
 from . import config, llm
 from .graph import build_graph
-from .registration import Registrar, Tool
+from .registration import Refused, Registrar, Tool, Unclear
 from .store import Store
 from .transcript import Meeting, Utterance
 
@@ -22,7 +22,10 @@ class ApprovalService:
         tools: dict[str, Tool],
         db_path: Path = config.DB_PATH,
         llm_extract: Callable[..., llm.LLMResult] = llm.extract,
+        archive: Callable[[str, str, str], str] | None = None,
     ):
+        #: 원본을 보관하는 함수 (gdrive.DriveArchive.save). 연습과 명령줄 실행에는 없다.
+        self.archive = archive
         self.store = Store(db_path)
     
         saver = SqliteSaver(sqlite3.connect(db_path, check_same_thread=False, timeout=10))
@@ -65,6 +68,10 @@ class ApprovalService:
         run = self.store.get_run(run_id)
         if not snapshot.values:
             
+            #: LLM 을 부르기 전에 보관한다. 구글 로그인이 끝난 것을 여기서 알면 비용을 쓰지 않고 멈춘다.
+            if problem := self._archive(run):
+                self.store.transition(run_id, "VALIDATED", "FAILED", reason=problem)
+                return
             self._run_graph(run_id, {**json.loads(run["material"]), "usage": [], "errors": []})
         elif snapshot.interrupts and run["decision"]:
           
@@ -80,6 +87,20 @@ class ApprovalService:
         else:
            
             self._sync(run_id)
+
+    def _archive(self, run: dict) -> str | None:
+        """접수한 파일의 원본을 보관한다. 못 했으면 사람에게 보일 까닭을 돌려준다."""
+        intake = self.store.get_intake(run["run_id"])
+        #: 보관한 직후 꺼졌다가 여기로 다시 와도 된다. 보관소가 회의 키로 먼저 찾아 같은 ID 를 돌려준다.
+        if not (self.archive and intake):
+            return None
+        meeting = json.loads(run["material"])["meeting"]
+        name = f"{meeting['date']} {meeting['title']}{Path(intake['file_name']).suffix}"
+        try:
+            self.store.save_archive(run["run_id"], self.archive(run["meeting_key"], name, intake["content"]))
+        except (Refused, Unclear) as e:
+            return f"Drive 에 원본을 보관하지 못함 ({e})"
+        return None
 
     def _run_graph(self, run_id: str, graph_input) -> None:
         self.graph.invoke(graph_input, self._thread(run_id), durability="sync")

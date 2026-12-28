@@ -65,6 +65,11 @@ CREATE TABLE IF NOT EXISTS ledger (
     sent_at     TEXT NOT NULL,
     received_at TEXT
 );
+CREATE TABLE IF NOT EXISTS archives (
+    run_id   TEXT PRIMARY KEY REFERENCES runs(run_id),
+    file_id  TEXT NOT NULL,
+    saved_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS calendars (
     name        TEXT PRIMARY KEY,
     calendar_id TEXT NOT NULL
@@ -280,6 +285,18 @@ class Store:
         """이 실행의 대장. 보낸 순서대로."""
         with closing(self._connect()) as db:
             return [dict(r) for r in db.execute("SELECT * FROM ledger WHERE run_id = ? ORDER BY rowid", (run_id,))]
+
+    #: 보관은 등록이 아니라서 등록 대장(ledger)에 적지 않는다. 섞으면 "밖에 쓴 것이 하나도 없다" 를 대장으로 가릴 수 없게 된다.
+
+    def archive(self, run_id: str) -> str | None:
+        """이 실행이 Drive 에 보관한 원본의 파일 ID."""
+        with closing(self._connect()) as db:
+            row = db.execute("SELECT file_id FROM archives WHERE run_id = ?", (run_id,)).fetchone()
+        return row["file_id"] if row else None
+
+    def save_archive(self, run_id: str, file_id: str) -> None:
+        with closing(self._connect()) as db, db:
+            db.execute("INSERT OR REPLACE INTO archives VALUES (?, ?, ?)", (run_id, file_id, _now()))
 
     #: 캘린더는 회의마다 만들지 않고 사람마다 하나를 만들어 다음 회의에 다시 쓴다. 그래서 실행(run_id)에 묶지 않고 이름에 묶는다.
 

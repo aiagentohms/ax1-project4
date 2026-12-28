@@ -4,6 +4,7 @@
 import re
 
 from meeting_note_agent.config import EVAL_SET_DIR
+from meeting_note_agent.prompt import build_user_message
 from meeting_note_agent.transcript import decision_makers, load_eval_meeting, numbered_transcript, parse_transcript
 
 SCRIPT = """# 대본 견본
@@ -46,6 +47,14 @@ def test_plain_transcript_without_heading_and_u_number():
     utterances, unread = parse_transcript("주간 회의\n가나: 3:30 에 시작할게요.\n\n내일 3:30 에 봐요\n다라 : 네\n")
     assert [(u["speaker"], u["text"]) for u in utterances] == [("가나", "3:30 에 시작할게요."), ("다라", "네")]
     assert unread == 2
+
+
+def test_absent_people_are_mentioned_only_when_there_are_any():
+    #: D-034 의 기준은 불참 수신자를 적은 회의에만 붙는다. 평가 실행의 입력은 그대로여야 점수를 비교할 수 있다.
+    plain, absent = (build_user_message(*load_eval_meeting("P1"), people) for people in ([], ["한지우"]))
+    added = [line for line in absent.splitlines() if line not in plain.splitlines()]
+    assert len(added) == 2 and "한지우" in added[0] and '분명히 맡겼으면 "확정"' in added[1]
+    assert "참석하지 않았지만" not in plain and [line for line in absent.splitlines() if line not in added] == plain.splitlines()
 
 
 def test_every_eval_script_reads_the_same_as_before():

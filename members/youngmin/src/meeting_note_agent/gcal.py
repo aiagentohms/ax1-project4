@@ -18,6 +18,8 @@ from .web import Api, HttpRefused
 SCOPES = (
     "https://www.googleapis.com/auth/calendar.app.created",
     "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+    #: Drive 보관(gdrive)이 쓴다. 로그인은 한 번에 다 받으므로 여기에 함께 적는다. 이 앱이 만든 파일만 보이고 고칠 수 있다.
+    "https://www.googleapis.com/auth/drive.file",
 )
 
 COMMON = "회의록 · 공통"
@@ -55,7 +57,7 @@ class CalendarTool:
         self.auth, self.store, self.link = auth, store, link
 
     def check(self) -> None:
-        """로그인이 살아 있고 두 권한이 모두 있는가."""
+        """로그인이 살아 있고 SCOPES 의 권한이 모두 있는가."""
         self.auth.headers()
         if missing := [s.rsplit("/", 1)[1] for s in SCOPES if s not in self.auth.answer.get("scope", "").split()]:
             raise Refused(f"구글 권한이 모자람: {', '.join(missing)}. google_login 을 다시 실행해 모두 허용해 주세요")

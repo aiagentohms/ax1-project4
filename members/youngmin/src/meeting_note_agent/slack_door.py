@@ -27,6 +27,7 @@ from . import config, registration, slack_view as view
 from .approval import ApprovalService
 from .graph import draft_version
 from .gcal import CalendarTool, GoogleAuth
+from .gdrive import DriveArchive
 from .notion import NotionTool
 from .registration import Refused, Tool, Unclear, dry_tools
 from .slack_notice import SlackNotice, notice_client
@@ -262,7 +263,7 @@ class SlackDoor:
             self._schedule_reminder(run, thread)
         elif run["status"] in ("SUCCEEDED", "REJECTED", "FAILED", "MANUAL_REQUIRED"):
             self._cancel_reminder(intake)
-            self._say(thread, view.closing(run, *self._outcome(run)))
+            self._say(thread, view.closing(run, *self._outcome(run), archived=bool(self.store.archive(run_id))))
         self.store.update_intake(run_id, announced=run["status"])
 
     def _draw_intake(self, run: dict, intake: dict, progress: str = "") -> None:
@@ -403,15 +404,15 @@ _SLACK_KEYS = ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "SLACK_CHANNEL_ID", "SLACK_
 _REGISTER_KEYS = ("NOTION_TOKEN", "NOTION_MINUTES_ID", "NOTION_TASKS_ID", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REFRESH_TOKEN")
 
 
-def real_tools(store: Store) -> dict[str, Tool]:
-    """실제로 쓰는 도구 셋. 쓸 곳은 모두 .env 와 저장소에서만 온다. 전사본이나 LLM 이 정할 수 없다."""
+def real_tools(store: Store) -> tuple[dict[str, Tool], DriveArchive]:
+    """실제로 쓰는 등록 도구 셋과 원본 보관소. 쓸 곳은 모두 .env 와 저장소에서만 온다. 전사본이나 LLM 이 정할 수 없다."""
     notion = NotionTool(config.NOTION_TOKEN, config.NOTION_MINUTES_ID, config.NOTION_TASKS_ID)
     google = GoogleAuth(config.GOOGLE_CLIENT_ID, config.GOOGLE_CLIENT_SECRET, config.GOOGLE_REFRESH_TOKEN)
     return {
         "notion": notion,
         "calendar": CalendarTool(google, store, notion.page_url),
         "slack": SlackNotice(notice_client(config.SLACK_BOT_TOKEN), notion.page_url),
-    }
+    }, DriveArchive(google)
 
 
 def door_client(token: str) -> WebClient:
@@ -440,15 +441,15 @@ def main() -> None:
     require_price(config.OPENAI_MODEL)
 
     path = config.DRY_DB_PATH if dry else config.DB_PATH
-    tools = dry_tools() if dry else real_tools(Store(path))
+    tools, drive = (dry_tools(), None) if dry else real_tools(Store(path))
     #: 켤 때 한 번 읽기만 해서 본다. 승인까지 다 받은 뒤에야 "구글 로그인이 끝났다" 를 알게 되지 않게 하려는 것이다.
-    for name, tool in tools.items():
+    for name, tool in (tools if dry else {**tools, "drive": drive}).items():
         try:
             tool.check()
         except (Refused, Unclear) as e:
             raise SystemExit(f"{name} 을 쓸 수 없습니다: {e} (docs/ACCOUNTS.md)")
 
-    service = ApprovalService(tools, path)
+    service = ApprovalService(tools, path, archive=drive.save if drive else None)
     app = App(client=door_client(config.SLACK_BOT_TOKEN))
     door = SlackDoor(service, app.client, config.SLACK_CHANNEL_ID, config.SLACK_APPROVERS, link=None if dry else tools["notion"].page_url)
     door.register(app)

@@ -73,7 +73,7 @@ def main() -> None:
     server.answer = {}
     redirect, state, verifier = f"http://127.0.0.1:{server.server_port}", secrets.token_urlsafe(24), secrets.token_urlsafe(64)
     url = login_url(config.GOOGLE_CLIENT_ID, redirect, state, verifier)
-    print(f"브라우저에서 구글에 로그인하고 권한 두 개를 모두 허용해 주세요. 열리지 않으면 이 주소를 여세요 (그만두기: Ctrl+C):\n{url}")
+    print(f"브라우저에서 구글에 로그인하고 권한 세 개를 모두 허용해 주세요. 열리지 않으면 이 주소를 여세요 (그만두기: Ctrl+C):\n{url}")
     webbrowser.open(url)
     while not server.answer:
         server.handle_request()
