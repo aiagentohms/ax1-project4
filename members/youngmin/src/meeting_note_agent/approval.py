@@ -26,7 +26,8 @@ class ApprovalService:
         self.store = Store(db_path)
     
         saver = SqliteSaver(sqlite3.connect(db_path, check_same_thread=False, timeout=10))
-        self.graph = build_graph(llm_extract, registrar=Registrar(self.store, tools), checkpointer=saver)
+        self.registrar = Registrar(self.store, tools)
+        self.graph = build_graph(llm_extract, registrar=self.registrar, checkpointer=saver)
 
     def start(self, meeting: Meeting, utterances: list[Utterance], approver: str, absent_recipients: list[str] | None = None) -> dict:
         """회의를 넣고 승인 대기(또는 FAILED)까지 돌린다. 실행 정보를 돌려준다."""

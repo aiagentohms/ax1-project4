@@ -19,7 +19,9 @@ from urllib.parse import urlsplit
 
 from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
+from slack_sdk import WebClient
 from slack_sdk.errors import SlackApiError
+from slack_sdk.http_retry.builtin_handlers import ConnectionErrorRetryHandler, RateLimitErrorRetryHandler, ServerErrorRetryHandler
 
 from . import config, registration, slack_view as view
 from .approval import ApprovalService
@@ -43,6 +45,8 @@ _REFUSED = {
     "already": "이미 처리된 요청입니다. 바뀐 것은 없습니다.",
     "stale": "초안이 바뀌었습니다. 새 승인 요청을 확인해 주세요.",
     "unknown": "이 요청의 기록이 없습니다. 파일을 다시 올려 주세요.",
+    "unlisted": "승인자 목록에 없어 처리하지 않았습니다. 목록에 있는 다른 분이 [승인 넘겨받기] 를 눌러 주세요.",
+    "mine": "이미 이 회의의 승인자입니다.",
 }
 
 
@@ -70,6 +74,7 @@ class SlackDoor:
         self.channel, self.approvers, self.fetch = channel, approvers, fetch
         #: link 는 회의록 ID 를 주소로 바꾸는 함수다 (NotionTool.page_url). 연습이면 None.
         self.link = link
+        service.registrar.progress = lambda *args: self._quietly(self._show_progress, *args)
 
     def register(self, app: App) -> None:
         """Slack 이 보내는 것과 처리할 함수를 짝짓는다."""
@@ -80,6 +85,7 @@ class SlackDoor:
         app.action("open_edit")(self.on_open_edit)
         app.action("open_reject")(self.on_open_reject)
         app.action("approve")(self.on_approve)
+        app.action("take_over")(self.on_take_over)
         app.action("check")(self.on_check)
         app.view("accept")(self.on_accept)
         app.view("edit")(self.on_edit)
@@ -158,8 +164,6 @@ class SlackDoor:
         #: 누른 사람이 이 회의의 승인자가 된다 (D-006).
         changes = {"approver": body["user"]["id"], "material": json.dumps(material, ensure_ascii=False)}
         if self._press(body, run_id, "accept", allowed=self._is_approver(body), **changes):
-            #: 초안은 몇 초에서 몇 분이 걸린다. 접수 메시지를 먼저 "접수했습니다" 로 바꿔, 눌렀는데 아무 일도 없는 것처럼 보이지 않게 한다.
-            self.announce(run_id)
             self._advance(run_id)
 
     # ── 검토 ──────────────────────────────────────────
@@ -217,6 +221,22 @@ class SlackDoor:
         if self._press(body, run_id, "reject", version, reason=reason):
             self._advance(run_id)
 
+    def on_take_over(self, ack, body, action) -> None:
+        """승인자 목록의 다른 사람이 이 회의의 승인자가 된다 (D-035)."""
+        ack()
+        run_id, version = action["value"].split(":")
+        user, run = body["user"]["id"], self.store.get_run(run_id)
+        #: 지금 승인자는 넘겨받을 것이 없다. 목록에 있는 사람인지는 모든 버튼과 같이 _press 가 본다.
+        allowed = bool(run) and run["approver"] != user
+        if not self._press(body, run_id, "take_over", version, allowed=allowed, approver=user):
+            return
+        #: 앞사람을 부르는 예약 알림을 지우고, "알린 상태" 를 비워 메시지를 새 이름으로 다시 그리게 한다. 도중에 꺼져도 다시 켤 때 그려진다.
+        intake = self.store.get_intake(run_id)
+        self._cancel_reminder(intake)
+        self.store.update_intake(run_id, announced=None, reminder_id=None)
+        self.announce(run_id)
+        self._say(intake["thread_ts"] or intake["intake_ts"], f"<@{user}> 님이 승인을 넘겨받았습니다. <@{run['approver']}> 님은 이 회의를 승인하거나 거절할 수 없습니다.")
+
     # ── 알리기 ────────────────────────────────────────
 
     def announce(self, run_id: str) -> None:
@@ -224,9 +244,7 @@ class SlackDoor:
         run, intake = self.store.get_run(run_id), self.store.get_intake(run_id)
         if intake is None or intake["announced"] == run["status"]:
             return
-        utterances, unread = parse_transcript(intake["content"])
-        blocks = view.intake_message(run, intake["file_name"], utterances, unread)
-        self._draw(intake, "intake_ts", "전사본을 받았습니다. 접수할지 골라 주세요.", blocks)
+        self._draw_intake(run, intake)
         thread = intake["thread_ts"] or intake["intake_ts"]
 
         if run["draft_version"]:
@@ -234,9 +252,11 @@ class SlackDoor:
             text = "회의록 초안의 승인을 기다립니다."
             #: "승인하면 만들 것" 은 등록이 쓰는 것과 같은 함수로 센다. 화면에 적은 수와 실제로 만드는 수가 갈라질 수 없다.
             counts = registration.count(registration.build_plan(run_id, {**review, "draft": draft}))
-            if intake["approval_ts"] is None:
+            #: 처음 보낼 때는 @ 를 빼고 보내고 곧바로 고친다. 이미 있는 메시지는 언제나 지금 상태로 고친다.
+            first = intake["approval_ts"] is None
+            if first:
                 self._draw(intake, "approval_ts", text, view.approval_message(run, draft, review, counts), thread)
-            if review.get("contacts") or run["status"] != "WAITING_APPROVAL":
+            if review.get("contacts") or not first:
                 self._draw(intake, "approval_ts", text, view.approval_message(run, draft, review, counts, self._members()), thread)
         if run["status"] == "WAITING_APPROVAL":
             self._schedule_reminder(run, thread)
@@ -244,6 +264,24 @@ class SlackDoor:
             self._cancel_reminder(intake)
             self._say(thread, view.closing(run, *self._outcome(run)))
         self.store.update_intake(run_id, announced=run["status"])
+
+    def _draw_intake(self, run: dict, intake: dict, progress: str = "") -> None:
+        blocks = view.intake_message(run, intake["file_name"], *parse_transcript(intake["content"]), progress)
+        self._draw(intake, "intake_ts", "전사본을 받았습니다. 접수할지 골라 주세요.", blocks)
+
+    def _show_progress(self, run_id: str, done: int, total: int) -> None:
+        """등록이 다음 도구로 넘어갈 때마다 접수 메시지에 몇 건이 끝났는지 적는다."""
+        #: 명령줄(approval_run)로 시작한 실행에는 접수 메시지가 없다.
+        if intake := self.store.get_intake(run_id):
+            self._draw_intake(self.store.get_run(run_id), intake, f"{done}/{total}")
+
+    def _quietly(self, show, *args) -> None:
+        """화면을 그리다 난 오류로 일을 멈추지 않는다."""
+        #: 진행 표시는 덤이다. Slack 이 잠깐 안 된다고 승인된 등록이 서면 안 된다. 못 그린 것은 다음에 그릴 때 따라잡는다.
+        try:
+            show(*args)
+        except Exception:
+            log.exception("진행 표시 실패")
 
     def _outcome(self, run: dict) -> tuple[dict | None, str | None]:
         """(등록한 결과, 회의록 주소). 승인하지 않은 실행이면 둘 다 None."""
@@ -310,17 +348,24 @@ class SlackDoor:
     def _press(self, body: dict, run_id: str, action: str, version: str | None = None, **changes) -> bool:
         """누름을 저장소에 판정받는다. 받아들이지 않았으면 누른 사람에게만 까닭을 알리고 False."""
         user = body["user"]["id"]
+        #: 이 회의의 승인자라도 목록에서 빠졌으면 받지 않는다 (D-035). 빼는 것은 .env 를 고치고 봇을 다시 켤 때 적용된다.
+        if user not in self.approvers:
+            changes["allowed"] = False
         try:
             result = self.store.press(run_id, user, action, version, **changes)
         except KeyError:
             result = "unknown"
         if result == "applied":
             return True
+        if result == "denied" and self.store.get_run(run_id)["approver"] == user:
+            result = "mine" if user in self.approvers else "unlisted"
         self._whisper(body, run_id, _REFUSED[result])
         return False
 
     def _advance(self, run_id: str) -> None:
-        """그래프를 이어 돌리고 결과를 알린다."""
+        """지금 상태를 먼저 보이고, 그래프를 이어 돌리고, 결과를 알린다."""
+        #: 초안은 몇 초에서 몇 분, 등록은 수십 초가 걸린다. 버튼을 먼저 치워야 눌렀는데 아무 일도 없는 것처럼 보이지 않는다.
+        self._quietly(self.announce, run_id)
         try:
             self.service.proceed(run_id)
         except Exception:
@@ -369,6 +414,15 @@ def real_tools(store: Store) -> dict[str, Tool]:
     }
 
 
+def door_client(token: str) -> WebClient:
+    """화면을 그리는 연결. 잠깐의 오류는 두 번까지 다시 보낸다."""
+    #: 답을 놓친 메시지를 다시 보내면 같은 접수 · 승인 메시지가 둘일 수 있다. 둘 다 같은 실행을 가리키고 승인은 한 번만 되므로 못 보내는 것보다 낫다.
+    #: 담당자에게 가는 알림은 다르다. 그쪽은 다시 보내지 않는 연결(slack_notice.notice_client)을 따로 쓴다 (D-045).
+    return WebClient(token=token, retry_handlers=[
+        RateLimitErrorRetryHandler(max_retry_count=2), ConnectionErrorRetryHandler(max_retry_count=2), ServerErrorRetryHandler(max_retry_count=2),
+    ])
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Slack 봇 켜기")
     parser.add_argument("--dry", action="store_true", help="연습. 승인해도 Notion · Calendar · 알림에 쓰지 않는다")
@@ -395,7 +449,7 @@ def main() -> None:
             raise SystemExit(f"{name} 을 쓸 수 없습니다: {e} (docs/ACCOUNTS.md)")
 
     service = ApprovalService(tools, path)
-    app = App(token=config.SLACK_BOT_TOKEN)
+    app = App(client=door_client(config.SLACK_BOT_TOKEN))
     door = SlackDoor(service, app.client, config.SLACK_CHANNEL_ID, config.SLACK_APPROVERS, link=None if dry else tools["notion"].page_url)
     door.register(app)
 
