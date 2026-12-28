@@ -4,11 +4,16 @@ from __future__ import annotations
 import re
 from datetime import date
 
-MAX_EDITABLE = 24
+#: Slack 의 한도: 창 하나에 블록 100개, 체크박스 하나에 선택지 10개 (docs.slack.dev/reference/block-kit).
+MAX_MODAL_BLOCKS = 100
+MAX_OPTIONS = 10
 MAX_PEOPLE_BLOCKS = 20
 MAX_CHECKS = 15
 
 _NOBODY = "-"
+ADDED = "승인자가 추가"
+
+_KEPT = {"decisions": "등록할 결정", "open_items": "등록할 미결"}
 
 OUTSIDE = "외부"
 _MEMBER_ID = re.compile(r"[UW][A-Z0-9]{5,}")
@@ -84,8 +89,6 @@ def intake_message(run: dict, file_name: str, utterances: list[dict], unread: in
         return [_section(text + "\n회의록을 만들까요?"), {"type": "actions", "elements": actions}]
     if run["approver"] is None:
         return [_section(text + "\n접수하지 않았습니다.")]
-    #: 끝난 뒤에는 진행 줄이 없다. 결과는 스레드의 끝 안내가 말한다.
-    #: "접수했습니다" 라고 쓰지 않는다. 승인을 넘겨받은 사람은 접수한 사람이 아니다.
     return [_section(text + f"\n이 회의의 승인자: <@{run['approver']}>.{_WORKING.get(run['status'], '')}{f' ({progress})' if progress else ''}")]
 
 
@@ -209,8 +212,11 @@ def approval_message(run: dict, draft: dict, review: dict, counts: dict[str, int
     counts 는 승인하면 만들 것의 수다 (registration.count). members 는 채널에 있는 사람의 멤버 ID 다.
     여기에 있는 사람만 @ 로 부르고, 나머지는 이름을 코드 모양으로 적는다.
     """
-    meeting, absent, contacts = review["meeting"], review.get("absent_recipients", []), review.get("contacts", {})
+    meeting, contacts = review["meeting"], review.get("contacts", {})
     items, changes = draft["action_items"], review.get("auto_changes") or []
+    #: 고치기 창에서 이름을 적어 더한 담당자는 접수 창의 불참 수신자 칸에 없다. 참석자가 아니면 모두 불참자다 (D-033).
+    present = {a["name"] for a in meeting["attendees"]}
+    absent = list(dict.fromkeys(review.get("absent_recipients", []) + [i["owner"] for i in items if i["owner"] and i["owner"] not in present]))
     waiting = run["status"] == "WAITING_APPROVAL"
     firm = [i for i in items if i["status"] != "확인 필요"]
     weak = [(n, i) for n, i in enumerate(items) if i["status"] == "확인 필요"]
@@ -245,7 +251,7 @@ def approval_message(run: dict, draft: dict, review: dict, counts: dict[str, int
 
     #: 사람의 순서는 참석자 명단 → 불참 수신자 → 담당자 없음이다. 맡은 일이 없는 사람은 적지 않는다.
     people = []
-    for name in dict.fromkeys([a["name"] for a in meeting["attendees"]] + absent + [i["owner"] for i in firm if i["owner"]] + [None]):
+    for name in dict.fromkeys([a["name"] for a in meeting["attendees"]] + absent + [None]):
         if mine := [i for i in firm if i["owner"] == name]:
             tag = _tag(name, contacts, absent) if name else ""
             people.append([_line(who(name) if name else _t("담당자 없음", bold=True), _t(f"{tag} · 할 일 {len(mine)}건")), *_task_lines(mine)])
@@ -269,7 +275,9 @@ def approval_message(run: dict, draft: dict, review: dict, counts: dict[str, int
         blocks.append(_rich(_line(_t(f"자동으로 바꾼 것 {len(changes)}건", bold=True)), _list(rows)))
 
     if not waiting:
-        said = {"approve": "승인했습니다", "reject": "거절했습니다"}.get(run["decision"], "끝났습니다")
+        edits = draft.get("edits")
+        approved = f"고쳐서 승인했습니다 (고친 곳 {edits})" if edits else "승인했습니다"
+        said = {"approve": approved, "reject": "거절했습니다"}.get(run["decision"], "끝났습니다")
         reason = f"\n사유: {esc(run['reason'])}" if run["reason"] else ""
         when = (run["decided_at"] or "")[:16].replace("T", " ")
         #: 버튼이 있던 자리에 바로 보여야 한 번 더 누르지 않는다. 실제 등록은 승인 뒤 20초쯤 걸렸다 (12-28).
@@ -279,7 +287,8 @@ def approval_message(run: dict, draft: dict, review: dict, counts: dict[str, int
     value = f"{run['run_id']}:{run['draft_version']}"
     confirm = {"title": _plain("이대로 승인할까요?"), "text": _plain(f"승인하면 만들 것: {plan}"), "confirm": _plain("승인"), "deny": _plain("더 보기")}
     actions = [_button("approve", "승인", value, style="primary", confirm=confirm)]
-    if 0 < len(items) <= MAX_EDITABLE:
+    #: 할 일이 없는 초안에도 낸다. 빠진 할 일을 더할 곳이 이 창뿐이다.
+    if _edit_size(draft) <= MAX_MODAL_BLOCKS:
         actions.append(_button("open_edit", "고쳐서 승인", value))
     actions.append(_button("open_reject", "거절", value, style="danger"))
     #: 메시지 하나를 모두가 같이 봐서 사람마다 다른 버튼을 보일 수 없다. 누를 자격은 누른 뒤에 본다.
@@ -316,45 +325,82 @@ def reject_modal(metadata: str) -> dict:
     return _modal("reject", "거절", "거절", metadata, [_input("reason", "거절하는 까닭", _text(multiline=True))])
 
 
+def _edit_size(draft: dict) -> int:
+    """고치기 창의 블록 수: 머리말과 더하기 칸 6개, 할 일마다 5개, 결정과 미결은 10개마다 하나."""
+    return 6 + 5 * len(draft["action_items"]) + sum(-(-len(draft[kind]) // MAX_OPTIONS) for kind in _KEPT)
+
+
+def _item_inputs(n: int | str, label: str, item: dict, options: list[dict]) -> list[dict]:
+    """할 일 하나의 칸 넷. n 은 초안에서의 순서이고, 더하는 할 일은 "new" 다."""
+    owner = next((o for o in options if o["value"] == item["owner"]), options[0])
+    due = {"type": "datepicker", **({"initial_date": item["due"]} if item["due"] else {})}
+    return [
+        _input(f"task:{n}", label, _text(item["task"], multiline=True), optional=n == "new"),
+        _input(f"owner:{n}", "담당자", {"type": "static_select", "options": options, "initial_option": owner}),
+        _input(f"other:{n}", "명단에 없는 담당자", {**_text(), "max_length": 75}, "적으면 위에서 고른 사람 대신 이 이름으로 등록하고, 직접 전달 목록에 넣습니다.", optional=True),
+        _input(f"due:{n}", "기한", due, optional=True),
+    ]
+
+
 def edit_modal(metadata: str, draft: dict, review: dict) -> dict:
-    """할 일마다 내용 · 담당자 · 기한 · 표시를 고치는 창."""
+    """할 일을 고치거나 빼거나 한 건 더하고, 결정과 미결을 빼는 창."""
     names = [a["name"] for a in review["meeting"]["attendees"]] + review.get("absent_recipients", [])
     options = [{"text": _plain("담당자 없음"), "value": _NOBODY}] + [{"text": _plain(n[:75]), "value": n[:150]} for n in names]
     firm = {"text": _plain("확정된 일입니다 (끄면 ‘확인 필요’)"), "value": "firm"}
     drop = {"text": _plain("등록하지 않습니다"), "value": "drop"}
-    blocks = [_section("고친 내용으로 바로 승인합니다. 결정과 미결은 여기서 고칠 수 없습니다.")]
+    blocks = [_section("고친 내용으로 바로 승인합니다.")]
     for n, item in enumerate(draft["action_items"]):
-        owner = next((o for o in options if o["value"] == item["owner"]), options[0])
-        due = {"type": "datepicker", **({"initial_date": item["due"]} if item["due"] else {})}
         flags = {"type": "checkboxes", "options": [firm, drop], **({"initial_options": [firm]} if item["status"] == "확정" else {})}
-        blocks += [
-            _input(f"task:{n}", f"할 일 {n + 1}", _text(item["task"], multiline=True)),
-            _input(f"owner:{n}", "담당자", {"type": "static_select", "options": options, "initial_option": owner}),
-            _input(f"due:{n}", "기한", due, optional=True),
-            _input(f"flags:{n}", "표시", flags, optional=True),
-        ]
+        blocks += [*_item_inputs(n, f"할 일 {n + 1}", item, options), _input(f"flags:{n}", "표시", flags, optional=True)]
+    for kind, label in _KEPT.items():
+        #: 선택지의 글은 75자까지다. 잘려 보여도 저장된 글은 그대로이고, 전체 글은 승인 메시지에 있다.
+        rows = [{"text": _plain(note["text"] if len(note["text"]) <= 75 else note["text"][:74] + "…"), "value": str(n)} for n, note in enumerate(draft[kind])]
+        for i in range(0, len(rows), MAX_OPTIONS):
+            some = rows[i:i + MAX_OPTIONS]
+            blocks.append(_input(f"{kind}:{i}", label, {"type": "checkboxes", "options": some, "initial_options": some}, "끄면 회의록에 싣지 않습니다.", optional=True))
+    blocks.append(_section("*빠진 할 일 더하기*\n한 건을 더할 수 있습니다. 비워 두면 더하지 않습니다."))
+    blocks += _item_inputs("new", "할 일", {"task": "", "owner": None, "due": None}, options)
     return _modal("edit", "고쳐서 승인", "이대로 승인", metadata, blocks)
 
 
+def _read_item(values: dict, n: int | str, meeting_date: str, errors: dict[str, str]) -> dict:
+    """할 일 하나의 칸들을 읽는다. 기한이 회의한 날보다 앞서면 errors 에 적는다."""
+    owner, due = values[f"owner:{n}"]["v"]["selected_option"]["value"], values[f"due:{n}"]["v"]["selected_date"]
+    if due and date.fromisoformat(due) < date.fromisoformat(meeting_date):
+        errors[f"due:{n}"] = f"회의한 날({meeting_date})보다 앞설 수 없습니다."
+    #: 이름을 적었으면 고른 사람보다 앞선다. 명단에 있는 이름을 적었으면 저절로 그 사람이 된다 (사람은 이름으로만 구별한다).
+    return {"task": _value(values, f"task:{n}"), "owner": _value(values, f"other:{n}") or (None if owner == _NOBODY else owner), "due": due}
+
+
 def read_edit(values: dict, draft: dict, meeting_date: str) -> tuple[dict, dict[str, str]]:
-    """고치기 창의 값을 (고친 초안, 칸별 오류) 로 읽는다. 근거 발화와 결정 · 미결은 그대로 둔다."""
-    items, errors = [], {}
+    """고치기 창의 값을 (고친 초안, 칸별 오류) 로 읽는다. 고친 곳이 있으면 그 수를 초안의 edits 에 적는다."""
+    items, errors, edits = [], {}, 0
     for n, item in enumerate(draft["action_items"]):
         flags = {o["value"] for o in values[f"flags:{n}"]["v"]["selected_options"]}
         if "drop" in flags:
+            edits += 1
             continue
-        owner = values[f"owner:{n}"]["v"]["selected_option"]["value"]
-        due = values[f"due:{n}"]["v"]["selected_date"]
-        if due and date.fromisoformat(due) < date.fromisoformat(meeting_date):
-            errors[f"due:{n}"] = f"회의한 날({meeting_date})보다 앞설 수 없습니다."
-        task = _value(values, f"task:{n}")
-        if not task:
+        new = {**item, **_read_item(values, n, meeting_date, errors), "status": "확정" if "firm" in flags else "확인 필요"}
+        if not new["task"]:
             errors[f"task:{n}"] = "내용을 적어 주세요. 등록하지 않으려면 아래에서 ‘등록하지 않습니다’ 를 고르세요."
-        items.append({
-            **item, "task": task, "owner": None if owner == _NOBODY else owner, "due": due,
-            "status": "확정" if "firm" in flags else "확인 필요",
-        })
-    return {**draft, "action_items": items}, errors
+        #: ‘확정’ 을 켠 것은 승인 메시지의 체크와 같은 뜻이라 고친 것으로 세지 않는다. 끈 것은 센다.
+        edits += any(new[k] != item[k] for k in ("task", "owner", "due")) or (item["status"], new["status"]) == ("확정", "확인 필요")
+        items.append(new)
+
+    added = _read_item(values, "new", meeting_date, errors)
+    if added["task"]:
+        #: 근거 발화가 있을 자리에 이 말을 넣는다. 승인 메시지 · Notion · 캘린더 · DM 이 모두 근거를 보이므로 어디서나 AI 가 뽑은 일과 구별된다.
+        items.append({**added, "status": "확정", "evidence": ADDED})
+        edits += 1
+    elif added["owner"] or added["due"]:
+        errors["task:new"] = "더할 할 일의 내용을 적어 주세요. 더하지 않으려면 아래의 담당자와 기한도 비워 주세요."
+
+    kept = {}
+    for kind in _KEPT:
+        on = {int(o["value"]) for block_id, v in values.items() if block_id.startswith(f"{kind}:") for o in v["v"]["selected_options"]}
+        kept[kind] = [note for n, note in enumerate(draft[kind]) if n in on]
+        edits += len(draft[kind]) - len(kept[kind])
+    return {**draft, "action_items": items, **kept, **({"edits": edits} if edits else {})}, errors
 
 
 # ── 등록한 뒤 ──────────────────────────────────────────

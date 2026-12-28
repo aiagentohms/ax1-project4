@@ -83,7 +83,9 @@ def test_plan_leaves_out_what_has_no_owner_or_no_date():
         {"task": "다", "owner": None, "due": "2027-02-05"}, {"task": "라", "owner": "임준혁", "due": None},
     ]
     contacts = {"한지우": "U0HAN", "임준혁": "외부"}
-    plan = build_plan("r", {"meeting": {}, "draft": {"action_items": items}, "contacts": contacts, "absent_recipients": ["임준혁"], "approval": {"approver": "U0BOSS"}})
+    #: 참석자 명단에 없으면 불참자다. 고치기 창에서 이름을 적어 더한 사람도 같다.
+    meeting = {"attendees": [{"name": "한지우", "role": ""}]}
+    plan = build_plan("r", {"meeting": meeting, "draft": {"action_items": items}, "contacts": contacts, "approval": {"approver": "U0BOSS"}})
     assert [s.key for s in plan if s.kind == "task"] == ["r:task:1", "r:task:2", "r:task:3", "r:task:4"]
     assert [s.key for s in plan if s.kind == "due"] == ["r:due:1"]
     #: 멤버 ID 가 있는 사람은 본인에게, 외부 인원의 일은 승인자에게 간다. 외부 인원을 받는 사람으로 하는 메시지는 없다.
@@ -97,7 +99,7 @@ def test_plan_leaves_out_what_has_no_owner_or_no_date():
 def test_approver_gets_one_message_with_everything_to_do():
     item = {"task": "가", "owner": "한지우", "due": None}
     def told(items, contacts):
-        plan = build_plan("r", {"meeting": {}, "draft": {"action_items": items}, "contacts": contacts, "approval": {"approver": "U0BOSS"}})
+        plan = build_plan("r", {"meeting": {"attendees": []}, "draft": {"action_items": items}, "contacts": contacts, "approval": {"approver": "U0BOSS"}})
         return [(s.kind, s.data["to"], [p["name"] for p in s.data.get("mine", [])], len(s.data.get("unowned", []))) for s in plan if s.tool == "slack"], count(plan)
     #: 승인자가 맡은 일도 있고 전할 일도 있으면 한 통이다. 화면에는 본인도 알림 1명으로 센다.
     messages, counts = told([item, {**item, "owner": None}], {"한지우": "U0BOSS"})

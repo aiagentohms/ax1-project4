@@ -51,7 +51,7 @@ _KINDS = {
 def build_plan(run_id: str, state: dict) -> list[Step]:
     """그래프 상태의 초안에서 쓸 것 전부를 순서대로 편다."""
     meeting, draft = state["meeting"], state["draft"]
-    contacts, absent, approval = state.get("contacts") or {}, state.get("absent_recipients") or [], state.get("approval") or {}
+    contacts, approval, present = state.get("contacts") or {}, state.get("approval") or {}, {a["name"] for a in meeting["attendees"]}
 
     def step(kind: str, n: int, **data) -> Step:
         tool, action, _ = _KINDS[kind]
@@ -59,7 +59,7 @@ def build_plan(run_id: str, state: dict) -> list[Step]:
 
     items = list(enumerate(draft["action_items"], 1))
     people = [
-        {"name": o, "contact": contacts.get(o), "absent": o in absent, "items": [i for _, i in items if i["owner"] == o]}
+        {"name": o, "contact": contacts.get(o), "absent": o not in present, "items": [i for _, i in items if i["owner"] == o]}
         for o in dict.fromkeys(i["owner"] for _, i in items if i["owner"])
     ]
     
