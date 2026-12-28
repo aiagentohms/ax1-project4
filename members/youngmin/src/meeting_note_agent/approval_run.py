@@ -7,12 +7,6 @@
   uv run --project members/youngmin python -m meeting_note_agent.approval_run show    <실행ID>
   uv run --project members/youngmin python -m meeting_note_agent.approval_run recover
 """
-#: ──────────────────────────────────────────────────────────────────────
-#: 2단계 읽는 순서 4/4 — approval_run.py
-#: Slack 문(3단계)이 생기기 전에 승인 흐름을 손으로 돌려 보는 문이다.
-#: start 가 끝나면 프로세스가 완전히 끝난다. 그 뒤 approve 를 따로 실행해도 이어지는 것이 체크포인터가 하는 일이다.
-#: <판> 을 직접 적게 한 이유: Slack 버튼에는 그 버튼을 만들 때의 판이 실린다. 여기서는 사람이 그 역할을 한다.
-#: ──────────────────────────────────────────────────────────────────────
 from __future__ import annotations
 
 import argparse

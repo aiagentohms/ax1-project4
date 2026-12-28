@@ -4,6 +4,9 @@
 import json
 import re
 import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from email import message_from_bytes
 from urllib.parse import parse_qs, unquote, urlsplit
 
 import httpx
@@ -14,6 +17,7 @@ from slack_sdk.web.slack_response import SlackResponse
 from meeting_note_agent import google_login
 from meeting_note_agent.approval import ApprovalService
 from meeting_note_agent.gcal import COMMON, SCOPES, CalendarTool, GoogleAuth
+from meeting_note_agent.gdrive import FOLDER, DriveArchive
 from meeting_note_agent.notion import MINUTES, TASKS, NotionTool
 from meeting_note_agent.registration import Refused, Step, Unclear, outcome
 from meeting_note_agent.slack_notice import SlackNotice, notice_client
@@ -21,14 +25,14 @@ from meeting_note_agent.store import Store
 from meeting_note_agent.transcript import load_eval_meeting
 from meeting_note_agent.web import Api, HttpRefused
 
-from test_graph import fake_ok
+from test_graph import fake_fail, fake_ok
 
 
 class FakeNet:
-    """Notion 과 Google 서버. pages · calendars · events 가 실제로 만들어진 것이다."""
+    """Notion 과 Google 서버. pages · calendars · events · files 가 실제로 만들어진 것이다."""
 
     def __init__(self):
-        self.pages, self.calendars, self.events, self.calls = {}, {}, {}, []
+        self.pages, self.calendars, self.events, self.files, self.calls = {}, {}, {}, {}, []
         self.trouble = {}
         self.scope = " ".join(SCOPES)
         self.schemas = {"SRC-M": dict(MINUTES), "SRC-T": dict(TASKS)}
@@ -70,6 +74,8 @@ class FakeNet:
                 return ok({"id": parts[3], "url": f"https://notion.example/{parts[3]}"})
             extra = {"회의": {"type": "relation", "relation": {"data_source_id": "src-m"}}} if "회의" in self.schemas[parts[3]] else {}
             return ok({"properties": {n: {"type": t} for n, t in self.schemas[parts[3]].items()} | extra})
+        if path.startswith(("/drive/v3/", "/upload/drive/v3/")):
+            return ok(self.drive(request, body))
         if path.endswith("/calendarList"):
             return ok({"items": [{"id": i, **c} for i, c in self.calendars.items()]})
         if path.endswith("/calendars"):
@@ -87,6 +93,20 @@ class FakeNet:
             return ok({"id": body["id"]})
         event = self.events.get((calendar, parts[6]))
         return ok({**event, "status": "confirmed"}) if event else httpx.Response(404, json={})
+
+    def drive(self, request, body):
+        """files 는 {ID: 정보 + 내용}. trashed 를 달면 사람이 휴지통에 넣은 것이다."""
+        if request.method == "GET":
+            mark = re.fullmatch(r"appProperties has \{ key='meetingNotes' and value='(\w+)' \} and trashed = false", request.url.params.get("q", ""))
+            return {"files": [{"id": i} for i, f in self.files.items() if mark and f["appProperties"]["meetingNotes"] == mark[1] and not f.get("trashed")]}
+        if request.url.params.get("uploadType") == "multipart":
+            #: 손으로 만든 본문이 표준 해석기로도 두 조각(정보, 내용)으로 읽히는지 함께 본다.
+            about, media = message_from_bytes(b"Content-Type: " + request.headers["content-type"].encode() + b"\r\n\r\n" + request.content).get_payload()
+            assert request.content.endswith(b"--")
+            assert (about.get_content_type(), media.get_content_type()) == ("application/json", "text/plain")
+            body = {**json.loads(about.get_payload(decode=True)), "content": media.get_payload(decode=True).decode()}
+        self.files[f"f{len(self.files)}"] = body
+        return {"id": f"f{len(self.files) - 1}"}
 
     def count(self, name):
         return sum(called == name for called, _, _ in self.calls)
@@ -121,6 +141,7 @@ class World:
 
     def __init__(self, tmp_path):
         self.path, self.net, self.dm, self.slept = tmp_path / "runs.db", FakeNet(), FakeDM(), []
+        self.llm = fake_ok
         self.start()
 
     def start(self):
@@ -130,7 +151,8 @@ class World:
         self.notion = NotionTool("fake", "SRC-M", "SRC-T", **web)
         self.calendar = CalendarTool(GoogleAuth("id", "secret", "refresh", **web), self.store, self.notion.page_url, **web)
         self.tools = {"notion": self.notion, "calendar": self.calendar, "slack": SlackNotice(self.dm, self.notion.page_url)}
-        self.service = ApprovalService(self.tools, self.path, llm_extract=fake_ok)
+        self.drive = DriveArchive(GoogleAuth("id", "secret", "refresh", **web), **web)
+        self.service = ApprovalService(self.tools, self.path, llm_extract=self.llm, archive=self.drive.save)
 
     def register(self, key="P1", contacts=None):
         meeting, utterances = load_eval_meeting("P1")
@@ -138,6 +160,14 @@ class World:
         run_id = self.store.create_run(key, "U0BOSS", material)
         self.service.proceed(run_id)
         self.service.decide(run_id, "U0BOSS", "approve", self.store.get_run(run_id)["draft_version"])
+        return self.store.get_run(run_id)
+
+    def intake(self, key="m_1", content="가나: 첫 줄\r\n--다라: \"둘째\" 줄 🙂\n"):
+        """Slack 으로 올린 회의를 [접수] 까지 하고 초안을 기다린다."""
+        meeting, utterances = load_eval_meeting("P1")
+        material = {"meeting": meeting, "utterances": utterances, "absent_recipients": [], "contacts": {}}
+        run_id = self.store.create_run(key, "U0BOSS", material, {"channel": "C", "thread_ts": "1.0", "file_name": "올린 파일.md", "content": content})
+        self.service.proceed(run_id)
         return self.store.get_run(run_id)
 
 
@@ -345,3 +375,98 @@ def test_google_login_fills_env_without_showing_the_token(tmp_path, monkeypatch,
     env = (tmp_path / ".env").read_text()
     assert "OPENAI_API_KEY=그대로" in env and "GOOGLE_REFRESH_TOKEN='TOKEN-VALUE'" in env
     assert "TOKEN-VALUE" not in "".join(capsys.readouterr())
+
+
+def test_original_is_archived_before_the_draft(world):
+    run = world.intake()
+    meeting = run_meeting(world, run)
+    folder, file = world.net.files.values()
+    assert folder["name"] == FOLDER and folder["mimeType"].endswith(".folder")
+    #: 올린 글이 한 글자도 바뀌지 않고, 봇의 폴더 안에, 회의 날짜와 제목의 이름으로 있다.
+    assert file["content"] == "가나: 첫 줄\r\n--다라: \"둘째\" 줄 🙂\n" and file["parents"] == ["f0"] and file["name"] == f"{meeting['date']} {meeting['title']}.md"
+    assert run["status"] == "WAITING_APPROVAL" and world.store.archive(run["run_id"]) == "f1"
+    #: 보관은 등록이 아니다. 대장에 적지 않고, 다른 곳에는 아무것도 쓰지 않는다.
+    assert world.store.ledger(run["run_id"]) == [] and world.net.pages == world.net.events == {}
+    world.intake("m_2")
+    assert [f["appProperties"]["meetingNotes"] for f in world.net.files.values()] == ["folder", "m_1", "m_2"] and file["parents"] == world.net.files["f2"]["parents"]
+
+
+def test_same_file_again_uses_the_same_archive(world):
+    #: 초안을 만들지 못한 회의를 다시 올린다. 이미 보관한 것을 찾아 쓴다.
+    world.llm = fake_fail
+    world.start()
+    first = world.intake()
+    world.llm = fake_ok
+    world.start()
+    again = world.intake()
+    assert (first["status"], again["status"]) == ("FAILED", "WAITING_APPROVAL") and len(world.net.files) == 2
+    assert world.store.archive(first["run_id"]) == world.store.archive(again["run_id"]) == "f1"
+    #: 사람이 휴지통에 넣은 보관본은 없는 것이다. 폴더는 그대로 쓴다.
+    world.service.decide(again["run_id"], "U0BOSS", "reject", again["draft_version"])
+    world.net.files["f1"]["trashed"] = True
+    assert world.store.archive(world.intake()["run_id"]) == "f2" and world.net.files["f2"]["parents"] == ["f0"]
+
+
+ARCHIVE_WRITES = ["POST /drive/v3/files", "POST /upload/drive/v3/files"]
+
+
+@pytest.mark.parametrize("name", ARCHIVE_WRITES)
+@pytest.mark.parametrize("what", ["lost", "dropped", 503])
+def test_no_answer_never_archives_twice(world, name, what):
+    world.net.trouble[name] = [what]
+    assert world.intake()["status"] == "WAITING_APPROVAL" and len(world.net.files) == 2
+
+
+@pytest.mark.parametrize("name", ARCHIVE_WRITES)
+def test_turned_off_while_archiving_continues(world, name):
+    world.net.trouble[name] = ["crash"]
+    with pytest.raises(KeyboardInterrupt):
+        world.intake()
+    world.start()
+    [run_id] = world.service.recover()
+    assert world.store.get_run(run_id)["status"] == "WAITING_APPROVAL" and len(world.net.files) == 2
+
+
+def test_turned_off_after_archiving_does_not_ask_drive_again(world):
+    def off(*args):
+        raise KeyboardInterrupt
+
+    world.llm = off
+    world.start()
+    with pytest.raises(KeyboardInterrupt):
+        world.intake()
+    asked, world.llm = world.net.count("GET /drive/v3/files"), fake_ok
+    world.start()
+    [run_id] = world.service.recover()
+    assert world.store.get_run(run_id)["status"] == "WAITING_APPROVAL" and world.net.count("GET /drive/v3/files") == asked
+
+
+def test_two_first_intakes_make_one_folder(world):
+    answer = world.net.answer
+    world.net.answer = lambda *a: time.sleep(0.02) or answer(*a)
+    with ThreadPoolExecutor(2) as pool:
+        list(pool.map(lambda key: world.drive.save(key, key, "글"), ["m_1", "m_2"]))
+    assert sorted(f["appProperties"]["meetingNotes"] for f in world.net.files.values()) == ["folder", "m_1", "m_2"]
+
+
+def test_no_archive_means_no_llm_call(world):
+    called = []
+    world.llm = lambda *args: called.append(1) or fake_ok(*args)
+    world.start()
+    #: 접수 23: 구글 로그인이 끝났다. 까닭을 적고 끝내며, 로그인한 뒤 다시 올릴 수 있다.
+    answer, world.net.answer = world.net.answer, lambda *a: httpx.Response(400, json={"error": "invalid_grant"})
+    run = world.intake()
+    assert run["status"] == "FAILED" and "보관하지 못함" in run["reason"] and "google_login 을 다시" in run["reason"] and called == []
+    world.net.answer = answer
+    #: 끝내 답을 받지 못한 때도 같다. 한 번만 더 보낸다.
+    world.net.trouble["POST /upload/drive/v3/files"] = ["dropped", "dropped"]
+    assert world.intake()["status"] == "FAILED" and called == [] and world.net.count("POST /upload/drive/v3/files") == 2
+    assert world.intake()["status"] == "WAITING_APPROVAL" and called == [1]
+
+
+def test_drive_check_names_an_api_that_is_off(world):
+    assert "https://www.googleapis.com/auth/drive.file" in SCOPES
+    world.drive.check()
+    world.net.trouble["GET /drive/v3/files"] = [403]
+    with pytest.raises(Refused, match="403 까닭"):
+        world.drive.check()

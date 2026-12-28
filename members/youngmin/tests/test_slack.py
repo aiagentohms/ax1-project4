@@ -506,6 +506,25 @@ def test_reject_with_reason(world):
     assert "담당자가 &lt;틀림&gt;" in world.slack.said()
 
 
+def test_what_is_left_in_drive_is_told(world):
+    world.service.archive = lambda key, name, content: "f1"
+    world.upload()
+    world.accept()
+    value = world.last_button("open_reject")
+    world.submit("reject", value, {"reason": {"value": None}})
+    assert "등록된 것은 없습니다" in world.slack.said() and "보관본은 Drive 에 남아 있습니다" in world.slack.said()
+
+    def refuse(key, name, content):
+        raise Refused("로그인이 <끝남>")
+
+    #: 보관하지 못한 회의에는 남아 있다고 말하지 않고 까닭을 말한다.
+    world.service.archive, before = refuse, len(world.slack.sent)
+    world.upload()
+    world.accept()
+    last = world.slack.calls("chat.postMessage")[-1]["text"]
+    assert len(world.slack.sent) > before and "보관하지 못함 (로그인이 &lt;끝남&gt;)" in last and "남아 있습니다" not in last
+
+
 def test_failed_extraction_is_told(tmp_path):
     world = World(tmp_path, llm_extract=fake_fail)
     world.upload()
@@ -668,9 +687,12 @@ def test_practice_never_touches_the_real_record(tmp_path, monkeypatch, args, pat
     monkeypatch.setattr(config, "DB_PATH", tmp_path / "real.db")
     monkeypatch.setattr(config, "DRY_DB_PATH", tmp_path / "dry.db")
     monkeypatch.setattr("sys.argv", ["slack_door", *args])
-    monkeypatch.setattr(slack_door, "real_tools", lambda store: dry_tools())
+    monkeypatch.setattr(slack_door, "real_tools", lambda store: (dry_tools(), SimpleNamespace(check=lambda: checked.append(1), save="보관")))
+    checked = []
 
-    def opened(tools, db):
+    def opened(tools, db, archive):
+        #: 연습은 원본도 보관하지 않는다.
+        assert (archive is None) == (checked == []) == (args == ["--dry"])
         raise SystemExit(db.name)
 
     monkeypatch.setattr(slack_door, "ApprovalService", opened)
