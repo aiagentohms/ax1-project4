@@ -16,7 +16,7 @@ class HttpRefused(Refused):
     """서버가 받지 않았다. status 로 404(없음)나 409(이미 있음)를 가려 볼 수 있다."""
 
     def __init__(self, status: int, message: str):
-        super().__init__(f"{status} {message}"[:300])
+        super().__init__(f"{status} {message}"[:300], status)
         self.status = status
 
 
@@ -46,7 +46,7 @@ class Api:
                     wait = _retry_after(r, wait)
                 elif r.status_code >= 500:
                     if write or not left:
-                        raise Unclear(f"서버 오류 {r.status_code}")
+                        raise Unclear(f"서버 오류 {r.status_code}", r.status_code)
                 elif not r.is_success:
                     raise HttpRefused(r.status_code, _message(r))
                 elif method == "DELETE":

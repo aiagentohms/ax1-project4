@@ -6,6 +6,7 @@ import uuid
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
+from typing import Callable
 
 _OPEN = "status NOT IN ('REJECTED', 'FAILED', 'COMPENSATED')"
 _SCHEMA = f"""
@@ -108,6 +109,7 @@ def _dump(value: dict) -> str:
 class Store:
     def __init__(self, path: Path):
         self.path = path
+        self.note: Callable[..., None] = lambda run_id, event, **facts: None
         path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self._connect()) as db, db:
             db.executescript(_SCHEMA)
@@ -124,12 +126,12 @@ class Store:
         재료(material)까지 있으면 VALIDATED, 없으면 [접수] 를 기다리는 RECEIVED 로 시작한다.
         """
         run_id = "r_" + uuid.uuid4().hex[:12]
-        now = _now()
+        now, status = _now(), "VALIDATED" if material else "RECEIVED"
         try:
             with closing(self._connect()) as db, db:
                 db.execute(
                     "INSERT INTO runs (run_id, meeting_key, status, approver, material, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (run_id, meeting_key, "VALIDATED" if material else "RECEIVED", approver, _dump(material) if material else None, now, now),
+                    (run_id, meeting_key, status, approver, _dump(material) if material else None, now, now),
                 )
                 if intake:
                     db.execute(
@@ -138,6 +140,7 @@ class Store:
                     )
         except sqlite3.IntegrityError as e:
             raise AlreadyRunning(meeting_key) from e
+        self.note(run_id, "status", status_to=status, meeting_key=meeting_key)
         return run_id
 
     def get_run(self, run_id: str) -> dict | None:
@@ -148,7 +151,10 @@ class Store:
     def transition(self, run_id: str, expected: str, new: str, **changes) -> bool:
         """상태가 expected 일 때만 new 로 바꾼다. changes 는 함께 바꿀 다른 칸이다. 내가 바꿨으면 True."""
         with closing(self._connect()) as db, db:
-            return self._transition(db, run_id, expected, new, changes)
+            changed = self._transition(db, run_id, expected, new, changes)
+        if changed:
+            self.note(run_id, "status", status_from=expected, status_to=new)
+        return changed
 
     @staticmethod
     def _transition(db: sqlite3.Connection, run_id: str, expected: str, new: str, changes: dict) -> bool:
@@ -159,7 +165,6 @@ class Store:
 
     def save_draft(self, run_id: str, version: str, draft: dict) -> None:
         """초안의 판을 얼려 두고, 지금 승인받을 판으로 표시한다."""
-        #: INSERT OR IGNORE: 꺼졌다 켜져 같은 판을 다시 저장해도 처음 것이 남는다.
         with closing(self._connect()) as db, db:
             db.execute("INSERT OR IGNORE INTO drafts VALUES (?, ?, ?, ?)", (run_id, version, _dump(draft), _now()))
             db.execute("UPDATE runs SET draft_version = ?, updated_at = ? WHERE run_id = ?", (version, _now(), run_id))
@@ -177,8 +182,6 @@ class Store:
 
         allowed 를 주지 않으면 그 실행의 승인자만 누를 수 있다. new_draft 는 사람이 고친 (판, 초안) 이다.
         """
-        #: 설계 문서 ① 7절 "버튼 처리기가 확인하는 다섯 가지" 의 2 ~ 5번이다. (1번 "3초 안에 응답" 은 slack_door 의 ack)
-        #: 접수 전에는 승인자가 아직 없다. 그래서 [접수] 를 누를 자격은 부르는 쪽이 승인자 목록을 보고 allowed 로 알려 준다.
         expected, new_status = _PRESS[action]
         if action in ("approve", "reject"):
             changes |= {"decision": action, "decided_at": _now()}
@@ -193,22 +196,20 @@ class Store:
             elif run["status"] != expected:
                 result = "already"
             elif run["draft_version"] != version:
-                #: 버튼에 실려 있던 판과 지금 판이 다르다. 사람이 본 내용과 등록될 내용이 다르다는 뜻이라 받지 않는다.
                 result = "stale"
             elif self._transition(db, run_id, expected, new_status, changes):
-                #: 결정 · 승인자 · 고친 초안의 판이 상태와 한 문장으로 바뀐다. 바로 뒤에 꺼져도 "바뀌었는데 누가 정했는지 모르는" 줄이 남지 않는다.
                 result = "applied"
                 if new_draft:
-                    #: 처음 판(AI 가 낸 것)은 그대로 남고 고친 판이 한 줄 더 생긴다. 무엇을 고쳤는지는 두 줄을 견주면 나온다.
                     db.execute("INSERT OR IGNORE INTO drafts VALUES (?, ?, ?, ?)", (run_id, new_draft[0], _dump(new_draft[1]), _now()))
             else:
-                #: 위에서 읽을 때는 대기 중이었는데 바꾸려니 이미 바뀌어 있다. 거의 동시에 누른 두 번째 누름이다.
                 result = "already"
-            #: 받아들이지 않은 누름도 전부 남긴다. 누가 언제 무엇을 눌렀는지가 추적 기록이다.
             db.execute(
                 "INSERT INTO presses (run_id, user, action, version, result, pressed_at) VALUES (?, ?, ?, ?, ?, ?)",
                 (run_id, user, action, version, result, _now()),
             )
+        self.note(run_id, "press", actor=user, action=action, result=result, version=version, edits=new_draft and new_draft[1].get("edits"))
+        if result == "applied" and new_status != expected:
+            self.note(run_id, "status", status_from=expected, status_to=new_status)
         return result
 
     def presses(self, run_id: str) -> list[dict]:
@@ -224,7 +225,6 @@ class Store:
 
     def new_event(self, event_id: str) -> bool:
         """처음 받은 이벤트면 적어 두고 True. 이미 받은 것이면 False."""
-        #: 여기서도 "있는지 보고 넣기" 가 아니라 넣어 보고 몇 줄이 들어갔는지를 본다.
         with closing(self._connect()) as db, db:
             return db.execute("INSERT OR IGNORE INTO events VALUES (?, ?)", (event_id, _now())).rowcount == 1
 
@@ -252,7 +252,6 @@ class Store:
 
     def known_roles(self) -> dict[str, str]:
         """등록이 끝난 회의에서 이름마다 마지막으로 적은 역할."""
-        #: 거절하거나 실패한 회의에 잘못 적은 이름 · 역할 · 멤버 ID 가 다음 접수 창으로 번지지 않게 한다 (D-040).
         with closing(self._connect()) as db:
             rows = db.execute("SELECT material FROM runs WHERE status = 'SUCCEEDED' ORDER BY created_at").fetchall()
         return {a["name"]: a["role"] for r in rows for a in json.loads(r["material"])["meeting"]["attendees"]}
@@ -265,14 +264,12 @@ class Store:
 
     def unannounced(self) -> list[str]:
         """지금 상태를 아직 Slack 에 알리지 못한 실행. 알리기 직전에 꺼진 것들이다."""
-        #: IS NOT 은 비어 있는 값(NULL)도 "다르다" 로 본다. != 는 NULL 과 견주면 참도 거짓도 아니어서 줄이 빠진다.
         with closing(self._connect()) as db:
             return [r["run_id"] for r in db.execute("SELECT run_id FROM runs JOIN intakes USING (run_id) WHERE announced IS NOT status ORDER BY runs.created_at")]
 
 
     def ledger_begin(self, run_id: str, item_key: str, tool: str, action: str) -> tuple[bool, dict]:
         """보내기 전에 적는다. (처음 적는 줄인가, 그 줄) 을 돌려준다."""
-        #: 이 함수가 끝난 뒤에야 밖으로 보낸다. 그래서 "대장에 없으면 보낸 적이 없다" 가 언제나 참이다.
         with closing(self._connect()) as db, db:
             first = db.execute(
                 "INSERT OR IGNORE INTO ledger (item_key, run_id, tool, action, state, sent_at) VALUES (?, ?, ?, ?, 'sending', ?)",
@@ -290,8 +287,6 @@ class Store:
         with closing(self._connect()) as db:
             return [dict(r) for r in db.execute("SELECT * FROM ledger WHERE run_id = ? ORDER BY rowid", (run_id,))]
 
-    #: 보관은 등록이 아니라서 등록 대장(ledger)에 적지 않는다. 섞으면 "밖에 쓴 것이 하나도 없다" 를 대장으로 가릴 수 없게 된다.
-
     def archive(self, run_id: str) -> str | None:
         """이 실행이 Drive 에 보관한 원본의 파일 ID."""
         with closing(self._connect()) as db:
@@ -301,8 +296,6 @@ class Store:
     def save_archive(self, run_id: str, file_id: str) -> None:
         with closing(self._connect()) as db, db:
             db.execute("INSERT OR REPLACE INTO archives VALUES (?, ?, ?)", (run_id, file_id, _now()))
-
-    #: 캘린더는 회의마다 만들지 않고 사람마다 하나를 만들어 다음 회의에 다시 쓴다. 그래서 실행(run_id)에 묶지 않고 이름에 묶는다.
 
     def calendar(self, name: str) -> str | None:
         """이 이름으로 만들어 둔 캘린더의 ID."""

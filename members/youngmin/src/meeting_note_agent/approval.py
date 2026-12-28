@@ -9,9 +9,9 @@ from typing import Callable
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 
-from . import config, llm
+from . import audit, config, llm
 from .graph import build_graph
-from .registration import Refused, Registrar, Tool, Unclear
+from .registration import Refused, Registrar, Tool, Unclear, audited
 from .store import Store
 from .transcript import Meeting, Utterance
 
@@ -24,9 +24,9 @@ class ApprovalService:
         llm_extract: Callable[..., llm.LLMResult] = llm.extract,
         archive: Callable[[str, str, str], str] | None = None,
     ):
-        #: 원본을 보관하는 함수 (gdrive.DriveArchive.save). 연습과 명령줄 실행에는 없다.
         self.archive = archive
         self.store = Store(db_path)
+        self.store.note = audit.Audit(audit.path_for(db_path)).add
     
         saver = SqliteSaver(sqlite3.connect(db_path, check_same_thread=False, timeout=10))
         self.registrar = Registrar(self.store, tools)
@@ -68,7 +68,6 @@ class ApprovalService:
         run = self.store.get_run(run_id)
         if not snapshot.values:
             
-            #: LLM 을 부르기 전에 보관한다. 구글 로그인이 끝난 것을 여기서 알면 비용을 쓰지 않고 멈춘다.
             if problem := self._archive(run):
                 self.store.transition(run_id, "VALIDATED", "FAILED", reason=problem)
                 return
@@ -91,13 +90,14 @@ class ApprovalService:
     def _archive(self, run: dict) -> str | None:
         """접수한 파일의 원본을 보관한다. 못 했으면 사람에게 보일 까닭을 돌려준다."""
         intake = self.store.get_intake(run["run_id"])
-        #: 보관한 직후 꺼졌다가 여기로 다시 와도 된다. 보관소가 회의 키로 먼저 찾아 같은 ID 를 돌려준다.
+        
         if not (self.archive and intake):
             return None
         meeting = json.loads(run["material"])["meeting"]
         name = f"{meeting['date']} {meeting['title']}{Path(intake['file_name']).suffix}"
         try:
-            self.store.save_archive(run["run_id"], self.archive(run["meeting_key"], name, intake["content"]))
+            file_id = audited(self.store.note, run["run_id"], "drive", "archive", self.archive, run["meeting_key"], name, intake["content"])
+            self.store.save_archive(run["run_id"], file_id)
         except (Refused, Unclear) as e:
             return f"Drive 에 원본을 보관하지 못함 ({e})"
         return None
@@ -113,6 +113,9 @@ class ApprovalService:
         if state.get("draft_version") and state["draft_version"] != run["draft_version"]:
             self.store.save_draft(run_id, state["draft_version"], state["draft"])
         if state["status"] != run["status"]:
+            if run["status"] == "VALIDATED":
+                for n, call in enumerate(state.get("usage", []), 1):
+                    self.store.note(run_id, "llm", model=call["model"], result=call["type"], attempt=n, **{k: call[k] for k in ("input_tokens", "output_tokens", "cost_usd")})
             changes = {"reason": " / ".join(state.get("errors", []))} if state["status"] in ("FAILED", "COMPENSATED", "MANUAL_REQUIRED") else {}
             self.store.transition(run_id, run["status"], state["status"], **changes)
 
