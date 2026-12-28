@@ -614,27 +614,35 @@ def test_token_goes_only_to_slack_files(url, monkeypatch):
 
 @pytest.mark.parametrize("trouble, status, said", [
     ("check", "FAILED", "승인은 받았지만 등록하지 못했습니다"),
-    ("create", "MANUAL_REQUIRED", "이미 등록된 것이 남아 있을 수 있어"),
+    ("create", "COMPENSATED", "만든 것을 모두 되돌렸습니다"),
+    ("remove", "MANUAL_REQUIRED", "이미 등록된 것이 남아 있을 수 있어"),
 ])
 def test_blocked_registration_is_told_as_it_is(world, trouble, status, said):
     #: 승인한 뒤에 막힌 것을 "초안을 만들지 못했다" 거나 "등록했다" 고 말하지 않는다.
     def refuse(*args):
         if trouble == "check" or args[0].kind == "task":
             raise Refused("DB <운영>")
+        if trouble == "remove" and args[1] == "id":
+            raise Refused("DB <운영>")
         return "id"
 
-    setattr(world.tool, trouble, refuse)
+    setattr(world.tool, "check" if trouble == "check" else "create", refuse)
+    if trouble == "remove":
+        world.tool.remove = refuse
+        world.door.link = lambda page_id: f"https://n/{page_id}"
     world.upload()
     run_id = world.last_button("open_accept")
     world.accept()
     world.click("approve", world.last_button("approve"))
     assert world.status(run_id) == status and said in world.slack.said()
     assert "초안을 만들지 못했습니다" not in world.slack.said() and "DB &lt;운영&gt;" in world.slack.said()
+    assert ("• Notion 회의록 1건 <https://n/id|열기>" in world.slack.said()) == (trouble == "remove")
+    assert ("되돌리는 중입니다" in str(world.slack.calls("chat.update"))) == (trouble != "check")
 
 
 def test_closing_says_only_what_is_known():
     run = {"status": "SUCCEEDED", "approver": BOSS, "reason": None}
-    result = {"counts": {"minutes": 1, "task": 4, "meeting": 1, "due": 2, "notice": 1, "handover": 2}, "off_calendar": 2, "untold": [], "dry": False}
+    result = {"counts": {"minutes": 1, "task": 4, "meeting": 1, "due": 2, "notice": 1, "handover": 2}, "off_calendar": 2, "untold": [], "remains": [], "dry": False}
     text = view.closing(run, result, "https://notion.example/x")
     assert "할 일 4건" in text and "사람별 캘린더 2건 · 알림 1명 · 직접 전달 2명" in text and "없는 2건은 캘린더에 없습니다" in text and "<https://notion.example/x|" in text
     #: 연습은 등록했다고 말하지 않는다.
@@ -642,6 +650,12 @@ def test_closing_says_only_what_is_known():
     #: 알림만 남은 회의는 등록이 실패했다고 말하지 않고 누구에게 전할지 말한다.
     stuck = view.closing({**run, "status": "MANUAL_REQUIRED", "reason": "x"}, {**result, "untold": ["한<지원"]})
     assert "등록은 끝났지만" in stuck and "한&lt;지원. 직접 전해 주세요" in stuck
+    #: 되돌리지 못한 것은 종류마다 몇 건인지와 여는 링크를 적는다. 주소를 모르면 건수만 적는다.
+    remains = [("Notion 할 일", f"p{n}") for n in range(12)] + [("공통 캘린더의 회의", None)]
+    left = view.closing({**run, "status": "MANUAL_REQUIRED"}, {**result, "counts": {}, "remains": remains}, link_of=lambda i: None if i == "p0" else f"https://n/{i}")
+    assert "• Notion 할 일 12건 <https://n/p1|열기>" in left and left.count("|열기>") == 9 and left.endswith("• 공통 캘린더의 회의 1건")
+    undone = view.closing({**run, "status": "COMPENSATED", "reason": "Calendar 403"}, {**result, "counts": {}})
+    assert "모두 되돌렸습니다" in undone and "Calendar 403" in undone and "남아 있을 수 있는 것" not in undone
 
 
 def test_notices_fit_and_cannot_mention_everyone():

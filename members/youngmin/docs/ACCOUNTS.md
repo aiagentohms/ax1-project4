@@ -46,7 +46,7 @@
 
 1. https://app.notion.com/developers/connections → **Developer connections** → **New connection**. 워크스페이스 소유자만 만들 수 있다
 2. 인증 방법은 **API token** → **Create connection**
-3. **Configuration** 탭에서 권한은 **읽기(Read content)** 와 **넣기(Insert content)** 둘만 켠다. 고치기(Update)와 사용자 정보는 필요 없다
+3. **Configuration** 탭에서 권한은 **읽기(Read content)** · **넣기(Insert content)** · **고치기(Update content)** 셋을 켠다. 고치기는 등록이 막혔을 때 만든 줄을 휴지통으로 보내는 데만 쓴다 (D-052). 사용자 정보는 필요 없다
 4. 같은 탭에서 토큰을 복사해 `.env` 의 `NOTION_TOKEN` 에 넣는다. 만료 기간을 고르면 그날 봇이 멈추므로 적어 둔다
 
 ### 1-3. 표를 봇에게 열어 주기
@@ -140,22 +140,26 @@ uv run --project members/youngmin python -m meeting_note_agent.google_login
 | 3 | 접수 창에 내 멤버 ID 를 적은 사람과 `외부` 로 적은 사람을 함께 둔다 | 앞사람의 일은 "내 할 일" DM 으로, 뒷사람의 일은 승인자의 "승인한 뒤 할 일" DM 으로 온다. 앞사람이 승인자 본인이면 한 통에 모두 온다 | `messages_tab_disabled` 면 3절 1번을 하지 않은 것이다 |
 | 4 | 같은 사람이 기한 있는 일을 받는 회의를 하나 더 등록한다 | 캘린더가 새로 생기지 않고 있던 곳에 들어간다 | AI 에게 알린다 |
 | 5 | 봇이 만든 사람별 캘린더를 구글에서 지우고 하나 더 등록한다 | 새로 만들어 넣는다 | |
-| 6 | 처음 나온 사람이 선택지로 생기는가 | 참석자 · 담당자에 이름이 들어간다 | 403 이나 선택지 오류로 막히면 연결에 고치기(Update content)도 켠다 (1-2 의 3번) |
+| 6 | 처음 나온 사람이 선택지로 생기는가 | 참석자 · 담당자에 이름이 들어간다 | 403 이나 선택지 오류로 막히면 연결의 권한 셋을 다시 본다 (1-2 의 3번) |
 | 7 | 회의록 페이지의 결정 · 할 일 · 근거 · 미결, 할 일의 `회의` 연결 | 승인한 내용과 같다 | |
 | 8 | 등록 도중 터미널에서 Ctrl+C → 다시 켠다 | 이어서 끝나고 같은 줄이 둘이 되지 않는다. DM 을 보내던 중이었으면 "직접 전해 주세요" 로 끝날 수 있다 | |
 | 9 | 7일 뒤에 켠다 | "구글 로그인이 끝났습니다" 로 멈춘다 | |
 | 10 | 회의 하나를 올려 [접수] 를 누르고 Drive 를 본다 | `회의록 보관` 폴더에 파일이 하나 있고, 열면 올린 글과 같다 (한글이 깨지지 않는다) | 터미널의 오류 줄을 AI 에게 준다 |
 | 11 | 10번의 회의를 거절한다 | "보관본은 Drive 에 남아 있습니다" 라고 하고, 파일이 남아 있다 | |
 | 12 | 11번의 파일을 다시 올려 [접수] 를 누른다 | Drive 의 파일이 하나 그대로다 | 둘이면 Drive 의 찾기가 늦은 것일 수 있다. AI 에게 알린다 |
+| 13 | 캘린더 쓰기를 일부러 막고 등록한다 (시나리오 실행기 T7. 아직 없다) | "모두 되돌렸습니다" 로 끝난다. Notion 줄은 휴지통에 있고, 새 일정과 새 캘린더가 없고, DM 이 가지 않는다 | "되돌리지 못함 (403 …)" 이면 연결에 고치기 권한이 없는 것이다. 404 면 휴지통에 있는 줄을 읽지 못하는 것이니 AI 에게 알린다 |
+| 14 | 13번의 파일을 다시 올려 승인한다 | 처음처럼 등록된다 | |
 
 **2026-12-28 에 확인한 것** (테스트 계정, P2 1건)
 
 - 1 · 2번: 회의록 1 · 할 일 5 · 공통 일정 1 · 사람별 일정 3 · 직접 전달 DM 1통이 대장과 맞았고 "등록했습니다" 로 끝났다. Notion 줄은 모두 다시 찾아졌다. 쓰고 몇 초 뒤에 찾은 것이라 쓴 직후에도 보이는지는 모른다
 - 3번의 절반: 외부 인원과 셋째 칸을 비운 사람의 일이 승인자의 DM 한 통으로 왔다. **멤버 ID 를 적은 본인에게 가는 DM 은 아직이다.** 이 확인 뒤에 두 DM 의 모양을 바꿨으므로(D-048) 새 모양도 아직 보지 못했다
 - 6번: 처음 나온 이름이 든 줄이 거절되지 않고 만들어졌다
-- 남은 것: 3번의 나머지, 4 · 5 · 7 ~ 12번
+- 남은 것: 3번의 나머지, 4 · 5 · 7 ~ 14번
 
-잘못 만든 것은 사람이 지운다. 되돌리기는 5단계에서 만든다.
+13번은 손으로 만들기 어렵다. 등록하기 직전에 도구를 모두 확인하므로, 미리 막아 두면 하나도 쓰지 않고 `FAILED` 로 끝난다. 쓰는 도중에 막는 것은 시나리오 실행기가 한다.
+
+등록이 막히면 봇이 만든 것을 스스로 되돌린다. **끝까지 등록된 회의를 거두는 기능은 없다.** 잘못 등록한 것은 사람이 지운다.
 
 ## 안 될 때
 
@@ -164,7 +168,9 @@ uv run --project members/youngmin python -m meeting_note_agent.google_login
 | `.env 에 채울 것: …` | 비어 있거나 `.env.example` 의 가짜 값(한글)이 남아 있다 |
 | `notion 을 쓸 수 없습니다: 401 …` | 토큰이 틀렸거나 만료됐다 |
 | `notion 을 쓸 수 없습니다: 404 …` | 그 표를 봇에게 열어 주지 않았거나 (1-3), data source ID 가 아니라 DB ID 를 넣었다 (1-4) |
-| 등록이 `403 …` 으로 막힌다 | 봇의 연결에 넣기 권한이 없다 (1-2 의 3번). 켜져 있는데도 그러면 고치기(Update content)도 켠다. 문서의 한 줄이 이 권한을 말하는데 다른 설명과 어긋난다 |
+| 등록이 `403 …` 으로 막힌다 | 봇의 연결에 넣기 권한이 없다 (1-2 의 3번) |
+| `Notion …: 되돌리지 못함 (403 …)` | 봇의 연결에 고치기(Update content) 권한이 없다 (1-2 의 3번). 켜고, 안내에 적힌 링크를 열어 남은 줄을 손으로 지운다 |
+| `항목 키가 이 등록의 것이 아니어서 지우지 않음` | 누군가 그 줄의 `항목 키` 를 고쳤다. 줄을 열어 보고 손으로 지운다 |
 | `없거나 종류가 다른 속성: 기한(date)` | 적힌 속성의 이름이나 종류가 1-1 과 다르다. 괄호 안이 있어야 할 종류다 |
 | `` 할 일 DB 의 `회의` 가 회의록 DB 를 가리키지 않음 `` | 관계형 속성이 다른 표에 연결돼 있다 |
 | `구글 로그인이 끝났습니다` | 7일이 지났다. 2-2 를 다시 한다 |
@@ -177,6 +183,8 @@ uv run --project members/youngmin python -m meeting_note_agent.google_login
 ## 확인한 문서 (2026-12-28)
 
 - Notion 연결: https://developers.notion.com/guides/connections-and-tokens/internal-connections
+- Notion 휴지통과 권한: https://developers.notion.com/reference/archive-a-page · https://developers.notion.com/reference/capabilities
+- 구글 캘린더 지우기: https://developers.google.com/workspace/calendar/api/v3/reference/events/delete · https://developers.google.com/workspace/calendar/api/v3/reference/calendars/delete
 - Notion data source: https://developers.notion.com/reference/retrieve-a-data-source
 - 구글 로그인과 7일 만료: https://developers.google.com/identity/protocols/oauth2
 - 구글 캘린더 권한: https://developers.google.com/workspace/calendar/api/auth

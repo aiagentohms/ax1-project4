@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 from datetime import date
+from typing import Callable
 
 #: Slack 의 한도: 창 하나에 블록 100개, 체크박스 하나에 선택지 10개 (docs.slack.dev/reference/block-kit).
 MAX_MODAL_BLOCKS = 100
@@ -22,6 +23,7 @@ _CLOSING = {
     "SUCCEEDED": "승인을 받았습니다. 연습(--dry)으로 켠 봇이라 Notion · Calendar · 알림에는 아무것도 쓰지 않았습니다.",
     "REJECTED": "등록하지 않고 끝냈습니다. 등록된 것은 없습니다. 같은 파일을 다시 올리면 새로 시작합니다.",
     "FAILED": "초안을 만들지 못했습니다. 등록된 것은 없습니다. 같은 파일을 다시 올리면 새로 시작합니다.",
+    "COMPENSATED": "등록하다 오류가 나서 만든 것을 모두 되돌렸습니다. Notion 페이지는 휴지통에 있습니다. 같은 파일을 다시 올리면 새로 시작합니다.",
     "MANUAL_REQUIRED": "등록을 끝내지 못했습니다. 이미 등록된 것이 남아 있을 수 있어, 같은 파일을 다시 올려도 새로 시작하지 않습니다. 사람이 확인해야 합니다.",
 }
 
@@ -74,6 +76,7 @@ _WORKING = {
     "VALIDATED": " 초안을 만드는 중입니다.",
     "WAITING_APPROVAL": " 초안이 아래에 있습니다. 승인을 기다립니다.",
     "EXECUTING": " 등록하는 중입니다.",
+    "COMPENSATING": " 등록하다 오류가 나서 만든 것을 되돌리는 중입니다.",
 }
 
 
@@ -454,8 +457,22 @@ def handover_message(data: dict, link: str) -> tuple[str, list[dict]]:
     return text, [*top, *blocks[:-1], _foot("이 메시지는 승인자에게만 갑니다.")]
 
 
-def closing(run: dict, result: dict | None = None, link: str | None = None, archived: bool = False) -> str:
-    """끝난 실행을 접수 스레드에 알리는 말. result 는 승인한 실행의 결과다 (registration.outcome). archived 는 원본을 Drive 에 보관했는가."""
+def _remains(remains: list[tuple[str, str | None]], link_of: Callable[[str], str | None]) -> str:
+    """남아 있을 수 있는 것을 종류마다 한 줄로. 할 일의 글은 싣지 않고 링크만 단다."""
+    lines = []
+    for label in dict.fromkeys(name for name, _ in remains):
+        links = [link_of(i) if i else None for name, i in remains if name == label]
+        #: 할 일이 많아도 Slack 의 글자 수 한도를 넘지 않게 링크는 열 개까지만 단다.
+        opened = " ".join(f"<{url}|열기>" for url in links[:10] if url)
+        lines.append(f"• {label} {len(links)}건 {opened}".rstrip())
+    return "\n남아 있을 수 있는 것:\n" + "\n".join(lines) if lines else ""
+
+
+def closing(
+    run: dict, result: dict | None = None, link: str | None = None, archived: bool = False,
+    link_of: Callable[[str], str | None] = lambda page_id: None,
+) -> str:
+    """끝난 실행을 접수 스레드에 알리는 말. result 는 승인한 실행의 결과다 (registration.outcome). archived 는 원본을 Drive 에 보관했는가, link_of 는 Notion ID 를 주소로 바꾸는 함수."""
     reason = f"\n사유: {esc(run['reason'])}" if run["reason"] else ""
     if result is None:
         #: 등록하지 않았어도 보관본은 남는다. 지우는 것은 사람이 정한다.
@@ -473,4 +490,4 @@ def closing(run: dict, result: dict | None = None, link: str | None = None, arch
         #: 등록은 다 됐고 알림만 확인되지 않았다. 다시 보내면 두 번 갈 수 있어 사람에게 넘긴다 (D-045).
         return f"{call}등록은 끝났지만 알림이 갔는지 확인하지 못했습니다: {esc(', '.join(result['untold']))}. 직접 전해 주세요.{minutes}{reason}"
     left = f"\n확인된 것: {made}" if made and not result["dry"] else ""
-    return f"{call}{_CLOSING[run['status']]}{left}{minutes}{reason}"
+    return f"{call}{_CLOSING[run['status']]}{left}{minutes}{_remains(result['remains'], link_of)}{reason}"

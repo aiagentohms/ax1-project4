@@ -37,6 +37,12 @@ class FakeTool:
             self.drafts.append(step.data["draft"])
         return f"fake-{step.key}"
 
+    def remove(self, step, external_id):
+        pass
+
+    def tidy(self, run_id):
+        pass
+
 
 def service(tmp_path, tool, llm_extract=fake_ok):
     #: 같은 tmp_path 로 다시 부르면 "프로세스를 껐다 켠 것" 과 같다. 파일만 같고 나머지는 모두 새로 만들기 때문이다.

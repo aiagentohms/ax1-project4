@@ -94,7 +94,7 @@ _WRITES = {"write_minutes": ("minutes",), "write_tasks": ("task",), "write_calen
 
 
 def _add_registration(builder: StateGraph, registrar: Registrar) -> None:
-    """등록 노드들을 차례로 잇는다. 한 노드가 상태를 바꾸면(FAILED · MANUAL_REQUIRED) 거기서 끝난다."""
+    """등록 노드들을 차례로 잇는다. 한 노드가 상태를 바꾸면(FAILED · MANUAL_REQUIRED) 거기서 끝나고, COMPENSATING 이면 되돌리러 간다."""
     def write_node(kinds: tuple[str, ...]) -> Callable:
         #: 실행 ID 는 그래프 상태에 없다. 체크포인터에 넘긴 thread_id 가 곧 실행 ID 다.
         return lambda state, config: registrar.write(config["configurable"]["thread_id"], state, kinds)
@@ -104,10 +104,17 @@ def _add_registration(builder: StateGraph, registrar: Registrar) -> None:
         builder.add_node(name, write_node(kinds))
     builder.add_node("verify", lambda state, config: registrar.verify(config["configurable"]["thread_id"], state))
 
+    builder.add_node("compensate", lambda state, config: registrar.compensate(config["configurable"]["thread_id"], state))
+    builder.add_edge("compensate", END)
+
+    #: 되돌리러 가는 길은 쓰기 노드에만 있다. 알림이 나간 뒤(verify)에는 되돌리지 않는다. 간 알림은 거둘 수 없다 (D-052).
+    def leave(state: State) -> str:
+        return "compensate" if state["status"] == "COMPENSATING" else END
+
     names = ["precheck", *_WRITES, "verify"]
     for here, following in zip(names, names[1:]):
         #: following=following: 람다는 변수의 "나중 값" 을 본다. 기본값으로 묶어 두지 않으면 모든 갈래가 마지막 이름으로 간다.
-        builder.add_conditional_edges(here, lambda s, following=following: following if s["status"] == "EXECUTING" else END, [END, following])
+        builder.add_conditional_edges(here, lambda s, following=following: following if s["status"] == "EXECUTING" else leave(s), [END, "compensate", following])
     builder.add_edge("verify", END)
 
 

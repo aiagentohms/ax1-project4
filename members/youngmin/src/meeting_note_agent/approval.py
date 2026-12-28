@@ -113,7 +113,7 @@ class ApprovalService:
         if state.get("draft_version") and state["draft_version"] != run["draft_version"]:
             self.store.save_draft(run_id, state["draft_version"], state["draft"])
         if state["status"] != run["status"]:
-            changes = {"reason": " / ".join(state.get("errors", []))} if state["status"] in ("FAILED", "MANUAL_REQUIRED") else {}
+            changes = {"reason": " / ".join(state.get("errors", []))} if state["status"] in ("FAILED", "COMPENSATED", "MANUAL_REQUIRED") else {}
             self.store.transition(run_id, run["status"], state["status"], **changes)
 
     @staticmethod

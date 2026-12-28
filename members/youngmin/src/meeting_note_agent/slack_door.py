@@ -261,9 +261,9 @@ class SlackDoor:
                 self._draw(intake, "approval_ts", text, view.approval_message(run, draft, review, counts, self._members()), thread)
         if run["status"] == "WAITING_APPROVAL":
             self._schedule_reminder(run, thread)
-        elif run["status"] in ("SUCCEEDED", "REJECTED", "FAILED", "MANUAL_REQUIRED"):
+        elif run["status"] in ("SUCCEEDED", "REJECTED", "FAILED", "COMPENSATED", "MANUAL_REQUIRED"):
             self._cancel_reminder(intake)
-            self._say(thread, view.closing(run, *self._outcome(run), archived=bool(self.store.archive(run_id))))
+            self._say(thread, view.closing(run, *self._outcome(run), archived=bool(self.store.archive(run_id)), link_of=self._link))
         self.store.update_intake(run_id, announced=run["status"])
 
     def _draw_intake(self, run: dict, intake: dict, progress: str = "") -> None:
@@ -289,12 +289,15 @@ class SlackDoor:
         if run["decision"] != "approve":
             return None, None
         result = registration.outcome(run["run_id"], self.service.review(run["run_id"]), self.store.ledger(run["run_id"]))
-        #: 연습에는 주소가 없다. 주소를 못 읽어도 결과는 알린다.
+        return result, self._link(result["minutes_id"])
+
+    def _link(self, page_id: str | None) -> str | None:
+        """Notion 줄의 주소. 연습에는 주소가 없다. 주소를 못 읽어도 결과는 알린다."""
         try:
-            return result, self.link(result["minutes_id"]) if self.link and result["minutes_id"] else None
+            return self.link(page_id) if self.link and page_id else None
         except Refused:
-            log.exception("회의록 주소를 읽지 못함 %s", run["run_id"])
-            return result, None
+            log.exception("Notion 주소를 읽지 못함 %s", page_id)
+            return None
 
     def _draw(self, intake: dict, column: str, text: str, blocks: list[dict], thread: str | None = None) -> None:
         """메시지가 없으면 보내고, 있으면 고친다."""
