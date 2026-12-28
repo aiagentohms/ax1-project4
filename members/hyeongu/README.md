@@ -28,7 +28,16 @@ uv run --project members/hyeongu hyeongu P1 --trial 1
 
 ### Slack에서 전체 흐름 쓰기
 
-[설정하기](docs/setup.md)의 1~5번을 끝낸 뒤 켠다. 뒤의 두 명령은 각각 다른 터미널에서 실행한다.
+[설정하기](docs/setup.md)의 1~5번을 끝내고 Docker Desktop을 켠 뒤 실행한다. DB, 회의 서버, Funnel을 차례로 켜고, 전사 서버와 Funnel이 연결되지 않으면 경고한다. 끌 때는 Ctrl+C를 누른다.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File members/hyeongu/start.ps1
+```
+
+- 이미 켜져 있으면 새로 켜지 않고 상태만 보여 준다.
+- `-NoFunnel`: Slack 없이 쓸 때 붙인다. Funnel은 이 서버를 인터넷에 공개하므로, 허용하지 않는 네트워크에서는 켜지 않는다.
+
+하나씩 켜려면 아래 명령을 쓴다. 뒤의 두 명령은 각각 다른 터미널에서 실행한다.
 
 ```powershell
 docker compose -f members/hyeongu/compose.yaml up -d --wait
