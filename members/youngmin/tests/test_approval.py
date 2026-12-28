@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from meeting_note_agent.approval import ApprovalService
+from meeting_note_agent.graph import draft_version
 from meeting_note_agent.store import AlreadyRunning
 from meeting_note_agent.transcript import load_eval_meeting
 
@@ -111,12 +112,31 @@ def test_recover_after_crash_inside_register(tmp_path):
     assert svc.store.get_run(run["run_id"])["status"] == "SUCCEEDED" and tool.calls == 1
 
 
-def test_recover_closes_a_run_that_never_reached_the_graph(tmp_path):
+def test_recover_starts_a_run_that_never_reached_the_graph(tmp_path):
+    #: 3단계에서 바뀐 시험이다. 재료가 저장소에 남으므로 FAILED 로 닫지 않고 처음부터 돌린다.
     svc = service(tmp_path, FakeTool())
-    run_id = svc.store.create_run("P1", "영민")
+    meeting, utterances = load_eval_meeting("P1")
+    run_id = svc.store.create_run("P1", "영민", {"meeting": meeting, "utterances": utterances, "absent_recipients": []})
+    assert svc.recover() == [run_id]
+    assert svc.store.get_run(run_id)["status"] == "WAITING_APPROVAL"
+
+
+def test_edited_draft_is_what_gets_registered_even_after_a_restart(tmp_path):
+    registered = []
+    svc = service(tmp_path, lambda draft: registered.append(draft) or [])
+    run = start(svc)
+    original = svc.store.get_draft(run["run_id"], run["draft_version"])
+    edited = {**original, "action_items": [{**original["action_items"][0], "owner": "한지우"}]}
+    #: 고쳐서 승인한 결정을 적자마자 꺼졌다가 다시 켜진 경우다.
+    pressed = svc.store.press(run["run_id"], "영민", "approve", run["draft_version"], new_draft=(draft_version(edited), edited))
+    assert pressed == "applied"
+    svc = service(tmp_path, lambda draft: registered.append(draft) or [])
     svc.recover()
-    assert svc.store.get_run(run_id)["status"] == "FAILED"
-    assert start(svc)["status"] == "WAITING_APPROVAL"
+    assert registered == [edited]
+    state = svc.review(run["run_id"])
+    assert state["approval"]["edited"] is True and state["draft_version"] == svc.store.get_run(run["run_id"])["draft_version"]
+    #: AI 가 낸 처음 판은 그대로 남아 있다.
+    assert svc.store.get_draft(run["run_id"], run["draft_version"]) == original
 
 
 def test_failed_extraction_never_asks_for_approval(tmp_path):
