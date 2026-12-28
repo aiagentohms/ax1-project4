@@ -6,7 +6,7 @@ import asyncio
 import json
 import sqlite3
 import sys
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager
 from typing import Any
 from urllib.parse import parse_qs
 
@@ -47,6 +47,7 @@ from .audio_store import AudioStore
 from .audio_worker import audio_step, notify_audio
 from .audio_ui import handle_audio
 from .speech_api import SpeechAPI
+from .worker_runtime import worker_group
 
 
 async def quick(function: Any, *args: Any) -> Any:
@@ -145,46 +146,43 @@ def create_app(settings: SlackSettings | None = None, api: Any = None,
     pipeline = (LiveExtraction(jobs, watcher.api if watcher else drive_api, extractor, store.path.with_name("live_checkpoints.sqlite3"))
                 if drive_api is not None and extractor is not None else None)
 
-    async def worker() -> None:
-        while True:
-            try:
-                if watcher is not None:
-                    await poll_drive(watcher)
-                processed = await process_one(intakes, api, watcher)
-                if drive_api is not None:
-                    processed = await archive_one(archives, api, drive_api, watcher) or processed
-                    processed = await notify_one(archives, api) or processed
-                    if speech is not None:
-                        processed = await run_in_threadpool(audio_step, audio_jobs, speech, drive_api,
-                            watcher.api if watcher else drive_api) or processed
-                        processed = await notify_audio(audio_jobs, api) or processed
-                if pipeline is not None:
-                    processed = await extract_one(jobs, pipeline) or processed
-                    processed = await notify_extraction(jobs, api) or processed
-                processed = await review_one(reviews) or processed
-                processed = await notify_review(reviews, api) or processed
-                if registration_runner is not None:
-                    processed = await register_one(registration_runner) or processed
-                    processed = await notify_registration(reviews.registrations, intakes, api) or processed
-                if test_dm is not None:
-                    await run_in_threadpool(review_operations.tick)
-                    if followup_runner is not None:
-                        processed = await followup_one(followup_runner) or processed
-                    processed = await notify_test_dm(test_dm, api) or processed
-                if status_canvas is not None:
-                    processed = await status_canvas.update(api) or processed
-            except Exception:
-                processed = False
-            await asyncio.sleep(0.1 if processed else 1.0)
+    async def input_cycle() -> bool:
+        # 원본 다운로드와 LLM 대기는 승인된 업무 반영 워커를 막지 않는다.
+        if watcher is not None:
+            await poll_drive(watcher)
+        processed = await process_one(intakes, api, watcher)
+        if drive_api is not None:
+            processed = await archive_one(archives, api, drive_api, watcher) or processed
+            processed = await notify_one(archives, api) or processed
+            if speech is not None:
+                processed = await run_in_threadpool(audio_step, audio_jobs, speech, drive_api,
+                    watcher.api if watcher else drive_api) or processed
+                processed = await notify_audio(audio_jobs, api) or processed
+        if pipeline is not None:
+            processed = await extract_one(jobs, pipeline) or processed
+            processed = await notify_extraction(jobs, api) or processed
+        return processed
+
+    async def operations_cycle() -> bool:
+        processed = await review_one(reviews)
+        processed = await notify_review(reviews, api) or processed
+        if registration_runner is not None:
+            processed = await register_one(registration_runner) or processed
+            processed = await notify_registration(reviews.registrations, intakes, api) or processed
+        if test_dm is not None:
+            await run_in_threadpool(review_operations.tick)
+            if followup_runner is not None:
+                processed = await followup_one(followup_runner) or processed
+            processed = await notify_test_dm(test_dm, api) or processed
+        if status_canvas is not None:
+            processed = await status_canvas.update(api) or processed
+        return processed
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
-        task = asyncio.create_task(worker()) if worker_enabled else None
-        yield
-        if task:
-            task.cancel()
-            with suppress(asyncio.CancelledError):
-                await task
+        cycles = {"input": input_cycle, "operations": operations_cycle} if worker_enabled else {}
+        async with worker_group(cycles):
+            yield
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.intakes = intakes

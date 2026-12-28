@@ -156,6 +156,38 @@ def test_server_result_saved_before_mapping_and_no_extract(setup):
     assert ExtractionStore(archives).claim() is None
 
 
+def test_cache_cleanup_failure_preserves_published_success_and_does_not_upload_again(setup, monkeypatch, tmp_path):
+    from pathlib import Path
+    jobs, archives, intake = setup
+    mapping_ready(jobs, archives, intake)
+    nonce = jobs.open_form(intake, "U1")
+    jobs.bind(nonce, "V1")
+    jobs.save_mapping(nonce, "V1", "U1", {"0": "U1"})
+    monkeypatch.setattr("members.myeongseok.src.audio_worker.MEMBER", tmp_path)
+    path = tmp_path / "data/audio" / (intake + ".audio")
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"virtual audio")
+    original = Path.unlink
+    def locked(target, *args, **kwargs):
+        if target == path:
+            raise PermissionError("private file lock details")
+        return original(target, *args, **kwargs)
+    monkeypatch.setattr(Path, "unlink", locked)
+    calls = []
+    drive = SimpleNamespace(generate_id=lambda: "transcript1", upload=lambda *args: calls.append(args))
+    assert audio_step(jobs, None, drive, None)
+    job = jobs.get(intake)
+    assert job["status"] == "DONE"
+    assert job["last_error"] == "LocalAudioCleanupFailed"
+    assert archives.intakes.get(intake)["status"] == "ARCHIVED"
+    assert path.exists()
+    assert not audio_step(jobs, None, drive, None)
+    assert len(calls) == 1
+    jobs.fail({**job, "status": "PUBLISH"}, OSError("late error from old worker"))
+    assert jobs.get(intake)["status"] == "DONE"
+    assert jobs.get(intake)["last_error"] == "LocalAudioCleanupFailed"
+
+
 def test_connection_failures_stop_after_four(setup):
     jobs, archives, intake = setup
     archive_audio(archives, intake)

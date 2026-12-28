@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import time
 from typing import Any
+from uuid import uuid4
 
 from .archive_store import ArchiveStore
 
@@ -20,6 +22,41 @@ class ExtractionStore:
                 last_error TEXT, notified INTEGER NOT NULL DEFAULT 0,
                 notice_attempts INTEGER NOT NULL DEFAULT 0, notice_due REAL NOT NULL DEFAULT 0
             )""")
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(live_extractions)")}
+            if "generation" not in columns:
+                db.execute("ALTER TABLE live_extractions ADD COLUMN generation TEXT NOT NULL DEFAULT 'original'")
+            db.execute("""CREATE TABLE IF NOT EXISTS live_extraction_retries(
+                id TEXT PRIMARY KEY,intake TEXT NOT NULL,actor TEXT NOT NULL,
+                created REAL NOT NULL,previous TEXT NOT NULL)""")
+
+    def request_retry(self, intake: str, actor: str, expected_reply_digest: str) -> None:
+        """사람이 지정한 실패 건만 원본 응답 보존 후 새 예산·체크포인트로 1회 재추출한다."""
+        with self.store.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT * FROM live_extractions WHERE intake=?", (intake,)).fetchone()
+            source = db.execute("SELECT * FROM slack_intakes WHERE id=?", (intake,)).fetchone()
+            if row is None or source is None:
+                raise ValueError("재추출 대상이 없습니다.")
+            details = json.loads(source["details"])
+            if actor not in {self.archives.intakes.settings.admin, details["approver"]}:
+                raise PermissionError("관리자 또는 지정 승인자만 재추출을 승인할 수 있습니다.")
+            if (row["status"] != "FAILED" or source["status"] != "ARCHIVED" or not row["reply"]
+                    or hashlib.sha256(row["reply"].encode()).hexdigest() != expected_reply_digest):
+                raise ValueError("승인 대상 실패 응답 또는 상태가 변경됐습니다.")
+            # 검토·등록을 시작한 건은 결과를 덮어쓰지 않는다.
+            for table in ("human_reviews", "registration_batches"):
+                if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+                    if db.execute("SELECT 1 FROM " + table + " WHERE intake=?", (intake,)).fetchone():
+                        raise ValueError("이미 검토·등록한 건은 재추출할 수 없습니다.")
+            if db.execute("SELECT count(*) FROM live_extraction_retries WHERE intake=?", (intake,)).fetchone()[0] >= 2:
+                raise ValueError("사람 승인 재추출 한도 2회에 도달했습니다.")
+            generation = uuid4().hex
+            db.execute("INSERT INTO live_extraction_retries VALUES(?,?,?,?,?)",
+                       (generation, intake, actor, time.time(), json.dumps(dict(row), ensure_ascii=False)))
+            db.execute("""UPDATE live_extractions SET generation=?,status='PENDING',attempts=0,due=0,lease=0,
+                reservation=NULL,reply=NULL,result=NULL,last_error=NULL,notified=0,notice_attempts=0,notice_due=0
+                WHERE intake=?""", (generation, intake))
+            self.store.log(db, "LIVE_EXTRACTION_RETRY_APPROVED", intake, actor)
 
     def get(self, intake: str) -> dict[str, Any]:
         with self.store.connect() as db:

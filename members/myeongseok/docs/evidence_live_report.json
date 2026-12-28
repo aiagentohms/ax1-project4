@@ -1,0 +1,23 @@
+{
+  "date": "2026-12-28",
+  "scope": "operational audio test; frozen final evaluation unchanged",
+  "previous_failure": "AI omitted a middle phrase while quoting source text",
+  "new_method": "source-ids-v1",
+  "explicit_user_retry_approval": true,
+  "new_api_calls": 1,
+  "new_status": "WAITING_REVIEW",
+  "last_error": null,
+  "notification_delivered": true,
+  "previous_response_preserved": true,
+  "separate_budget_reservation": true,
+  "separate_checkpoint_generation": true,
+  "source_segments": 21,
+  "code_resolved_evidence_matches_result": true,
+  "counts": {
+    "action_items": 4,
+    "decisions": 2,
+    "open_items": 0
+  },
+  "registration_batches": 0,
+  "privacy": "No meeting text, names, remote IDs, tokens or job identifiers included."
+}

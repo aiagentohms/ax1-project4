@@ -67,10 +67,11 @@ class AudioStore:
         # 오류 원문에는 원본·경로·토큰이 섞일 수 있으므로 클래스명만 저장한다.
         count = job["failures"] + 1
         with self.store.connect() as db:
-            db.execute("UPDATE audio_jobs SET failures=?,status=?,due=?,lease=0,last_error=? WHERE intake=?",
+            changed = db.execute("""UPDATE audio_jobs SET failures=?,status=?,due=?,lease=0,last_error=?
+                WHERE intake=? AND status NOT IN ('DONE','MAPPING','FAILED')""",
                 (count, "FAILED" if count >= 4 or isinstance(error, ValueError) else job["status"],
-                 time.time() + 30 * 2 ** (count - 1), type(error).__name__, job["intake"]))
-            if count >= 4 or isinstance(error, ValueError):
+                 time.time() + 30 * 2 ** (count - 1), type(error).__name__, job["intake"])).rowcount
+            if changed and (count >= 4 or isinstance(error, ValueError)):
                 db.execute("UPDATE audio_jobs SET notified=0,notice_attempts=0,notice_due=0 WHERE intake=?", (job["intake"],))
 
     def can_map(self, intake: str, actor: str) -> tuple[dict[str, Any], dict[str, Any]]:
