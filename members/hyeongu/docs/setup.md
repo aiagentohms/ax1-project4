@@ -98,12 +98,12 @@ Slack은 우리 서버로 요청을 보내므로 서버의 공개 주소가 필�
 
 녹음을 올릴 때만 필요하다. 없으면 대본 파일만 받는다.
 
-1. NVIDIA GPU가 있는 PC에서 [전사 서버](../speech/README.md)를 켠다. 전사 서버는 `.env`가 아니라 **환경 변수**를 읽는다.
+1. NVIDIA GPU가 있는 PC에서 [전사 서버](../speech/README.md)를 설치하고 켠다. 명령은 그 문서의 "설치"와 "켜기"에 있다. 전사 서버는 `.env`가 아니라 **환경 변수**를 읽는다.
 2. 회의 서버의 `.env`에 `SPEECH_URL`과 `SPEECH_TOKEN`을 넣는다. 값은 전사 서버를 어디에서 켜는지에 따라 다르다.
 
    | 값 | 넣는 곳 | 회의 서버와 같은 PC | 다른 PC |
    |---|---|---|---|
-   | `SPEECH_HOST` | 전사 서버의 환경 변수 | 넣지 않는다 | 전사 서버 PC의 Tailscale IP |
+   | `SPEECH_HOST` | 전사 서버의 환경 변수 | 넣지 않는다 | 전사 서버 PC의 Tailscale IP. `http://`와 포트는 빼고 넣는다 |
    | `SPEECH_URL` | 회의 서버의 `.env` | `http://127.0.0.1:8100` | `http://전사 서버 PC의 Tailscale IP:8100` |
    | `SPEECH_TOKEN` | 양쪽 모두 | 직접 정한 같은 값 | 직접 정한 같은 값 |
 
