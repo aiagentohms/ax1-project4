@@ -13,9 +13,9 @@ from slack_bolt.authorization import AuthorizeResult
 from slack_sdk import WebClient
 from slack_sdk.models.blocks import Block
 
-from meeting_note_agent import slack_view as view
+from meeting_note_agent import config, slack_door, slack_view as view
 from meeting_note_agent.config import EVAL_SET_DIR
-from meeting_note_agent.registration import Refused
+from meeting_note_agent.registration import Refused, dry_tools
 from meeting_note_agent.slack_door import SlackDoor, download
 from meeting_note_agent.transcript import load_eval_meeting
 
@@ -144,9 +144,9 @@ def test_from_upload_to_approval(world):
     world.click("approve", value)
     assert world.status(run_id) == "SUCCEEDED" and world.tool.calls == 1
     assert len(world.slack.calls("chat.deleteScheduledMessage")) == 1
-    #: 끝난 뒤의 승인 메시지에는 버튼이 없다. 등록하지 않은 것을 등록했다고 말하지 않는다.
+    #: 끝난 뒤의 승인 메시지에는 버튼이 없다. 끝 안내는 대장에 끝났다고 적힌 것의 수를 말한다.
     assert all(b["type"] != "actions" for b in world.slack.calls("chat.update")[-1]["blocks"])
-    assert "아무것도 쓰지 않았습니다" in world.slack.said()
+    assert f"<@{BOSS}> 님, 등록했습니다. Notion 회의록 1건 · 할 일 " in world.slack.said()
 
     #: T5: 같은 버튼을 한 번 더 누르면 누른 사람에게만 알리고 아무것도 바꾸지 않는다.
     world.click("approve", value)
@@ -248,7 +248,7 @@ def test_approval_message_is_grouped_by_person_and_names_only_channel_members():
     meeting = {"title": "점검", "date": "2026-12-28", "attendees": [{"name": n, "role": "r"} for n in "가나"]}
     review = {"meeting": meeting, "absent_recipients": ["다"], "contacts": {"가": "외부", "나": MEMBER, "다": "U0AWAY01"}}
     run = {"run_id": "r", "draft_version": "v", "status": "WAITING_APPROVAL", "approver": BOSS}
-    blocks = view.approval_message(run, draft, review, {BOSS, MEMBER})
+    blocks = view.approval_message(run, draft, review, {"task": 4, "due": 1}, {BOSS, MEMBER})
     lines = list(rich(blocks))
     #: 결정이 가장 위, 그다음 명단 순서로 사람, '확인 필요' 인 일은 사람 칸에 없고 체크로만 있다.
     assert "결정 1건" in lines[0][1][0]["text"]
@@ -375,14 +375,14 @@ def test_long_draft_fits_and_transcript_cannot_mention_everyone():
     draft = {"action_items": [item] * 60, "decisions": [], "open_items": []}
     run = {"run_id": "r", "draft_version": "v", "status": "WAITING_APPROVAL", "approver": BOSS}
     meeting = load_eval_meeting("P1")[0]
-    blocks = view.approval_message(run, draft, {"meeting": meeting})
+    blocks = view.approval_message(run, draft, {"meeting": meeting}, {})
     texts = [b["text"]["text"] for b in blocks if b["type"] == "section"]
     assert sum(len(b["accessory"]["options"][0]["value"].split()) for b in blocks if "accessory" in b) == 60
     assert len(blocks) <= 50 and max(map(len, texts)) <= 3000 and not any("<!channel>" in t for t in texts)
     assert "\n".join(texts).count("&lt;!channel&gt;") == 60
     #: 할 일이 아주 길어도 코드 블록은 모두 닫혀 있다.
     long = {**draft, "action_items": [{**item, "task": "&" * 3000, "evidence": "&`" * 500}] * 60}
-    texts = [b["text"]["text"] for b in view.approval_message(run, long, {"meeting": meeting}) if b["type"] == "section"]
+    texts = [b["text"]["text"] for b in view.approval_message(run, long, {"meeting": meeting}, {}) if b["type"] == "section"]
     assert max(map(len, texts)) <= 3000 and sum(t.count("```") for t in texts) == 120
     #: 할 일이 너무 많아 고치기 창에 다 담지 못하면 버튼을 내지 않는다.
     assert [e["action_id"] for e in blocks[-1]["elements"]] == ["approve", "open_reject"]
@@ -415,3 +415,68 @@ def test_blocked_registration_is_told_as_it_is(world, trouble, status, said):
     world.click("approve", world.last_button("approve"))
     assert world.status(run_id) == status and said in world.slack.said()
     assert "초안을 만들지 못했습니다" not in world.slack.said() and "DB &lt;운영&gt;" in world.slack.said()
+
+
+def test_closing_says_only_what_is_known():
+    run = {"status": "SUCCEEDED", "approver": BOSS, "reason": None}
+    result = {"counts": {"minutes": 1, "task": 4, "meeting": 1, "due": 2, "notice": 1, "handover": 2}, "off_calendar": 2, "untold": [], "dry": False}
+    text = view.closing(run, result, "https://notion.example/x")
+    assert "할 일 4건" in text and "사람별 캘린더 2건 · 알림 1명 · 직접 전달 2명" in text and "없는 2건은 캘린더에 없습니다" in text and "<https://notion.example/x|" in text
+    #: 연습은 등록했다고 말하지 않는다.
+    assert "아무것도 쓰지 않았습니다" in view.closing(run, {**result, "dry": True}) and "등록했습니다" not in view.closing(run, {**result, "dry": True})
+    #: 알림만 남은 회의는 등록이 실패했다고 말하지 않고 누구에게 전할지 말한다.
+    stuck = view.closing({**run, "status": "MANUAL_REQUIRED", "reason": "x"}, {**result, "untold": ["한<지원"]})
+    assert "등록은 끝났지만" in stuck and "한&lt;지원. 직접 전해 주세요" in stuck
+
+
+def test_notices_fit_and_cannot_mention_everyone():
+    item = {"task": "<!channel> 일" * 50, "owner": "가", "due": "2027-01-04", "status": "확인 필요", "evidence": "가" * 1000}
+    meeting = {"title": "<!here> 점검", "date": "2026-12-28"}
+    people = [{"name": f"사람{n}", "contact": "외부" if n else None, "absent": n == 1, "items": [item] * 5} for n in range(60)]
+    for text, blocks in (
+        view.notice_message({"meeting": meeting, "people": [{**people[1], "contact": MEMBER}], "approver": BOSS}, "https://notion.example/x"),
+        view.handover_message({"meeting": meeting, "people": people, "mine": people[:1], "unowned": [item] * 40}, "https://notion.example/x"),
+    ):
+        for block in Block.parse_all(blocks):
+            block.validate_json()
+        assert len(blocks) <= 50 and "&lt;!here&gt;" in text
+        assert not any("<!" in b["text"]["text"] for b in blocks if b["type"] == "section")
+        assert "참석하지 않았지만" in str(blocks) or "Slack 을 쓰지 않음" in str(blocks) and " · 외부 · 회의에 없었음" in str(blocks)
+
+
+def test_direct_messages_show_what_to_do_first():
+    late, soon, never = ({"task": t, "due": d, "status": "확정", "evidence": ""} for t, d in (("늦은 일", "2027-03-04"), ("급한 일", "2027-03-02"), ("언젠가", None)))
+    meeting, link = {"title": "점검", "date": "2027-02-23"}, "https://notion.example/x"
+    person = {"name": "한지우", "contact": MEMBER, "absent": False, "items": [never, late, soon]}
+    _, blocks = view.notice_message({"meeting": meeting, "people": [person], "approver": BOSS}, link)
+    seen = json.dumps(blocks, ensure_ascii=False)
+    #: 승인 화면의 "승인하면 만들 것" 에도 담당자를 정할 일이 보인다.
+    assert view._made({"handover": 2, "unowned": 1}) == "직접 전달 2명 · 담당자 정할 일 1건"
+    assert blocks[0]["text"]["text"] == "내 할 일 3건 · 점검" and "*가장 빠른 기한*: 2027-03-02 (화)" in seen
+    assert seen.index("급한 일") < seen.index("늦은 일") < seen.index("언젠가")
+    #: 승인자는 맡은 일 → 전할 사람(급한 순서) → 담당자를 정할 일을 한 통에서 본다. 비어 있는 칸은 나오지 않는다.
+    others = [{"name": n, "contact": "외부", "absent": False, "items": [i]} for n, i in (("나중", late), ("먼저", soon))]
+    seen = json.dumps(view.handover_message({"meeting": meeting, "people": others, "mine": [person], "unowned": [never]}, link)[1], ensure_ascii=False)
+    assert "📌 내가 맡은 일 3건 · 📣 직접 전해 주세요 2명 · 🙋 담당자를 정해 주세요 1건" in seen
+    assert seen.index('"먼저"') < seen.index('"나중"') < seen.rindex("담당자를 정해 주세요")
+    _, blocks = view.handover_message({"meeting": meeting, "people": [], "mine": [], "unowned": [never]}, link)
+    assert "직접 전해" not in str(blocks) and "내가 맡은 일" not in str(blocks) and [b["type"] for b in blocks][-2:] == ["rich_text", "context"]
+
+
+@pytest.mark.parametrize("args, path", [([], "real.db"), (["--dry"], "dry.db")])
+def test_practice_never_touches_the_real_record(tmp_path, monkeypatch, args, path):
+    #: 연습과 실제가 한 저장소를 쓰면, 연습으로 "등록한" 회의를 실제로는 등록할 수 없게 된다.
+    for name in slack_door._SLACK_KEYS + slack_door._REGISTER_KEYS:
+        monkeypatch.setattr(config, name, "filled")
+    monkeypatch.setenv("OPENAI_API_KEY", "filled")
+    monkeypatch.setattr(config, "DB_PATH", tmp_path / "real.db")
+    monkeypatch.setattr(config, "DRY_DB_PATH", tmp_path / "dry.db")
+    monkeypatch.setattr("sys.argv", ["slack_door", *args])
+    monkeypatch.setattr(slack_door, "real_tools", lambda store: dry_tools())
+
+    def opened(tools, db):
+        raise SystemExit(db.name)
+
+    monkeypatch.setattr(slack_door, "ApprovalService", opened)
+    with pytest.raises(SystemExit, match=path):
+        slack_door.main()

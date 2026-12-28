@@ -1,0 +1,347 @@
+"""실제 도구 시험: 가짜 Notion · Google · Slack 서버에 요청을 보내, 무엇이 나가고 실패를 어떻게 가르는지 본다. (네트워크 없음)"""
+#: 도구의 코드는 모두 진짜가 돈다. 가짜는 서버뿐이다: httpx 의 MockTransport 가 요청을 받아 FakeNet 에 넘긴다.
+#: 가짜 서버는 문서에서 읽은 대로 흉내 낸 것이라, 실제 서버가 정말 그런지는 docs/ACCOUNTS.md 의 확인 표로 본다.
+import json
+import re
+import threading
+from urllib.parse import parse_qs, unquote, urlsplit
+
+import httpx
+import pytest
+from slack_sdk.errors import SlackApiError
+from slack_sdk.web.slack_response import SlackResponse
+
+from meeting_note_agent import google_login
+from meeting_note_agent.approval import ApprovalService
+from meeting_note_agent.gcal import COMMON, SCOPES, CalendarTool, GoogleAuth
+from meeting_note_agent.notion import MINUTES, TASKS, NotionTool
+from meeting_note_agent.registration import Refused, Step, Unclear, outcome
+from meeting_note_agent.slack_notice import SlackNotice, notice_client
+from meeting_note_agent.store import Store
+from meeting_note_agent.transcript import load_eval_meeting
+from meeting_note_agent.web import Api, HttpRefused
+
+from test_graph import fake_ok
+
+
+class FakeNet:
+    """Notion 과 Google 서버. pages · calendars · events 가 실제로 만들어진 것이다."""
+
+    def __init__(self):
+        self.pages, self.calendars, self.events, self.calls = {}, {}, {}, []
+        self.trouble = {}
+        self.scope = " ".join(SCOPES)
+        self.schemas = {"SRC-M": dict(MINUTES), "SRC-T": dict(TASKS)}
+
+    def __call__(self, request):
+        url = urlsplit(str(request.url))
+        body = json.loads(request.content) if request.headers.get("content-type") == "application/json" else {}
+        name = f"{request.method} {re.sub(r'(calendars|events|sources)/[^/]+', r'\1/*', url.path)}"
+        self.calls.append((name, body, parse_qs(url.query)))
+        #: trouble[이름] 에 적어 둔 일이 차례로 일어난다. 숫자는 그 상태 코드로 답하고, 글자는 lost(됐는데 답이 없음) · dropped(안 됐고 답도 없음) · crash(된 직후 봇이 꺼짐).
+        what = self.trouble[name].pop(0) if self.trouble.get(name) else None
+        if isinstance(what, int):
+            return httpx.Response(what, json={"message": "까닭"}, headers={"Retry-After": "7"})
+        if what == "dropped":
+            raise httpx.ReadTimeout("x")
+        answer = self.answer(request, url.path, body)
+        if what == "lost":
+            raise httpx.ReadTimeout("x")
+        if what == "crash":
+            raise KeyboardInterrupt
+        return answer
+
+    def answer(self, request, path, body):
+        ok = lambda data: httpx.Response(200, json=data)
+        parts = [unquote(p) for p in path.split("/")]
+        if path == "/token":
+            return ok({"access_token": "fake", "expires_in": 3600, "scope": self.scope})
+        if request.url.host == "api.notion.com":
+            assert request.headers["Notion-Version"] == "2026-12-01"
+            if path == "/v1/pages":
+                page = f"page-{len(self.pages)}"
+                self.pages[page] = body
+                return ok({"id": page, "url": f"https://notion.example/{page}"})
+            if path.endswith("/query"):
+                key = body["filter"]["rich_text"]["equals"]
+                assert body["filter"]["property"] == "항목 키"
+                return ok({"results": [{"id": i} for i, p in self.pages.items() if p["parent"]["data_source_id"] == parts[3] and prop(p, "항목 키") == key]})
+            if path.startswith("/v1/pages/"):
+                return ok({"id": parts[3], "url": f"https://notion.example/{parts[3]}"})
+            extra = {"회의": {"type": "relation", "relation": {"data_source_id": "src-m"}}} if "회의" in self.schemas[parts[3]] else {}
+            return ok({"properties": {n: {"type": t} for n, t in self.schemas[parts[3]].items()} | extra})
+        if path.endswith("/calendarList"):
+            return ok({"items": [{"id": i, **c} for i, c in self.calendars.items()]})
+        if path.endswith("/calendars"):
+            calendar = f"c{len(self.calendars)}@group"
+            self.calendars[calendar] = body
+            return ok({"id": calendar})
+        calendar = parts[4]
+        if calendar not in self.calendars:
+            return httpx.Response(404, json={"error": {"message": "Not Found"}})
+        if request.method == "POST":
+            if (calendar, body["id"]) in self.events:
+                return httpx.Response(409, json={"error": {"message": "duplicate"}})
+            assert re.fullmatch(r"[a-v0-9]{5,1024}", body["id"]) and request.url.params["sendUpdates"] == "none" and "attendees" not in body
+            self.events[calendar, body["id"]] = body
+            return ok({"id": body["id"]})
+        event = self.events.get((calendar, parts[6]))
+        return ok({**event, "status": "confirmed"}) if event else httpx.Response(404, json={})
+
+    def count(self, name):
+        return sum(called == name for called, _, _ in self.calls)
+
+
+def prop(page, name):
+    value = page["properties"].get(name)
+    kind = value and next(iter(value))
+    return value and ("".join(t["text"]["content"] for t in value[kind]) if kind in ("title", "rich_text") else value[kind])
+
+
+class FakeDM:
+    """알림만 받는 Slack. error 를 주면 그 오류로 답한다."""
+
+    def __init__(self):
+        self.sent, self.error, self.status = [], None, 200
+
+    def auth_test(self):
+        return {"ok": True}
+
+    def chat_postMessage(self, **args):
+        self.sent.append(args)
+        if isinstance(self.error, Exception):
+            raise self.error
+        if self.error:
+            raise SlackApiError("x", SlackResponse(client=None, http_verb="POST", api_url="", req_args={}, data={"ok": False, "error": self.error}, headers={}, status_code=self.status))
+        return {"channel": "D1", "ts": f"{len(self.sent)}.0"}
+
+
+class World:
+    """진짜 도구 셋을 가짜 서버에 이어 놓고, 승인까지 받아 등록을 돌린다."""
+
+    def __init__(self, tmp_path):
+        self.path, self.net, self.dm, self.slept = tmp_path / "runs.db", FakeNet(), FakeDM(), []
+        self.start()
+
+    def start(self):
+        """봇을 켠다. 다시 부르면 껐다 켠 것이다."""
+        web = {"client": httpx.Client(transport=httpx.MockTransport(self.net)), "sleep": self.slept.append}
+        self.store = Store(self.path)
+        self.notion = NotionTool("fake", "SRC-M", "SRC-T", **web)
+        self.calendar = CalendarTool(GoogleAuth("id", "secret", "refresh", **web), self.store, self.notion.page_url, **web)
+        self.tools = {"notion": self.notion, "calendar": self.calendar, "slack": SlackNotice(self.dm, self.notion.page_url)}
+        self.service = ApprovalService(self.tools, self.path, llm_extract=fake_ok)
+
+    def register(self, key="P1", contacts=None):
+        meeting, utterances = load_eval_meeting("P1")
+        material = {"meeting": meeting, "utterances": utterances, "absent_recipients": [], "contacts": contacts or {}}
+        run_id = self.store.create_run(key, "U0BOSS", material)
+        self.service.proceed(run_id)
+        self.service.decide(run_id, "U0BOSS", "approve", self.store.get_run(run_id)["draft_version"])
+        return self.store.get_run(run_id)
+
+
+@pytest.fixture
+def world(tmp_path):
+    return World(tmp_path)
+
+
+def test_everything_lands_where_it_should(world):
+    run = world.register(contacts={"노아름": "U0NOH", "임준혁": "U0LIM", "배수현": "U0BAE"})
+    assert run["status"] == "SUCCEEDED", run["reason"]
+    item = world.service.review(run["run_id"])["draft"]["action_items"][0]
+    minutes, task = world.net.pages.values()
+    assert minutes["parent"]["data_source_id"] == "SRC-M" and prop(minutes, "회의한 날") == {"start": run_meeting(world, run)["date"]}
+    assert prop(minutes, "승인 시각") == {"start": run["decided_at"]}
+    kinds = [b["type"] for b in minutes["children"]]
+    assert kinds[0] == "callout" and kinds.count("heading_2") == 4
+    #: 할 일은 회의록을 가리키고, 근거 발화는 회의록 페이지의 인용으로만 있다.
+    assert prop(task, "할 일") == item["task"] and prop(task, "회의") == [{"id": "page-0"}] and prop(task, "상태") == {"name": "열림"}
+    assert item["evidence"][:20] in json.dumps(minutes["children"], ensure_ascii=False)
+
+    assert [c["summary"] for c in world.net.calendars.values()] == [COMMON, f"할 일 · {item['owner']}"]
+    held, due = world.net.events.values()
+    assert due["start"] == {"date": item["due"]} and due["end"]["date"] > item["due"] and "https://notion.example/page-0" in due["description"]
+    assert "참석자: " in held["description"]
+    [dm] = world.dm.sent
+    assert dm["channel"] == {"노아름": "U0NOH", "임준혁": "U0LIM", "배수현": "U0BAE"}[item["owner"]] and "https://notion.example/page-0" in str(dm["blocks"])
+
+
+def run_meeting(world, run):
+    return world.service.review(run["run_id"])["meeting"]
+
+
+def test_calendars_are_made_once_and_reused(world):
+    world.register("m1")
+    world.start()
+    world.register("m2")
+    assert len(world.net.calendars) == 2 and len(world.net.events) == 4
+    #: 사람이 구글에서 캘린더를 지웠으면 새로 만들어 넣는다.
+    world.net.calendars.clear()
+    assert world.register("m3")["status"] == "SUCCEEDED" and len(world.net.calendars) == 2
+    #: 같은 이름이라도 봇이 만든 표시가 없으면 쓰지 않는다.
+    world.net.calendars = {"mine": {"summary": COMMON}}
+    world.store.drop_calendar(COMMON)
+    world.register("m4")
+    assert "mine" not in {calendar for calendar, _ in world.net.events}
+
+
+WRITES = ["POST /v1/pages", "POST /calendar/v3/calendars", "POST /calendar/v3/calendars/*/events"]
+
+
+@pytest.mark.parametrize("name", WRITES)
+@pytest.mark.parametrize("what", ["lost", "dropped"])
+def test_no_answer_never_makes_two(world, name, what):
+    world.net.trouble[name] = [what]
+    assert world.register()["status"] == "SUCCEEDED"
+    assert (len(world.net.pages), len(world.net.calendars), len(world.net.events)) == (2, 2, 2)
+
+
+@pytest.mark.parametrize("name", WRITES)
+def test_turned_off_right_after_a_write_makes_nothing_twice(world, name):
+    #: 캘린더는 특히 위험하다. 만들고 나서 저장소에 ID 를 적기 전에 꺼진 경우다.
+    world.net.trouble[name] = ["crash"]
+    with pytest.raises(KeyboardInterrupt):
+        world.register()
+    world.start()
+    [run_id] = world.service.recover()
+    assert world.store.get_run(run_id)["status"] == "SUCCEEDED"
+    assert (len(world.net.pages), len(world.net.calendars), len(world.net.events)) == (2, 2, 2)
+
+
+@pytest.mark.parametrize("name", WRITES)
+def test_server_error_on_a_write_is_not_blindly_repeated(world, name):
+    #: 503 은 "저장됐는데 답을 만들지 못했다" 일 수도 있다. 바로 다시 보내지 않고 찾아본 뒤에만 한 번 더 보낸다.
+    world.net.trouble[name] = [503, 503]
+    run = world.register()
+    assert run["status"] == "MANUAL_REQUIRED" and world.net.count(name) == 2 and "알 수 없음" in run["reason"]
+    #: 회의록을 두 번 보내 보고도 모르면 그 뒤의 것은 보내지 않는다.
+    assert world.dm.sent == []
+
+
+def test_too_many_requests_waits_as_told(world):
+    world.net.trouble["POST /v1/pages"] = [429, 529]
+    assert world.register()["status"] == "SUCCEEDED" and world.slept[:2] == [7, 7] and len(world.net.pages) == 2
+    world.net.trouble["POST /v1/pages"] = [429] * 3
+    #: 끝내 받아 주지 않았으면 쓰이지 않은 것이 확실하다.
+    assert world.register("m2")["status"] == "FAILED"
+
+
+def test_connection_failure_means_nothing_was_written():
+    def down(request):
+        raise httpx.ConnectError("x")
+
+    slept = []
+    api = Api("https://x", client=httpx.Client(transport=httpx.MockTransport(down)), sleep=slept.append)
+    with pytest.raises(Refused):
+        api.call("POST", "/y", write=True)
+    assert slept == [1, 2]
+
+
+@pytest.mark.parametrize("error, status, expected", [
+    ("internal_error", 200, Unclear), (TimeoutError(), 200, Unclear), ("Received a response in a non-JSON format", 200, Unclear), ("ok", 502, Unclear),
+    ("channel_not_found", 200, Refused), ("messages_tab_disabled", 200, Refused),
+])
+def test_notice_is_sent_once_and_never_repeated(world, error, status, expected):
+    world.dm.error, world.dm.status = error, status
+    run = world.register()
+    #: 등록은 그대로 남고, 알림은 갔는지 모르더라도 다시 보내지 않는다. 끝 안내에 이름이 남는다.
+    assert run["status"] == "MANUAL_REQUIRED" and len(world.dm.sent) == 1 and len(world.net.pages) == 2
+    row = world.store.ledger(run["run_id"])[-1]
+    assert row["state"] == ("unknown" if expected is Unclear else "failed")
+    assert outcome(run["run_id"], world.service.review(run["run_id"]), world.store.ledger(run["run_id"]))["untold"]
+
+
+def test_notice_client_does_not_resend_by_itself():
+    #: SDK 의 기본값은 연결이 끊기면 한 번 더 보내는 것이다. 그러면 알림이 두 번 갈 수 있다.
+    assert [type(h).__name__ for h in notice_client("가짜").retry_handlers] == ["RateLimitErrorRetryHandler"]
+
+
+def test_check_reads_only_and_names_what_is_wrong(world):
+    for tool in world.tools.values():
+        tool.check()
+    assert world.net.pages == world.net.calendars == {}
+    #: `회의` 가 엉뚱한 표를 가리키는 경우. 할 일을 쓰기 전에 알아야 한다.
+    world.notion.sources["minutes"], world.net.schemas["SRC-X"] = "SRC-X", dict(MINUTES)
+    with pytest.raises(Refused, match="회의록 DB 를 가리키지 않음"):
+        world.notion.check()
+    world.notion.sources["minutes"] = "SRC-M"
+    world.net.schemas["SRC-T"]["기한"] = "rich_text"
+    del world.net.schemas["SRC-T"]["보고자"]
+    with pytest.raises(Refused, match=r"할 일 DB.*기한\(date\), 보고자\(select\)"):
+        world.notion.check()
+    #: 준비가 안 됐으면 아무것도 쓰지 않고 끝난다. 다시 올릴 수 있다.
+    assert world.register()["status"] == "FAILED" and world.net.pages == {}
+    world.net.scope = SCOPES[0]
+    world.start()
+    with pytest.raises(Refused, match="calendar.calendarlist.readonly"):
+        world.calendar.check()
+
+
+def test_expired_google_login_is_told_plainly(world):
+    world.net.answer = lambda *a: httpx.Response(400, json={"error": "invalid_grant"})
+    with pytest.raises(Refused, match="google_login 을 다시"):
+        world.calendar.check()
+
+
+def test_long_text_is_split_and_too_many_blocks_are_refused(world):
+    meeting = {"title": "가", "date": "2026-12-28", "attendees": [{"name": "나", "role": "팀장, 결정권자"}, {"name": "Kim, Dana", "role": "결정권자"}, {"name": "다", "role": ""}]}
+    item = {"task": "할 일", "owner": None, "due": None, "status": "확정", "evidence": "가" * 4500}
+
+    def step(n):
+        return Step("r:minutes:1", "notion", "minutes", "create", {"meeting": meeting, "draft": {"action_items": [item] * n, "decisions": [], "open_items": []}, "approved_at": "2026-12-28T10:00:00+09:00"})
+
+    world.notion.create(step(1), {})
+    page = world.net.pages["page-0"]
+    [quote] = next(b for b in page["children"] if b["type"] == "bulleted_list_item")["bulleted_list_item"]["children"]
+    parts = [t["text"]["content"] for t in quote["quote"]["rich_text"]]
+    assert "".join(parts) == "가" * 4500 and max(map(len, parts)) <= 2000
+    #: 결정권자는 여럿일 수 있다. Notion 은 쉼표가 든 선택지 이름을 받지 않는다.
+    assert prop(page, "결정권자") == [{"name": "나"}, {"name": "Kim Dana"}] and len(prop(page, "참석자")) == 3
+    with pytest.raises(Refused, match="너무 많아"):
+        world.notion.create(step(120), {})
+    assert len(world.net.pages) == 1
+
+
+def test_errors_keep_the_status_and_the_reason():
+    api = Api("https://x", client=httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(404, json={"error": {"message": "없음"}}))))
+    with pytest.raises(HttpRefused, match="404 없음") as e:
+        api.call("GET", "/y")
+    assert e.value.status == 404
+
+
+def test_google_login_checks_the_answer_is_ours():
+    url = parse_qs(urlsplit(google_login.login_url("id", "http://127.0.0.1:1", "맞음", "v" * 60)).query)
+    assert url["scope"] == [" ".join(SCOPES)] and url["code_challenge_method"] == ["S256"] and "v" * 60 not in str(url)
+    assert google_login.read_answer({"state": "맞음", "code": "c"}, "맞음") == "c"
+    for answer in ({"state": "다름", "code": "c"}, {"state": "맞음", "error": "access_denied"}):
+        with pytest.raises(SystemExit):
+            google_login.read_answer(answer, "맞음")
+
+
+def test_google_login_fills_env_without_showing_the_token(tmp_path, monkeypatch, capsys):
+    (tmp_path / ".env").write_text("OPENAI_API_KEY=그대로\nGOOGLE_REFRESH_TOKEN=\n")
+    monkeypatch.setattr(google_login.config, "MEMBER_DIR", tmp_path)
+    monkeypatch.setattr(google_login.config, "GOOGLE_CLIENT_ID", "id")
+    monkeypatch.setattr(google_login.config, "GOOGLE_CLIENT_SECRET", "secret")
+
+    def browser(url):
+        #: 사람이 동의한 뒤 브라우저가 하는 일: 구글이 준 주소(127.0.0.1)로 돌아온다. 아이콘 요청이 먼저 끼어들어도 된다.
+        query = {k: v[0] for k, v in parse_qs(urlsplit(url).query).items()}
+        paths = ("/favicon.ico", f"/?state={query['state']}&code=c0de")
+        threading.Thread(target=lambda: [httpx.get(query["redirect_uri"] + p) for p in paths]).start()
+
+    class FakeApi:
+        def __init__(self, url):
+            pass
+
+        def call(self, method, path, *, write, data):
+            assert write and data["code"] == "c0de" and data["redirect_uri"].startswith("http://127.0.0.1:")
+            return {"refresh_token": "TOKEN-VALUE", "scope": " ".join(SCOPES)}
+
+    monkeypatch.setattr(google_login.webbrowser, "open", browser)
+    monkeypatch.setattr(google_login, "Api", FakeApi)
+    google_login.main()
+    env = (tmp_path / ".env").read_text()
+    assert "OPENAI_API_KEY=그대로" in env and "GOOGLE_REFRESH_TOKEN='TOKEN-VALUE'" in env
+    assert "TOKEN-VALUE" not in "".join(capsys.readouterr())
