@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Callable, Protocol
 
 from .store import Store
 
@@ -115,6 +115,8 @@ class Registrar:
     def __init__(self, store: Store, tools: dict[str, Tool]):
         self.store = store
         self.tools = tools
+        #: 등록이 어디까지 왔는지 듣는 함수. Slack 문이 자기 것으로 바꿔 끼운다. 명령줄 실행과 시험에서는 아무 일도 하지 않는다.
+        self.progress: Callable[[str, int, int], None] = lambda run_id, done, total: None
 
     def precheck(self, run_id: str, state: dict) -> dict:
         """첫 쓰기 전에 도구마다 준비가 됐는지 본다. 하나라도 안 되면 아무것도 쓰지 않고 FAILED."""
@@ -131,7 +133,10 @@ class Registrar:
         """kinds 에 드는 것을 차례로 쓴다. 이미 끝난 것은 건너뛴다."""
         self._require_approval(run_id, state)
         problems, stopped = [], False
-        for step in build_plan(run_id, state):
+        plan = build_plan(run_id, state)
+        #: 한 건마다가 아니라 도구가 바뀔 때만 알린다. 한 건마다 메시지를 고치면 Slack 의 호출 한도에 걸린다.
+        self.progress(run_id, sum(r["state"] == "done" for r in self.store.ledger(run_id)), len(plan))
+        for step in plan:
             if step.kind not in kinds:
                 continue
             if problem := self._write_one(run_id, step):

@@ -78,6 +78,7 @@ _PRESS = {
     "open_edit": ("WAITING_APPROVAL", "WAITING_APPROVAL"),
     "open_reject": ("WAITING_APPROVAL", "WAITING_APPROVAL"),
     "unchecked": ("WAITING_APPROVAL", "WAITING_APPROVAL"),
+    "take_over": ("WAITING_APPROVAL", "WAITING_APPROVAL"),
     "approve": ("WAITING_APPROVAL", "EXECUTING"),
     "reject": ("WAITING_APPROVAL", "REJECTED"),
 }
@@ -241,15 +242,16 @@ class Store:
             return db.execute(query, (title, date)).fetchone() is not None
 
     def known_roles(self) -> dict[str, str]:
-        """지금까지 접수한 회의에서 이름마다 마지막으로 적은 역할."""
+        """등록이 끝난 회의에서 이름마다 마지막으로 적은 역할."""
+        #: 거절하거나 실패한 회의에 잘못 적은 이름 · 역할 · 멤버 ID 가 다음 접수 창으로 번지지 않게 한다 (D-040).
         with closing(self._connect()) as db:
-            rows = db.execute("SELECT material FROM runs WHERE material IS NOT NULL ORDER BY created_at").fetchall()
+            rows = db.execute("SELECT material FROM runs WHERE status = 'SUCCEEDED' ORDER BY created_at").fetchall()
         return {a["name"]: a["role"] for r in rows for a in json.loads(r["material"])["meeting"]["attendees"]}
 
     def known_contacts(self) -> dict[str, str]:
-        """지금까지 접수한 회의에서 이름마다 마지막으로 적은 셋째 칸 (멤버 ID 나 '외부')."""
+        """등록이 끝난 회의에서 이름마다 마지막으로 적은 셋째 칸 (멤버 ID 나 '외부')."""
         with closing(self._connect()) as db:
-            rows = db.execute("SELECT material FROM runs WHERE material IS NOT NULL ORDER BY created_at").fetchall()
+            rows = db.execute("SELECT material FROM runs WHERE status = 'SUCCEEDED' ORDER BY created_at").fetchall()
         return {name: contact for r in rows for name, contact in json.loads(r["material"]).get("contacts", {}).items()}
 
     def unannounced(self) -> list[str]:

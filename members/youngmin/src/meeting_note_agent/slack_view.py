@@ -65,7 +65,15 @@ def speakers(utterances: list[dict]) -> list[str]:
 # ── 접수 ──────────────────────────────────────────────
 
 
-def intake_message(run: dict, file_name: str, utterances: list[dict], unread: int) -> list[dict]:
+_WORKING = {
+    "VALIDATED": " 초안을 만드는 중입니다.",
+    "WAITING_APPROVAL": " 초안이 아래에 있습니다. 승인을 기다립니다.",
+    "EXECUTING": " 등록하는 중입니다.",
+}
+
+
+def intake_message(run: dict, file_name: str, utterances: list[dict], unread: int, progress: str = "") -> list[dict]:
+    """접수 메시지. progress 는 등록 중일 때만 붙는 "4/10" 이다."""
     names = speakers(utterances)
     shown = ", ".join(names[:20]) + (f" 외 {len(names) - 20}명" if len(names) > 20 else "")
     text = f"*{esc(file_name)}* 을 받았습니다. 발화 {len(utterances)}개 · 말한 사람 {esc(shown)}"
@@ -76,7 +84,9 @@ def intake_message(run: dict, file_name: str, utterances: list[dict], unread: in
         return [_section(text + "\n회의록을 만들까요?"), {"type": "actions", "elements": actions}]
     if run["approver"] is None:
         return [_section(text + "\n접수하지 않았습니다.")]
-    return [_section(text + f"\n<@{run['approver']}> 님이 접수했습니다. 이 회의의 승인자입니다.")]
+    #: 끝난 뒤에는 진행 줄이 없다. 결과는 스레드의 끝 안내가 말한다.
+    #: "접수했습니다" 라고 쓰지 않는다. 승인을 넘겨받은 사람은 접수한 사람이 아니다.
+    return [_section(text + f"\n이 회의의 승인자: <@{run['approver']}>.{_WORKING.get(run['status'], '')}{f' ({progress})' if progress else ''}")]
 
 
 def intake_modal(run_id: str, title: str, day: str, names: list[str], roles: dict[str, str], contacts: dict[str, str]) -> dict:
@@ -193,7 +203,7 @@ def _made(counts: dict[str, int]) -> str:
     return " · ".join(text.format(counts[kind]) for kind, text in _COUNTED.items() if counts.get(kind))
 
 
-def approval_message(run: dict, draft: dict, review: dict, counts: dict[str, int], members: frozenset[str] | set[str] = frozenset()) -> list[dict]:
+def approval_message(run: dict, draft: dict, review: dict, counts: dict[str, int], members: frozenset[str] | set[str] = frozenset(), today: date | None = None) -> list[dict]:
     """초안 전체와 버튼. run 의 상태가 승인 대기가 아니면 버튼 대신 결과를 적는다.
 
     counts 는 승인하면 만들 것의 수다 (registration.count). members 는 채널에 있는 사람의 멤버 ID 다.
@@ -205,8 +215,18 @@ def approval_message(run: dict, draft: dict, review: dict, counts: dict[str, int
     firm = [i for i in items if i["status"] != "확인 필요"]
     weak = [(n, i) for n, i in enumerate(items) if i["status"] == "확인 필요"]
     away = sum(i["owner"] in absent for i in items)
-    notices = [(len(weak), "확인 필요"), (len(changes), "자동으로 바꾼 것"), (away, "불참자에게 가는 일"), (review.get("unread_lines", 0), "읽지 못한 줄")]
-    notice = " · ".join(f"{label} {n}" for n, label in notices if n) or "없음"
+    #: 기한은 메시지를 그리는 날과 견준다. [승인] 을 누르면 메시지를 다시 그리므로 며칠 뒤에 승인해도 그날의 수가 남는다.
+    now = (today or date.today()).isoformat()
+    late = sum(bool(i["due"]) and i["due"] < now for i in items)
+    notices = [
+        (len(weak), "확인 필요"), (len(changes), "자동으로 바꾼 것"), (away, "불참자에게 가는 일"),
+        (review.get("unread_lines", 0), "읽지 못한 줄"), (late, "기한 지난 일"),
+    ]
+    #: 아래 둘은 막지 않고 알리기만 한다 (D-035 · D-040). 멤버 ID 를 적지 않은 참석자가 승인자일 수도 있어서 "참석하지 않았다" 고 단정하지 않는다.
+    remarks = ["회의한 날이 미래입니다"] if meeting["date"] > now else []
+    if run["approver"] not in [contacts.get(a["name"]) for a in meeting["attendees"]]:
+        remarks.append("승인자의 멤버 ID 가 참석자 칸에 없습니다")
+    notice = " · ".join([f"{label} {n}" for n, label in notices if n] + remarks) or "없음"
     plan = _made(counts)
     off = counts.get("task", 0) - counts.get("due", 0)
 
@@ -216,6 +236,7 @@ def approval_message(run: dict, draft: dict, review: dict, counts: dict[str, int
     blocks = [
         {"type": "header", "text": _plain(f"승인 요청 · {meeting['title']}"[:150])},
         _section(f"<@{run['approver']}> 님, 초안을 확인해 주세요.\n회의한 날 {meeting['date']} · 참석자 {len(meeting['attendees'])}명\n*주의해서 볼 것*: {notice}"),
+        _foot("승인자는 이 초안을 등록할지 정합니다. 결정권자는 회의에서 무엇을 정했는지의 기준이 되는 사람입니다."),
     ]
     if draft["decisions"]:
         decided = _list([_line(_t(d["text"], bold=True)) for d in draft["decisions"]])
@@ -250,7 +271,10 @@ def approval_message(run: dict, draft: dict, review: dict, counts: dict[str, int
     if not waiting:
         said = {"approve": "승인했습니다", "reject": "거절했습니다"}.get(run["decision"], "끝났습니다")
         reason = f"\n사유: {esc(run['reason'])}" if run["reason"] else ""
-        return [*blocks, _section(f"*<@{run['approver']}> 님이 {said}.* {run['decided_at'] or ''}{reason}")]
+        when = (run["decided_at"] or "")[:16].replace("T", " ")
+        #: 버튼이 있던 자리에 바로 보여야 한 번 더 누르지 않는다. 실제 등록은 승인 뒤 20초쯤 걸렸다 (12-28).
+        going = "\n등록하는 중입니다. 끝나면 이 스레드에 알립니다." if run["status"] == "EXECUTING" else ""
+        return [*blocks, _section(f"*<@{run['approver']}> 님이 {said}.* {when}{going}{reason}")]
 
     value = f"{run['run_id']}:{run['draft_version']}"
     confirm = {"title": _plain("이대로 승인할까요?"), "text": _plain(f"승인하면 만들 것: {plan}"), "confirm": _plain("승인"), "deny": _plain("더 보기")}
@@ -258,6 +282,9 @@ def approval_message(run: dict, draft: dict, review: dict, counts: dict[str, int
     if 0 < len(items) <= MAX_EDITABLE:
         actions.append(_button("open_edit", "고쳐서 승인", value))
     actions.append(_button("open_reject", "거절", value, style="danger"))
+    #: 메시지 하나를 모두가 같이 봐서 사람마다 다른 버튼을 보일 수 없다. 누를 자격은 누른 뒤에 본다.
+    mine = {"title": _plain("승인을 넘겨받을까요?"), "text": _plain("이 회의의 승인자가 나로 바뀝니다. 지금 승인자는 더 이상 승인하거나 거절할 수 없습니다."), "confirm": _plain("넘겨받기"), "deny": _plain("닫기")}
+    actions.append(_button("take_over", "승인 넘겨받기", value, confirm=mine))
     note = f"\n담당자나 기한이 없는 {off}건은 캘린더에 넣지 않습니다." if off else ""
     return [*blocks, _section(f"*승인하면 만들 것*: {plan}{note}"), {"type": "actions", "elements": actions}]
 

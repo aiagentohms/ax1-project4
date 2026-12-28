@@ -5,24 +5,28 @@ import json
 import threading
 import time
 from concurrent.futures import Executor, Future, ThreadPoolExecutor
+from datetime import date
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from types import SimpleNamespace
 
 import pytest
 from slack_bolt import App, BoltRequest
 from slack_bolt.authorization import AuthorizeResult
 from slack_sdk import WebClient
+from slack_sdk.errors import SlackApiError
 from slack_sdk.models.blocks import Block
 
 from meeting_note_agent import config, slack_door, slack_view as view
 from meeting_note_agent.config import EVAL_SET_DIR
 from meeting_note_agent.registration import Refused, dry_tools
 from meeting_note_agent.slack_door import SlackDoor, download
+from meeting_note_agent.slack_notice import notice_client
 from meeting_note_agent.transcript import load_eval_meeting
 
 from test_approval import FakeTool, service
 from test_graph import fake_fail, fake_ok
 
-CHANNEL, BOSS, OTHER, MEMBER = "C_TEST", "U_BOSS", "U_OTHER", "U0MEMBER1"
+CHANNEL, BOSS, DEPUTY, OTHER, MEMBER = "C_TEST", "U_BOSS", "U_DEPUTY", "U_OTHER", "U0MEMBER1"
 SCRIPT = (EVAL_SET_DIR / "P1" / "script.md").read_bytes()
 PEOPLE = "배수현 / 진행\n임준혁 / 총무\n노아름 / 디자인"
 
@@ -71,7 +75,7 @@ class World:
         self.service = service(tmp_path, self.tool, llm_extract)
         self.store = self.service.store
         self.content, self.events = SCRIPT, 0
-        self.door = SlackDoor(self.service, self.slack, CHANNEL, {BOSS}, fetch=lambda url, token: self.content)
+        self.door = SlackDoor(self.service, self.slack, CHANNEL, {BOSS, DEPUTY}, fetch=lambda url, token: self.content)
         who = AuthorizeResult(enterprise_id=None, team_id="T1", bot_user_id="U_BOT", bot_token="가짜")
         self.app = App(client=self.slack, authorize=lambda: who, signing_secret="x", listener_executor=executor or Inline())
         self.door.register(self.app)
@@ -201,7 +205,9 @@ def test_intake_form_errors_keep_the_window_open(world):
     assert "두 번" in world.accept(absent={"value": "한지우\n한지우 / 물류"})["absent"]
     assert world.status(world.last_button("open_accept")) == "RECEIVED"
     world.accept(makers={"value": "배수현"})
-    #: 다음 회의의 접수 창에는 이번에 적은 역할이 채워진다.
+    #: 다음 회의의 접수 창에는 등록이 끝난 회의에서 적은 역할만 채워진다. 거절할 회의에 잘못 적은 것이 번지지 않는다.
+    assert world.store.known_roles() == {}
+    world.click("approve", world.last_button("approve"))
     assert world.store.known_roles()["배수현"] == "진행, 결정권자"
     #: 내용이 조금 다른 파일이라도 제목과 날짜가 같으면 한 번 더 묻는다.
     world.content = SCRIPT + "\n[U99] 배수현: 추가".encode()
@@ -297,7 +303,8 @@ def test_draft_does_not_call_owners_when_first_posted(world):
     world.accept(people=f"배수현 / 진행\n임준혁 / 총무 / {MEMBER}\n노아름 / 디자인 / 외부")
     posted, updated = world.slack.calls("chat.postMessage")[1]["blocks"], world.slack.calls("chat.update")[-1]["blocks"]
     assert MEMBER not in json.dumps(posted) and MEMBER in json.dumps(updated)
-    #: 셋째 칸은 회의 정보와 따로 저장되고, 다음 접수 창에 미리 채워진다.
+    #: 셋째 칸은 회의 정보와 따로 저장되고, 등록이 끝나면 다음 접수 창에 미리 채워진다.
+    world.click("approve", world.last_button("approve"))
     material = json.loads(world.store.get_run(world.last_button("open_accept"))["material"])
     assert material["contacts"] == {"임준혁": MEMBER, "노아름": "외부"} and MEMBER not in json.dumps(material["meeting"])
     world.content = SCRIPT + "\n[U99] 배수현: 추가".encode()
@@ -305,6 +312,130 @@ def test_draft_does_not_call_owners_when_first_posted(world):
     world.click("open_accept", world.last_button("open_accept"))
     people = next(b for b in world.slack.calls("views.open")[-1]["view"]["blocks"] if b["block_id"] == "people")
     assert f"임준혁 / 총무 / {MEMBER}" in people["element"]["initial_value"]
+
+
+def test_buttons_disappear_before_registration_starts(world):
+    #: 12-28 실제 등록에서 20초쯤 아무 변화가 없어 [승인] 을 한 번 더 눌렀다. 첫 쓰기 전에 버튼이 사라져 있어야 한다.
+    seen, create = [], world.tool.create
+
+    def slow(step, ids):
+        seen.append((step.kind, *(json.dumps(world.slack.calls("chat.update")[n]["blocks"], ensure_ascii=False) for n in (-2, -1))))
+        return create(step, ids)
+
+    world.tool.create, world.tool.find = slow, lambda step: None if len(seen) < 9 else "id"
+    world.upload()
+    world.accept()
+    assert "초안이 아래에 있습니다" in json.dumps(world.slack.sent, ensure_ascii=False)
+    world.click("approve", world.last_button("approve"))
+    kind, approval, intake = seen[0]
+    assert kind == "minutes" and "등록하는 중입니다. 끝나면" in approval and '"actions"' not in approval
+    assert "등록하는 중입니다. (0/" in intake
+    #: 도구가 바뀌면 수가 오르고, 끝나면 진행 줄이 없다.
+    assert "(1/" in next(i for k, _, i in seen if k == "task")
+    last = [json.dumps(a["blocks"], ensure_ascii=False) for a in world.slack.calls("chat.update")[-2:]]
+    assert not any("중입니다" in b for b in last)
+
+
+def test_broken_progress_does_not_stop_registration(world):
+    world.upload()
+    run_id = world.last_button("open_accept")
+    world.accept()
+    value, api_call = world.last_button("approve"), world.slack.api_call
+
+    def broken(method, **args):
+        if method == "chat.update" and world.status(run_id) == "EXECUTING":
+            raise ConnectionResetError("끊김")
+        return api_call(method, **args)
+
+    world.slack.api_call = broken
+    world.click("approve", value)
+    assert world.status(run_id) == "SUCCEEDED" and world.tool.calls == 1 and "등록했습니다" in world.slack.said()
+
+
+def test_take_over(world):
+    world.upload()
+    world.accept()
+    value = world.last_button("take_over")
+    run_id = value.split(":")[0]
+    #: 목록에 없는 사람은 넘겨받지 못하고, 지금 승인자는 넘겨받을 것이 없다.
+    world.click("take_over", value, user=OTHER)
+    world.click("take_over", value)
+    assert [a["text"][:8] for a in world.slack.calls("chat.postEphemeral")] == ["이 버튼을 누를", "이미 이 회의의"]
+    assert world.store.get_run(run_id)["approver"] == BOSS
+
+    world.click("take_over", value, user=DEPUTY)
+    assert world.store.get_run(run_id)["approver"] == DEPUTY and world.status(run_id) == "WAITING_APPROVAL"
+    intake, approval = (json.dumps(a["blocks"]) for a in world.slack.calls("chat.update")[-2:])
+    assert all(DEPUTY in b and BOSS not in b for b in (intake, approval)) and "take_over" in approval
+    #: 24시간 뒤 알림도 새 승인자를 부른다. 앞의 예약은 지운다.
+    assert len(world.slack.calls("chat.deleteScheduledMessage")) == 1 and DEPUTY in world.slack.calls("chat.scheduleMessage")[-1]["text"]
+    assert f"<@{BOSS}> 님은 이 회의를" in world.slack.said()
+
+    world.click("approve", value)
+    assert world.status(run_id) == "WAITING_APPROVAL" and world.tool.calls == 0
+    world.click("approve", value, user=DEPUTY)
+    assert world.status(run_id) == "SUCCEEDED" and world.service.review(run_id)["approval"]["approver"] == DEPUTY
+    #: 끝난 회의는 넘겨받을 수 없다. 누가 언제 눌렀는지는 모두 남는다.
+    world.click("take_over", value)
+    assert world.store.get_run(run_id)["approver"] == DEPUTY
+    assert [(p["user"], p["result"]) for p in world.store.presses(run_id) if p["action"] == "take_over"] == [(OTHER, "denied"), (BOSS, "denied"), (DEPUTY, "applied"), (BOSS, "already")]
+
+
+def test_approver_removed_from_the_list_cannot_decide(world):
+    world.upload()
+    world.accept()
+    value = world.last_button("approve")
+    run_id = value.split(":")[0]
+    world.door.approvers = {DEPUTY}
+    world.click("open_edit", value)
+    world.click("approve", value)
+    world.submit("reject", value, {"reason": {"value": "x"}})
+    assert world.status(run_id) == "WAITING_APPROVAL" and world.tool.calls == 0 and world.slack.calls("views.open") == []
+    assert all("승인자 목록에 없어" in a["text"] for a in world.slack.calls("chat.postEphemeral")) and len(world.slack.calls("chat.postEphemeral")) == 3
+    world.click("take_over", value, user=DEPUTY)
+    world.click("approve", value, user=DEPUTY)
+    assert world.status(run_id) == "SUCCEEDED"
+
+
+def test_remarks_on_dates_and_approver():
+    draft = draft_of(("지난 일", None, "2027-01-04", "확정"), ("오늘 일", None, "2027-01-05", "확정"), ("기한 없음", None, None, "확정"))
+    meeting = {"title": "점검", "date": "2027-01-02", "attendees": [{"name": "가", "role": "r"}]}
+    run = {"run_id": "r", "draft_version": "v", "status": "WAITING_APPROVAL", "approver": MEMBER}
+
+    def top(day, contacts):
+        return view.approval_message(run, draft, {"meeting": meeting, "contacts": contacts}, {}, today=date.fromisoformat(day))[1]["text"]["text"].split("*주의해서 볼 것*: ")[1]
+    assert top("2027-01-05", {"가": MEMBER}) == "기한 지난 일 1"
+    assert top("2027-01-02", {"가": MEMBER}) == "없음"
+    assert top("2027-01-01", {}) == "회의한 날이 미래입니다 · 승인자의 멤버 ID 가 참석자 칸에 없습니다"
+
+
+@pytest.mark.parametrize("make, tries", [(slack_door.door_client, 2), (notice_client, 1)])
+def test_only_the_screen_connection_sends_again(make, tries):
+    #: 진짜 SDK 를 이 컴퓨터의 가짜 서버에 붙인다. 화면은 503 뒤에 다시 보내고, 담당자 알림은 두 번 갈 수 있어 다시 보내지 않는다.
+    hits = []
+
+    class Slack(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            hits.append(self.path)
+            self.send_response(503 if len(hits) == 1 else 200)
+            self.end_headers()
+            self.wfile.write(b'{"ok": true}')
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Slack)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    client = make("가짜".encode().hex())
+    client.base_url = f"http://127.0.0.1:{server.server_port}/"
+    try:
+        client.chat_postMessage(channel=CHANNEL, text="x")
+    except SlackApiError:
+        pass
+    server.shutdown()
+    server.server_close()
+    assert len(hits) == tries
 
 
 def test_reject_with_reason(world):
@@ -385,7 +516,7 @@ def test_long_draft_fits_and_transcript_cannot_mention_everyone():
     texts = [b["text"]["text"] for b in view.approval_message(run, long, {"meeting": meeting}, {}) if b["type"] == "section"]
     assert max(map(len, texts)) <= 3000 and sum(t.count("```") for t in texts) == 120
     #: 할 일이 너무 많아 고치기 창에 다 담지 못하면 버튼을 내지 않는다.
-    assert [e["action_id"] for e in blocks[-1]["elements"]] == ["approve", "open_reject"]
+    assert [e["action_id"] for e in blocks[-1]["elements"]] == ["approve", "open_reject", "take_over"]
     many = view.edit_modal("r:v", {"action_items": [item] * view.MAX_EDITABLE}, {"meeting": meeting})
     assert len(many["blocks"]) <= 100
 
