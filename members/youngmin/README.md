@@ -1,7 +1,7 @@
 # youngmin — 회의록 오케스트레이션
 
 회의 전사본에서 할 일 · 결정 · 미결을 뽑아 초안을 만들고, 사람이 승인한 뒤에만 Notion · Google Calendar · Slack 에 등록하는 워크플로우입니다.
-지금은 **3단계(Slack 에 전사본을 올림 → 접수 → 초안 → Slack 버튼으로 승인)** 까지 있습니다. 등록은 아직 가짜라, 승인해도 Notion · Calendar · 알림에는 아무것도 쓰지 않습니다.
+지금은 **4단계의 첫 묶음(등록 대장과 쓰기 순서)** 까지 있습니다. Slack 에 전사본을 올리고 버튼으로 승인하면 등록 순서가 끝까지 돌지만, 도구가 아직 가짜라 Notion · Calendar · 알림에는 아무것도 쓰지 않습니다.
 
 ## 문서
 
@@ -34,7 +34,7 @@ uv run --project members/youngmin python -m meeting_note_agent.slack_door       
 
 uv run --project members/youngmin python -m meeting_note_agent.approval_run start P2 --by 영민                    # 승인 대기까지 (실제 LLM 호출)
 uv run --project members/youngmin python -m meeting_note_agent.approval_run approve <실행ID> <판> --by 영민      # 이어 가기. 등록은 가짜
-uv run --project members/youngmin python -m meeting_note_agent.approval_run show <실행ID>                       # 상태 · 초안 · 누름 기록
+uv run --project members/youngmin python -m meeting_note_agent.approval_run show <실행ID>                       # 상태 · 초안 · 등록 대장 · 누름 기록
 uv run --project members/youngmin python -m meeting_note_agent.approval_run recover                             # 꺼져서 멈춘 실행 잇기
 
 bash members/youngmin/scripts/verify.sh                                                # 올리기 전 확인 (API 호출 없음)
@@ -78,7 +78,14 @@ flowchart TB
   D --> E["초안 (PLANNED)"]
   E -->|"평가 실행"| Z["끝"]
   E -->|"서비스 실행"| W["승인 대기 (WAITING_APPROVAL): 멈춤"]
-  W -->|"승인"| X["register: 가짜 등록 (SUCCEEDED)"]
+  W -->|"승인"| K["precheck: 도구가 준비됐나"]
+  K --> X["회의록 → 할 일 → 캘린더 → 알림 (지금은 가짜 도구)"]
+  X --> V["verify: 계획한 것이 모두 밖에 있나"]
+  V -->|"모두 있음"| OK["SUCCEEDED"]
+  V -->|"빠지거나 모름"| M["MANUAL_REQUIRED"]
+  K -->|"안 됨"| F
+  X -->|"쓴 것 없이 막힘"| F
+  X -->|"일부 쓰고 막힘"| M
   W -->|"거절"| Y["REJECTED"]
   B -->|"입력이 틀림"| F["FAILED"]
   C -->|"세 번 모두 실패"| F
@@ -89,13 +96,15 @@ flowchart TB
 - 전사본은 `이름: 발언` 한 줄 모양으로 읽습니다. 읽지 못한 줄은 버리되 몇 줄인지 접수 메시지와 승인 메시지에 적습니다.
 - [고쳐서 승인] 은 할 일의 내용 · 담당자 · 기한 · 확정 여부를 고칩니다. AI 가 낸 처음 초안은 따로 남습니다.
 - 승인은 초안의 판(내용 해시)에 묶입니다. 승인자가 아닌 사람 · 이미 처리된 실행 · 옛 판의 누름은 기록만 남기고 아무것도 바꾸지 않습니다.
+- 등록은 쓰기마다 대장에 "보내는 중" 을 먼저 적고, 쓴 뒤에 받은 ID 를 적습니다. 도중에 꺼지면 대장을 보고 끝난 것은 건너뛰고, 보내다 만 것은 밖에 있는지 찾아본 뒤에 이어 갑니다.
 - 평가 실행은 초안에서 멈춥니다. 채점은 사람이 고치기 전 초안으로 하기 때문입니다.
 
 구조와 이유는 [ARCHITECTURE.md](ARCHITECTURE.md) 와 [DECISIONS.md](DECISIONS.md) 에 있습니다.
 
 ## 4. 아직 안 되는 것
 
-- Notion · Google Calendar · Slack 알림 등록, Drive 보관, 되돌리기
+- 실제 Notion · Google Calendar · Slack 알림 도구, Drive 보관. 순서와 대장만 있고 도구는 가짜입니다
+- 되돌리기. 일부만 쓰고 막히면 쓴 것을 그대로 두고 `MANUAL_REQUIRED` 로 끝냅니다
 - Slack 을 쓰지 않는 사람 · 외부 인원 · 불참자에게 알림을 나눠 보내는 것 (D-032 ~ D-034, 설계만 있음)
 - 담당자가 DM 에서 체크하고 캔버스로 전체 현황을 보는 것 (D-042, 설계만 있음)
 - 다른 승인자가 승인을 넘겨받는 것, 승인할 때 승인자 목록을 다시 보는 것 (D-035, 설계만 있음)
@@ -107,5 +116,5 @@ flowchart TB
 
 ## 코드 읽는 순서
 
-`src/meeting_note_agent/` 는 이 순서로 읽습니다: `config` → `transcript` → `schemas` → `prompt` → `usage` → `llm` → `rules` → `graph` → `eval_run`, 이어서 `store` → `approval` → `approval_run`, 그다음 `slack_view` → `slack_door`.
+`src/meeting_note_agent/` 는 이 순서로 읽습니다: `config` → `transcript` → `schemas` → `prompt` → `usage` → `llm` → `rules` → `graph` → `eval_run`, 이어서 `store` → `approval` → `approval_run`, 그다음 `slack_view` → `slack_door`, 마지막으로 `registration` (이어서 `store` 의 맨 아래와 `graph` 의 등록 노드).
 `#:` 로 시작하는 줄은 읽고 지우는 학습 주석입니다.
