@@ -1,14 +1,15 @@
 """Drive 직접 입력의 폴더 경계·중복·승인·원본 변경을 검증합니다."""
+
 import asyncio
 from types import SimpleNamespace
 
 import pytest
 
-from members.myeongseok.src.drive_watch import DriveWatch
 from members.myeongseok.src.drive_api import DriveFailure
+from members.myeongseok.src.drive_watch import DriveWatch
 from members.myeongseok.src.drive_worker import archive_one
 from members.myeongseok.src.slack_server import process_one
-from members.myeongseok.tests.test_drive_archive import archive, approve
+from members.myeongseok.tests.test_drive_archive import approve, archive
 
 
 class Drive:
@@ -30,8 +31,15 @@ class Drive:
 
 
 def file(identity="new1", **changes):
-    return {"id": identity, "name": "회의.txt", "size": "100", "md5Checksum": "digest",
-            "parents": ["folder1"], "appProperties": {}, **changes}
+    return {
+        "id": identity,
+        "name": "회의.txt",
+        "size": "100",
+        "md5Checksum": "digest",
+        "parents": ["folder1"],
+        "appProperties": {},
+        **changes,
+    }
 
 
 def poll(jobs):
@@ -65,7 +73,9 @@ def test_new_direct_file_uses_common_receipt_without_slack_download_or_upload(wa
     assert poll(jobs)
     assert poll(jobs)
     with archives.store.connect() as db:
-        intake = db.execute("SELECT intake FROM drive_inputs WHERE intake IS NOT NULL").fetchone()[0]
+        intake = db.execute("SELECT intake FROM drive_inputs WHERE intake IS NOT NULL").fetchone()[
+            0
+        ]
         db.execute("UPDATE slack_intakes SET status='FAILED' WHERE id=?", (old,))
     assert asyncio.run(process_one(archives.intakes, slack, jobs))
     assert archives.intakes.get(intake)["status"] == "WAITING_INFO"
@@ -76,9 +86,19 @@ def test_new_direct_file_uses_common_receipt_without_slack_download_or_upload(wa
     assert regular.uploads == slack.downloads == 0
 
 
-@pytest.mark.parametrize("changes", [{"name": "회의.m4a"}, {"parents": ["elsewhere"]},
-    {"trashed": True}, {"size": "999999999"}, {"appProperties": {"dispatch_intake": "existing"}}])
-def test_other_folder_audio_trash_oversize_and_slack_archive_are_not_enqueued(watch, changes, monkeypatch):
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"name": "회의.m4a"},
+        {"parents": ["elsewhere"]},
+        {"trashed": True},
+        {"size": "999999999"},
+        {"appProperties": {"dispatch_intake": "existing"}},
+    ],
+)
+def test_other_folder_audio_trash_oversize_and_slack_archive_are_not_enqueued(
+    watch, changes, monkeypatch
+):
     monkeypatch.setattr("members.myeongseok.src.audio_config.enabled", lambda: False)
     archives, api, jobs = watch
     jobs.poll()
@@ -95,7 +115,12 @@ def test_enabled_audio_is_enqueued_with_separate_size_limit(watch, monkeypatch):
     api.files = [file(name="virtual.m4a", size="9000000")]
     poll(jobs)
     with archives.store.connect() as db:
-        assert db.execute("SELECT count(*) FROM slack_intakes WHERE file_id LIKE 'drive:%'").fetchone()[0] == 1
+        assert (
+            db.execute(
+                "SELECT count(*) FROM slack_intakes WHERE file_id LIKE 'drive:%'"
+            ).fetchone()[0]
+            == 1
+        )
 
 
 def test_file_changed_after_receipt_is_blocked(watch):

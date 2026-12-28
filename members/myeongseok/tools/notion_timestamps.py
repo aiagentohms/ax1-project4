@@ -1,4 +1,5 @@
 """프로그램 전용 Notion DB에 등록 시각 표시를 추가하고 기존 빈 시각을 보완한다."""
+
 import argparse
 import json
 

@@ -1,13 +1,14 @@
 """상태 캔버스가 본인에게만 공유되고 중복 생성되지 않는지 검사합니다."""
+
 import asyncio
 
 from members.myeongseok.src.followup_store import Followups
-from members.myeongseok.src.status_canvas import StatusCanvas
+from members.myeongseok.src.registration_worker import register_one
 from members.myeongseok.src.slack_api import SlackFailure
+from members.myeongseok.src.status_canvas import StatusCanvas
 from members.myeongseok.tests.test_drive_archive import archive
 from members.myeongseok.tests.test_live_extraction import live
-from members.myeongseok.tests.test_registration import registration, approved
-from members.myeongseok.src.registration_worker import register_one
+from members.myeongseok.tests.test_registration import approved, registration
 
 
 class Slack:

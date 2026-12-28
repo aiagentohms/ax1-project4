@@ -1,4 +1,5 @@
 """다른 팀원에게는 전송하지 않는 DM 테스트 경계를 검사합니다."""
+
 import asyncio
 import json
 
@@ -9,7 +10,7 @@ from members.myeongseok.src.slack_api import SlackFailure
 from members.myeongseok.src.test_dm import TestDM, messages, notify_test_dm
 from members.myeongseok.tests.test_drive_archive import archive
 from members.myeongseok.tests.test_live_extraction import live
-from members.myeongseok.tests.test_registration import registration, approved
+from members.myeongseok.tests.test_registration import approved, registration
 
 
 class Slack:
@@ -34,10 +35,27 @@ def ready(registration):
 
 def test_groups_by_intended_owner_but_never_mentions_them():
     def item(owner):
-        return {"kind": "action_items", "disposition": "REGISTER",
-                "edited": {"owner": owner, "owner_name": owner, "text": "<!channel> <@UOTHER>", "due": None}}
-    result = messages({"registration_items": [item("UA"), item("UA"), item("UB"),
-        {"kind": "decisions", "disposition": "REGISTER", "edited": {"text": "결정"}}]})
+        return {
+            "kind": "action_items",
+            "disposition": "REGISTER",
+            "edited": {
+                "owner": owner,
+                "owner_name": owner,
+                "text": "<!channel> <@UOTHER>",
+                "due": None,
+            },
+        }
+
+    result = messages(
+        {
+            "registration_items": [
+                item("UA"),
+                item("UA"),
+                item("UB"),
+                {"kind": "decisions", "disposition": "REGISTER", "edited": {"text": "결정"}},
+            ]
+        }
+    )
     assert [owner for owner, _ in result] == ["UA", "UB"]
     assert "2." in result[0][1]
     assert all("실제 담당자에게는 전송하지 않았습니다" in text for _, text in result)
@@ -99,8 +117,11 @@ def test_pending_or_failed_registration_cannot_be_previewed(registration):
 
 
 def test_long_group_is_split_without_exceeding_message_limit():
-    entry = {"kind": "action_items", "disposition": "REGISTER",
-             "edited": {"owner": "UA", "owner_name": "담당자", "text": "가" * 1000}}
+    entry = {
+        "kind": "action_items",
+        "disposition": "REGISTER",
+        "edited": {"owner": "UA", "owner_name": "담당자", "text": "가" * 1000},
+    }
     result = messages({"registration_items": [entry] * 20})
     assert len(result) > 1
     assert all(len(text) <= 3500 for _, text in result)

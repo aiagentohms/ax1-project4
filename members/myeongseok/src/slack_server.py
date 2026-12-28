@@ -1,4 +1,5 @@
 """서명 검증을 거친 Slack 파일 접수와 회의정보 확인 HTTP 서버."""
+
 from __future__ import annotations
 
 import argparse
@@ -10,44 +11,45 @@ from contextlib import asynccontextmanager
 from typing import Any
 from urllib.parse import parse_qs
 
+from dotenv import dotenv_values
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
-from dotenv import dotenv_values
 from starlette.concurrency import run_in_threadpool
 
-from .control import Store
 from .archive_store import ArchiveStore
+from .audio_config import enabled as audio_enabled
+from .audio_config import maximum, supported
+from .audio_store import AudioStore
+from .audio_ui import handle_audio
+from .audio_worker import audio_step, notify_audio
+from .calendar_api import CalendarAPI
+from .control import Store
 from .drive_api import DriveAPI, DriveSettings
+from .drive_watch import DriveWatch, poll_drive, watch_api
 from .drive_worker import archive_one, notify_one
 from .extraction_store import ExtractionStore
 from .extraction_ui import result_modal
 from .extraction_worker import extract_one, notify_extraction
-from .live_extraction import LiveExtraction, LiveExtractor, live_openai_extractor
-from .review_store import Reviews
-from .review_ui import item_modal, final_modal, read_edit, queued_modal
-from .review_worker import review_one, notify_review
-from .service_config import ServiceSettings
-from .notion_api import NotionAPI
-from .calendar_api import CalendarAPI
-from .registration_worker import RegistrationRunner, register_one, notify_registration
-from .test_dm import TestDM, notify_test_dm
 from .followup_store import Followups
-from .followup_worker import FollowupRunner, followup_one
 from .followup_ui import handle as handle_followup
-from .drive_watch import DriveWatch, watch_api, poll_drive
+from .followup_worker import FollowupRunner, followup_one
+from .live_extraction import LiveExtraction, LiveExtractor, live_openai_extractor
+from .notion_api import NotionAPI
+from .registration_worker import RegistrationRunner, notify_registration, register_one
 from .review_operations import ReviewOperations, reassign_modal
-from .status_canvas import StatusCanvas
+from .review_store import Reviews
+from .review_ui import final_modal, item_modal, queued_modal, read_edit
+from .review_worker import notify_review, review_one
+from .service_config import ServiceSettings
 from .slack_api import SlackAPI, SlackFailure, verify_signature
 from .slack_config import SlackSettings
 from .slack_intake import IntakeStore
 from .slack_ui import accepted_modal, meeting_modal, read_details, receipt
-from .workflow import MEMBER, load_api_key
-from .audio_config import supported, maximum, enabled as audio_enabled
-from .audio_store import AudioStore
-from .audio_worker import audio_step, notify_audio
-from .audio_ui import handle_audio
 from .speech_api import SpeechAPI
+from .status_canvas import StatusCanvas
+from .test_dm import TestDM, notify_test_dm
 from .worker_runtime import worker_group
+from .workflow import MEMBER, load_api_key
 
 
 async def quick(function: Any, *args: Any) -> Any:
@@ -74,8 +76,11 @@ async def process_one(intakes: IntakeStore, api: Any, watcher: DriveWatch | None
             file = info.get("file", {})
         filename = file.get("name", "")
         if not isinstance(filename, str) or not supported(filename):
-            await api.call("chat.postMessage", channel=row["channel"],
-                           text="현재 접수는 .txt·.md 전사본만 지원합니다. 녹음 파일은 전사본으로 변환해 올려 주세요.")
+            await api.call(
+                "chat.postMessage",
+                channel=row["channel"],
+                text="현재 접수는 .txt·.md 전사본만 지원합니다. 녹음 파일은 전사본으로 변환해 올려 주세요.",
+            )
             raise ValueError("지원하는 전사본 확장자가 아닙니다.")
         if not 0 < int(file.get("size", 0)) <= maximum(filename):
             raise ValueError("입력 파일 크기 제한을 초과했습니다.")
@@ -85,7 +90,9 @@ async def process_one(intakes: IntakeStore, api: Any, watcher: DriveWatch | None
         message_ts = response.get("ts")
         if not isinstance(message_ts, str):
             raise SlackFailure()
-        await run_in_threadpool(intakes.complete, row["id"], filename, int(file.get("size", 0)), message_ts)
+        await run_in_threadpool(
+            intakes.complete, row["id"], filename, int(file.get("size", 0)), message_ts
+        )
     except SlackFailure as exc:
         await run_in_threadpool(intakes.fail, row, "SlackFailure", exc.retryable)
     except Exception as exc:
@@ -94,10 +101,16 @@ async def process_one(intakes: IntakeStore, api: Any, watcher: DriveWatch | None
     return True
 
 
-def create_app(settings: SlackSettings | None = None, api: Any = None,
-               store: Store | None = None, worker_enabled: bool = True, drive_api: Any = None,
-               extractor: LiveExtractor | None = None, registration_settings: ServiceSettings | None = None,
-               followup_service: FollowupRunner | None = None) -> FastAPI:
+def create_app(
+    settings: SlackSettings | None = None,
+    api: Any = None,
+    store: Store | None = None,
+    worker_enabled: bool = True,
+    drive_api: Any = None,
+    extractor: LiveExtractor | None = None,
+    registration_settings: ServiceSettings | None = None,
+    followup_service: FollowupRunner | None = None,
+) -> FastAPI:
     settings = settings or SlackSettings.load()
     store = store or Store(MEMBER / "data" / "control.sqlite3")
     intakes = IntakeStore(store, settings)
@@ -107,7 +120,13 @@ def create_app(settings: SlackSettings | None = None, api: Any = None,
     audio_jobs = AudioStore(archives)
     speech = SpeechAPI.load() if worker_enabled and audio_enabled() else None
     watcher = None
-    if worker_enabled and (dotenv_values(MEMBER / ".env", interpolate=False).get("DRIVE_WATCH_ENABLED") or "false").lower() == "true":
+    if (
+        worker_enabled
+        and (
+            dotenv_values(MEMBER / ".env", interpolate=False).get("DRIVE_WATCH_ENABLED") or "false"
+        ).lower()
+        == "true"
+    ):
         watcher = DriveWatch(intakes, watch_api())
     if drive_api is None and worker_enabled:
         try:
@@ -117,34 +136,68 @@ def create_app(settings: SlackSettings | None = None, api: Any = None,
             pass
     jobs = ExtractionStore(archives)
     if registration_settings is None and worker_enabled:
-        if (dotenv_values(MEMBER / ".env", interpolate=False).get("REGISTRATION_ENABLED") or "false").lower() == "true":
+        if (
+            dotenv_values(MEMBER / ".env", interpolate=False).get("REGISTRATION_ENABLED") or "false"
+        ).lower() == "true":
             registration_settings = ServiceSettings.load()
     reviews = Reviews(jobs, registration_settings.target() if registration_settings else None)
-    test_dm = (TestDM(store, settings.admin) if worker_enabled and
-        (dotenv_values(MEMBER / ".env", interpolate=False).get("SLACK_TEST_DM_ENABLED") or "false").lower() == "true" else None)
+    test_dm = (
+        TestDM(store, settings.admin)
+        if worker_enabled
+        and (
+            dotenv_values(MEMBER / ".env", interpolate=False).get("SLACK_TEST_DM_ENABLED")
+            or "false"
+        ).lower()
+        == "true"
+        else None
+    )
     review_operations = ReviewOperations(reviews, settings.admin) if test_dm is not None else None
     registration_runner = None
     followup_runner = followup_service
     status_canvas = None
     if registration_settings:
-        registration_runner = RegistrationRunner(reviews.registrations, registration_settings.target(),
-            NotionAPI(registration_settings.notion_token.get_secret_value(), registration_settings.notion_source),
-            CalendarAPI(registration_settings.google_client_id.get_secret_value(),
+        registration_runner = RegistrationRunner(
+            reviews.registrations,
+            registration_settings.target(),
+            NotionAPI(
+                registration_settings.notion_token.get_secret_value(),
+                registration_settings.notion_source,
+            ),
+            CalendarAPI(
+                registration_settings.google_client_id.get_secret_value(),
                 registration_settings.google_client_secret.get_secret_value(),
-                registration_settings.calendar_token.get_secret_value(), registration_settings.calendar_id))
+                registration_settings.calendar_token.get_secret_value(),
+                registration_settings.calendar_id,
+            ),
+        )
         if test_dm is not None:
             followups = Followups(reviews, settings.admin)
-            followup_runner = FollowupRunner(followups, registration_settings.target(),
-                registration_runner.services["notion"], registration_runner.services["calendar"])
-            if (dotenv_values(MEMBER / ".env", interpolate=False).get("SLACK_CANVAS_ENABLED") or "false").lower() == "true":
+            followup_runner = FollowupRunner(
+                followups,
+                registration_settings.target(),
+                registration_runner.services["notion"],
+                registration_runner.services["calendar"],
+            )
+            if (
+                dotenv_values(MEMBER / ".env", interpolate=False).get("SLACK_CANVAS_ENABLED")
+                or "false"
+            ).lower() == "true":
                 status_canvas = StatusCanvas(followups, settings.team)
     if extractor is None and worker_enabled and drive_api is not None:
         try:
             extractor = live_openai_extractor(load_api_key())
         except ValueError:
             pass
-    pipeline = (LiveExtraction(jobs, watcher.api if watcher else drive_api, extractor, store.path.with_name("live_checkpoints.sqlite3"))
-                if drive_api is not None and extractor is not None else None)
+    pipeline = (
+        LiveExtraction(
+            jobs,
+            watcher.api if watcher else drive_api,
+            extractor,
+            store.path.with_name("live_checkpoints.sqlite3"),
+        )
+        if drive_api is not None and extractor is not None
+        else None
+    )
 
     async def input_cycle() -> bool:
         # 원본 다운로드와 LLM 대기는 승인된 업무 반영 워커를 막지 않는다.
@@ -155,8 +208,16 @@ def create_app(settings: SlackSettings | None = None, api: Any = None,
             processed = await archive_one(archives, api, drive_api, watcher) or processed
             processed = await notify_one(archives, api) or processed
             if speech is not None:
-                processed = await run_in_threadpool(audio_step, audio_jobs, speech, drive_api,
-                    watcher.api if watcher else drive_api) or processed
+                processed = (
+                    await run_in_threadpool(
+                        audio_step,
+                        audio_jobs,
+                        speech,
+                        drive_api,
+                        watcher.api if watcher else drive_api,
+                    )
+                    or processed
+                )
                 processed = await notify_audio(audio_jobs, api) or processed
         if pipeline is not None:
             processed = await extract_one(jobs, pipeline) or processed
@@ -197,7 +258,9 @@ def create_app(settings: SlackSettings | None = None, api: Any = None,
         try:
             return await asyncio.wait_for(call_next(request), timeout=2.6)
         except asyncio.TimeoutError:
-            return JSONResponse({"detail": "처리가 지연됐습니다. 다시 시도해 주세요."}, status_code=503)
+            return JSONResponse(
+                {"detail": "처리가 지연됐습니다. 다시 시도해 주세요."}, status_code=503
+            )
 
     async def verified_body(request: Request) -> bytes:
         parts = bytearray()
@@ -206,9 +269,12 @@ def create_app(settings: SlackSettings | None = None, api: Any = None,
             if len(parts) > 1_000_000:
                 raise HTTPException(413, "요청 본문이 너무 큽니다.")
         body = bytes(parts)
-        if not verify_signature(settings.signing_secret.get_secret_value(), body,
-                                request.headers.get("x-slack-request-timestamp", ""),
-                                request.headers.get("x-slack-signature", "")):
+        if not verify_signature(
+            settings.signing_secret.get_secret_value(),
+            body,
+            request.headers.get("x-slack-request-timestamp", ""),
+            request.headers.get("x-slack-signature", ""),
+        ):
             raise HTTPException(401, "Slack 요청을 확인할 수 없습니다.")
         return body
 
@@ -250,15 +316,22 @@ def create_app(settings: SlackSettings | None = None, api: Any = None,
                     return JSONResponse(audio_response)
             if followup_runner is not None:
                 try:
-                    followup_response = await handle_followup(followup_runner.jobs, api, payload, actor)
+                    followup_response = await handle_followup(
+                        followup_runner.jobs, api, payload, actor
+                    )
                 except (SlackFailure, asyncio.TimeoutError):
-                    raise HTTPException(503, "후속 관리 화면을 열지 못했습니다. 다시 열어 주세요.") from None
+                    raise HTTPException(
+                        503, "후속 관리 화면을 열지 못했습니다. 다시 열어 주세요."
+                    ) from None
                 if followup_response is not None:
                     return JSONResponse(followup_response)
             if payload.get("type") == "block_actions":
                 action = payload["actions"][0]
                 if action.get("action_id") in {"review_reassign", "review_reopen"}:
-                    if review_operations is None or payload.get("view", {}).get("callback_id") != "extraction_result":
+                    if (
+                        review_operations is None
+                        or payload.get("view", {}).get("callback_id") != "extraction_result"
+                    ):
                         raise PermissionError("허용된 검토 화면이 아닙니다.")
                     value = json.loads(action["value"])
                     if action["action_id"] == "review_reopen":
@@ -267,15 +340,30 @@ def create_app(settings: SlackSettings | None = None, api: Any = None,
                         snapshot = await quick(reviews.snapshot, value["id"], actor)
                         view = result_modal(job, 0, snapshot)
                     else:
-                        view = await quick(reassign_modal, reviews, value["id"], actor, int(value["version"]))
+                        view = await quick(
+                            reassign_modal, reviews, value["id"], actor, int(value["version"])
+                        )
                         with store.connect() as db:
-                            db.execute("UPDATE human_review_views SET view_id=? WHERE nonce=?", (payload["view"]["id"], view["private_metadata"]))
-                    await asyncio.wait_for(api.call("views.update", view_id=payload["view"]["id"], hash=payload["view"]["hash"], view=view), 1.5)
+                            db.execute(
+                                "UPDATE human_review_views SET view_id=? WHERE nonce=?",
+                                (payload["view"]["id"], view["private_metadata"]),
+                            )
+                    await asyncio.wait_for(
+                        api.call(
+                            "views.update",
+                            view_id=payload["view"]["id"],
+                            hash=payload["view"]["hash"],
+                            view=view,
+                        ),
+                        1.5,
+                    )
                     return JSONResponse({"ok": True})
                 if action.get("action_id") == "extraction_view":
                     channel = payload.get("channel", {}).get("id")
-                    if ((channel is not None and channel != settings.channel)
-                            or (channel is None and payload.get("view", {}).get("callback_id") != "extraction_result")):
+                    if (channel is not None and channel != settings.channel) or (
+                        channel is None
+                        and payload.get("view", {}).get("callback_id") != "extraction_result"
+                    ):
                         raise HTTPException(403, "허용된 결과 화면이 아닙니다.")
                     value = json.loads(action["value"])
                     job = await quick(jobs.can_view, value["id"], actor)
@@ -284,26 +372,58 @@ def create_app(settings: SlackSettings | None = None, api: Any = None,
                     try:
                         if payload.get("view", {}).get("callback_id") == "extraction_result":
                             # https://docs.slack.dev/reference/methods/views.update/
-                            await asyncio.wait_for(api.call("views.update", view_id=payload["view"]["id"],
-                                hash=payload["view"]["hash"], view=view), timeout=1.5)
+                            await asyncio.wait_for(
+                                api.call(
+                                    "views.update",
+                                    view_id=payload["view"]["id"],
+                                    hash=payload["view"]["hash"],
+                                    view=view,
+                                ),
+                                timeout=1.5,
+                            )
                         else:
-                            await asyncio.wait_for(api.call("views.open", trigger_id=payload["trigger_id"], view=view), timeout=1.5)
+                            await asyncio.wait_for(
+                                api.call("views.open", trigger_id=payload["trigger_id"], view=view),
+                                timeout=1.5,
+                            )
                     except (SlackFailure, asyncio.TimeoutError):
-                        raise HTTPException(503, "결과창을 열지 못했습니다. 버튼을 다시 눌러 주세요.") from None
+                        raise HTTPException(
+                            503, "결과창을 열지 못했습니다. 버튼을 다시 눌러 주세요."
+                        ) from None
                     return JSONResponse({"ok": True})
                 if action.get("action_id") in {"review_edit", "review_final"}:
                     if payload.get("view", {}).get("callback_id") != "extraction_result":
                         raise HTTPException(403, "허용된 검토 화면이 아닙니다.")
                     value = json.loads(action["value"])
                     mode = "item" if action["action_id"] == "review_edit" else "final"
-                    nonce, snapshot = await quick(reviews.open_form, value["id"], actor,
-                        int(value["version"]), mode, payload["view"]["id"], value.get("position"))
-                    view = item_modal(snapshot, int(value["position"]), nonce) if mode == "item" else final_modal(snapshot, nonce)
+                    nonce, snapshot = await quick(
+                        reviews.open_form,
+                        value["id"],
+                        actor,
+                        int(value["version"]),
+                        mode,
+                        payload["view"]["id"],
+                        value.get("position"),
+                    )
+                    view = (
+                        item_modal(snapshot, int(value["position"]), nonce)
+                        if mode == "item"
+                        else final_modal(snapshot, nonce)
+                    )
                     try:
-                        await asyncio.wait_for(api.call("views.update", view_id=payload["view"]["id"],
-                            hash=payload["view"]["hash"], view=view), timeout=1.5)
+                        await asyncio.wait_for(
+                            api.call(
+                                "views.update",
+                                view_id=payload["view"]["id"],
+                                hash=payload["view"]["hash"],
+                                view=view,
+                            ),
+                            timeout=1.5,
+                        )
                     except (SlackFailure, asyncio.TimeoutError):
-                        raise HTTPException(503, "검토창을 열지 못했습니다. 결과를 다시 열어 주세요.") from None
+                        raise HTTPException(
+                            503, "검토창을 열지 못했습니다. 결과를 다시 열어 주세요."
+                        ) from None
                     return JSONResponse({"ok": True})
                 if action.get("action_id") != "intake_info":
                     return JSONResponse({"ok": True})
@@ -315,54 +435,112 @@ def create_app(settings: SlackSettings | None = None, api: Any = None,
                 view = meeting_modal(row, members, settings.project)
                 try:
                     # trigger_id는 3초 후 만료하므로 대기 큐에 넣지 않습니다.
-                    result = await asyncio.wait_for(api.call("views.open", trigger_id=payload["trigger_id"], view=view), timeout=1.5)
+                    result = await asyncio.wait_for(
+                        api.call("views.open", trigger_id=payload["trigger_id"], view=view),
+                        timeout=1.5,
+                    )
                 except (SlackFailure, asyncio.TimeoutError):
-                    raise HTTPException(503, "입력창을 열지 못했습니다. 버튼을 다시 눌러 주세요.") from None
-                await quick(intakes.save_view, result["view"]["id"], row["id"], actor, row["version"])
+                    raise HTTPException(
+                        503, "입력창을 열지 못했습니다. 버튼을 다시 눌러 주세요."
+                    ) from None
+                await quick(
+                    intakes.save_view, result["view"]["id"], row["id"], actor, row["version"]
+                )
                 return JSONResponse({"ok": True})
-            if payload.get("type") == "view_submission" and payload["view"].get("callback_id") == "review_reassign":
+            if (
+                payload.get("type") == "view_submission"
+                and payload["view"].get("callback_id") == "review_reassign"
+            ):
                 if review_operations is None:
                     raise PermissionError("교체 기능이 활성화되지 않았습니다.")
                 view = payload["view"]
                 try:
                     with store.connect() as db:
-                        bound = reviews.bound_view(db, view["private_metadata"], view["id"], actor, "reassign")
-                    selected = view["state"]["values"]["approver"]["value"]["selected_option"]["value"]
-                    await quick(review_operations.reassign, bound["intake"], actor, bound["version"], selected)
+                        bound = reviews.bound_view(
+                            db, view["private_metadata"], view["id"], actor, "reassign"
+                        )
+                    selected = view["state"]["values"]["approver"]["value"]["selected_option"][
+                        "value"
+                    ]
+                    await quick(
+                        review_operations.reassign,
+                        bound["intake"],
+                        actor,
+                        bound["version"],
+                        selected,
+                    )
                     return JSONResponse({"response_action": "clear"})
                 except ValueError:
-                    return JSONResponse({"response_action": "errors", "errors": {"approver": "새 승인 권한과 최신 검토 화면을 확인해 주세요."}})
-            if payload.get("type") == "view_submission" and payload["view"].get("callback_id") in {"review_item", "review_final"}:
+                    return JSONResponse(
+                        {
+                            "response_action": "errors",
+                            "errors": {
+                                "approver": "새 승인 권한과 최신 검토 화면을 확인해 주세요."
+                            },
+                        }
+                    )
+            if payload.get("type") == "view_submission" and payload["view"].get("callback_id") in {
+                "review_item",
+                "review_final",
+            }:
                 view = payload["view"]
                 mode = view["callback_id"]
                 try:
                     if mode == "review_item":
                         edit = read_edit(view["state"]["values"])
-                        intake = await quick(reviews.save_item, view["private_metadata"], view["id"], actor, edit)
+                        intake = await quick(
+                            reviews.save_item, view["private_metadata"], view["id"], actor, edit
+                        )
                         job = await quick(jobs.can_view, intake, actor)
                         snapshot = await quick(reviews.snapshot, intake, actor)
                         response_view = result_modal(job, 0, snapshot)
                     else:
-                        selection = view["state"]["values"]["confirm"]["value"].get("selected_option") or {}
+                        selection = (
+                            view["state"]["values"]["confirm"]["value"].get("selected_option") or {}
+                        )
                         if selection.get("value") not in {"approve", "reject"}:
                             raise ValueError("최종 승인 확인을 선택해 주세요.")
-                        intake = await quick(reviews.queue_approval, view["private_metadata"], view["id"], actor, selection["value"])
+                        intake = await quick(
+                            reviews.queue_approval,
+                            view["private_metadata"],
+                            view["id"],
+                            actor,
+                            selection["value"],
+                        )
                         snapshot = await quick(reviews.snapshot, intake, actor)
                         response_view = queued_modal(bool(snapshot.get("execution_status")))
                         if selection["value"] == "reject":
-                            response_view["blocks"][0]["text"]["text"] = "전체 등록 거절 요청을 저장했습니다. 영속 결정 처리 후 안내하며 업무는 등록하지 않습니다."
+                            response_view["blocks"][0]["text"]["text"] = (
+                                "전체 등록 거절 요청을 저장했습니다. 영속 결정 처리 후 안내하며 업무는 등록하지 않습니다."
+                            )
                     return JSONResponse({"response_action": "update", "view": response_view})
                 except (ValueError, KeyError, TypeError):
-                    return JSONResponse({"response_action": "errors", "errors": {
-                        "disposition" if mode == "review_item" else "confirm":
-                        "항목·담당자·기한·최신 화면 여부를 확인해 주세요. 이미 수정·승인했다면 결과를 다시 열어 주세요."}})
-            if payload.get("type") == "view_submission" and payload["view"].get("callback_id") == "meeting_intake":
+                    return JSONResponse(
+                        {
+                            "response_action": "errors",
+                            "errors": {
+                                "disposition"
+                                if mode == "review_item"
+                                else "confirm": "항목·담당자·기한·최신 화면 여부를 확인해 주세요. 이미 수정·승인했다면 결과를 다시 열어 주세요."
+                            },
+                        }
+                    )
+            if (
+                payload.get("type") == "view_submission"
+                and payload["view"].get("callback_id") == "meeting_intake"
+            ):
                 try:
                     details = read_details(payload["view"]["state"]["values"])
                     await quick(intakes.submit, payload["view"]["id"], actor, details)
                 except (ValueError, KeyError, TypeError):
-                    return JSONResponse({"response_action": "errors", "errors": {
-                        "attendees": "필수 항목과 프로젝트 명단·결정권자·승인자를 확인해 주세요."}})
+                    return JSONResponse(
+                        {
+                            "response_action": "errors",
+                            "errors": {
+                                "attendees": "필수 항목과 프로젝트 명단·결정권자·승인자를 확인해 주세요."
+                            },
+                        }
+                    )
                 return JSONResponse(accepted_modal())
             return JSONResponse({"ok": True})
         except PermissionError:

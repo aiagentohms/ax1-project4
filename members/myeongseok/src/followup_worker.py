@@ -1,4 +1,5 @@
 """사람이 요청한 업무 상태·배정 변경과 제한 재시도 및 역순 보상."""
+
 from __future__ import annotations
 
 import hashlib
@@ -26,8 +27,10 @@ class FollowupRunner:
             after["calendar_id"] = hashlib.sha256((row["id"] + ":calendar").encode()).hexdigest()
             row["new_calendar"] = after["calendar_id"]
             with self.jobs.store.connect() as db:
-                db.execute("UPDATE task_changes SET after=?,new_calendar=? WHERE id=?",
-                           (json.dumps(after, ensure_ascii=False), after["calendar_id"], row["id"]))
+                db.execute(
+                    "UPDATE task_changes SET after=?,new_calendar=? WHERE id=?",
+                    (json.dumps(after, ensure_ascii=False), after["calendar_id"], row["id"]),
+                )
         try:
             # 복구 중에는 이 실행에서 이미 성공했을 수 있는 단계를 다시 조회합니다.
             self.notion.apply_task(after, before)
@@ -38,8 +41,10 @@ class FollowupRunner:
                 self.jobs.finish(row, "MANUAL_REQUIRED", "RemoteConflict")
             elif exc.retryable and row["attempts"] < 4:
                 with self.jobs.store.connect() as db:
-                    db.execute("UPDATE task_changes SET status='RETRY',lease=0,due=? WHERE id=?",
-                               (time.time() + 30 * 2 ** (row["attempts"] - 1), row["id"]))
+                    db.execute(
+                        "UPDATE task_changes SET status='RETRY',lease=0,due=? WHERE id=?",
+                        (time.time() + 30 * 2 ** (row["attempts"] - 1), row["id"]),
+                    )
             elif exc.uncertain:
                 self.jobs.finish(row, "MANUAL_REQUIRED", "RemoteOutcomeUnknown")
             else:

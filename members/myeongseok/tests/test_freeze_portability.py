@@ -1,4 +1,5 @@
 """체크아웃의 줄바꿈 차이와 실제 내용 수정을 구분합니다."""
+
 import hashlib
 
 import pytest

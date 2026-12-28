@@ -1,18 +1,19 @@
 """알림 시각·승인자 교체·보류 재심사의 중복 등록 경계를 검사합니다."""
+
 import asyncio
 import json
 
 import pytest
 
+from members.myeongseok.src.registration_worker import register_one
 from members.myeongseok.src.review_operations import ReviewOperations
 from members.myeongseok.src.review_store import Reviews
 from members.myeongseok.src.review_worker import review_one
-from members.myeongseok.src.registration_worker import register_one
 from members.myeongseok.src.test_dm import TestDM
 from members.myeongseok.tests.test_drive_archive import archive
+from members.myeongseok.tests.test_human_review import queue, save
 from members.myeongseok.tests.test_live_extraction import live
-from members.myeongseok.tests.test_registration import registration, TARGET
-from members.myeongseok.tests.test_human_review import save, queue
+from members.myeongseok.tests.test_registration import TARGET, registration
 
 
 def setup_ops(registration):
@@ -61,7 +62,10 @@ def test_admin_reassign_invalidates_old_actor_and_resets_reminder_clock(registra
     assert ops.tick(7599) == 0
     assert ops.tick(7600) == 1
     with ops.store.connect() as db:
-        assert db.execute("SELECT status FROM test_dm_outbox ORDER BY rowid").fetchone()[0] == "CANCELLED"
+        assert (
+            db.execute("SELECT status FROM test_dm_outbox ORDER BY rowid").fetchone()[0]
+            == "CANCELLED"
+        )
 
 
 def test_unregistered_approver_and_nonadmin_reassignment_are_rejected(registration):
@@ -79,7 +83,9 @@ def test_reopening_held_items_never_reregisters_prior_success(registration):
     result = json.loads(job["result"])
     result["extraction"]["action_items"] *= 2
     with reviews.store.connect() as db:
-        db.execute("UPDATE live_extractions SET result=? WHERE intake=?", (json.dumps(result), intake))
+        db.execute(
+            "UPDATE live_extractions SET result=? WHERE intake=?", (json.dumps(result), intake)
+        )
     save(reviews, intake, position=1, disposition="HOLD")
     queue(reviews, intake)
     asyncio.run(review_one(reviews))

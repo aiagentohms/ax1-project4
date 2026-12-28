@@ -1,4 +1,5 @@
 """운영 추출은 원문 구간 번호를 선택하고 인용문은 코드가 원문에서 복사한다."""
+
 from __future__ import annotations
 
 import re
@@ -20,13 +21,19 @@ class EvidenceMismatchError(ValueError):
 
 
 class ReferenceAction(ActionItem):
-    evidence: list[SourceID] = Field(min_length=1, max_length=4,
-        description="근거 원문 구간의 id 목록. 문장을 작성하지 말고 제공된 id만 선택")
+    evidence: list[SourceID] = Field(
+        min_length=1,
+        max_length=4,
+        description="근거 원문 구간의 id 목록. 문장을 작성하지 말고 제공된 id만 선택",
+    )
 
 
 class ReferenceNote(Note):
-    evidence: list[SourceID] = Field(min_length=1, max_length=4,
-        description="근거 원문 구간의 id 목록. 문장을 작성하지 말고 제공된 id만 선택")
+    evidence: list[SourceID] = Field(
+        min_length=1,
+        max_length=4,
+        description="근거 원문 구간의 id 목록. 문장을 작성하지 말고 제공된 id만 선택",
+    )
 
 
 class ReferenceExtraction(BaseModel):
@@ -70,7 +77,9 @@ def resolve_evidence(raw: str, transcript: str) -> dict[str, Any]:
     for group in (result["action_items"], result["decisions"], result["open_items"]):
         for item in group:
             references = item["evidence"]
-            if len(references) != len(set(references)) or any(ref not in sources for ref in references):
+            if len(references) != len(set(references)) or any(
+                ref not in sources for ref in references
+            ):
                 raise EvidenceReferenceError("근거 원문 구간 번호를 확인할 수 없습니다.")
             # 선택한 근거는 원문 순서로 표시하고 최종 원문 일치 검사도 별도로 유지한다.
             item["evidence"] = "\n".join(sources[ref] for ref in sorted(references))

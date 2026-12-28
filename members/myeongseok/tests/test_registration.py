@@ -1,4 +1,5 @@
 """새 승인만 외부 반영하고 부분 실패를 역순 복구하는 경계를 검사합니다."""
+
 from __future__ import annotations
 
 import asyncio
@@ -11,14 +12,18 @@ import pytest
 from members.myeongseok.src.calendar_api import CalendarAPI
 from members.myeongseok.src.extraction_worker import extract_one
 from members.myeongseok.src.notion_api import NotionAPI
-from members.myeongseok.src.registration_worker import RegistrationRunner, register_one, notify_registration
+from members.myeongseok.src.registration_worker import (
+    RegistrationRunner,
+    notify_registration,
+    register_one,
+)
 from members.myeongseok.src.review_store import Reviews
 from members.myeongseok.src.review_ui import final_modal
 from members.myeongseok.src.review_worker import review_one
 from members.myeongseok.src.service_config import ServiceFailure, ServiceSettings
 from members.myeongseok.tests.test_drive_archive import archive
+from members.myeongseok.tests.test_human_review import queue, save
 from members.myeongseok.tests.test_live_extraction import live
-from members.myeongseok.tests.test_human_review import save, queue
 
 SOURCE = "11111111-1111-4111-8111-111111111111"
 PAGE = "22222222-2222-4222-8222-222222222222"
@@ -160,7 +165,9 @@ def test_multiple_items_compensate_in_reverse_order(registration):
     result = json.loads(reviews.jobs.get(intake)["result"])
     result["extraction"]["action_items"] *= 2
     with reviews.store.connect() as db:
-        db.execute("UPDATE live_extractions SET result=? WHERE intake=?", (json.dumps(result), intake))
+        db.execute(
+            "UPDATE live_extractions SET result=? WHERE intake=?", (json.dumps(result), intake)
+        )
     save(reviews, intake, 0)
     save(reviews, intake, 1)
     queue(reviews, intake)
@@ -176,7 +183,10 @@ def test_multiple_items_compensate_in_reverse_order(registration):
     asyncio.run(register_one(runner))
     asyncio.run(register_one(runner))
     assert [entry[1:] for entry in trace if entry[0] == "undo"] == [
-        ("notion", "notion2"), ("calendar", "calendar1"), ("notion", "notion1")]
+        ("notion", "notion2"),
+        ("calendar", "calendar1"),
+        ("notion", "notion1"),
+    ]
 
 
 def test_notion_response_loss_reconciles_without_duplicate_create(registration):
@@ -268,9 +278,13 @@ def test_slack_notice_failure_never_rolls_back_success(registration):
     asyncio.run(register_one(runner))
     slack.notice_fails = True
     for _ in range(4):
-        asyncio.run(notify_registration(reviews.registrations, reviews.jobs.archives.intakes, slack))
+        asyncio.run(
+            notify_registration(reviews.registrations, reviews.jobs.archives.intakes, slack)
+        )
         due_now(reviews.registrations)
-    assert not asyncio.run(notify_registration(reviews.registrations, reviews.jobs.archives.intakes, slack))
+    assert not asyncio.run(
+        notify_registration(reviews.registrations, reviews.jobs.archives.intakes, slack)
+    )
     assert reviews.registrations.get(approval)["status"] == "SUCCEEDED"
     assert notion.creations == calendar.creations == 1
     assert notion.data and calendar.data
@@ -287,10 +301,20 @@ def test_notion_timeout_does_not_recreate_missing_record(monkeypatch):
         posts.append(request)
         raise httpx.ReadTimeout("private data", request=request)
 
-    monkeypatch.setattr(httpx, "Client", lambda **kw: original(**kw, transport=httpx.MockTransport(handler)))
+    monkeypatch.setattr(
+        httpx, "Client", lambda **kw: original(**kw, transport=httpx.MockTransport(handler))
+    )
     api = NotionAPI("fake-secret", SOURCE)
-    item = {"key": "a" * 64, "text": "가상 업무", "kind_label": "할 일", "owner": "U1", "owner_name": "명석",
-            "due": None, "evidence": "가상 근거", "intake": "meeting"}
+    item = {
+        "key": "a" * 64,
+        "text": "가상 업무",
+        "kind_label": "할 일",
+        "owner": "U1",
+        "owner_name": "명석",
+        "due": None,
+        "evidence": "가상 근거",
+        "intake": "meeting",
+    }
     with pytest.raises(ServiceFailure):
         api.ensure(item, True)
     with pytest.raises(ServiceFailure):
@@ -312,10 +336,18 @@ def test_calendar_uses_fixed_event_id_and_exclusive_all_day_end(monkeypatch):
         saved.update(body)
         return httpx.Response(200, json=body)
 
-    monkeypatch.setattr(httpx, "Client", lambda **kw: original(**kw, transport=httpx.MockTransport(handler)))
+    monkeypatch.setattr(
+        httpx, "Client", lambda **kw: original(**kw, transport=httpx.MockTransport(handler))
+    )
     api = CalendarAPI("id", "secret", "refresh", TARGET["calendar_id"])
     api.credentials = SimpleNamespace(valid=True, token="fake-access")
-    item = {"key": "a" * 64, "text": "가상 업무", "owner_name": "명석", "due": "2026-12-31", "evidence": "가상 근거"}
+    item = {
+        "key": "a" * 64,
+        "text": "가상 업무",
+        "owner_name": "명석",
+        "due": "2026-12-31",
+        "evidence": "가상 근거",
+    }
     api.ensure(item, True)
     api.ensure(item, False)
     assert len(posts) == 1

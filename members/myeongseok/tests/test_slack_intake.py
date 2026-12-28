@@ -1,4 +1,5 @@
 """실제 Slack 없이 서명·접수·입력창·권한 경계를 검사합니다."""
+
 from __future__ import annotations
 
 import asyncio
@@ -33,7 +34,10 @@ class FakeSlack:
         if self.fail:
             raise SlackFailure(retryable=True)
         if method == "files.info":
-            return {"ok": True, "file": {"name": self.filename, "size": 100, "is_external": self.external}}
+            return {
+                "ok": True,
+                "file": {"name": self.filename, "size": 100, "is_external": self.external},
+            }
         if method == "chat.postMessage":
             return {"ok": True, "ts": "123.456"}
         if method == "views.open":
@@ -43,24 +47,43 @@ class FakeSlack:
 
 def headers(body: bytes, timestamp: str | None = None) -> dict[str, str]:
     timestamp = timestamp or str(int(time.time()))
-    signature = "v0=" + hmac.new(b"test-signing", b"v0:" + timestamp.encode() + b":" + body, hashlib.sha256).hexdigest()
+    signature = (
+        "v0="
+        + hmac.new(
+            b"test-signing", b"v0:" + timestamp.encode() + b":" + body, hashlib.sha256
+        ).hexdigest()
+    )
     return {"x-slack-request-timestamp": timestamp, "x-slack-signature": signature}
 
 
-def event(event_id: str = "E1", file: str = "F1", channel: str = "CINTAKE", user: str = "UADMIN") -> dict[str, Any]:
-    return {"type": "event_callback", "team_id": "TTEST", "event_id": event_id,
-            "event": {"type": "file_shared", "file_id": file, "channel_id": channel, "user_id": user}}
+def event(
+    event_id: str = "E1", file: str = "F1", channel: str = "CINTAKE", user: str = "UADMIN"
+) -> dict[str, Any]:
+    return {
+        "type": "event_callback",
+        "team_id": "TTEST",
+        "event_id": event_id,
+        "event": {"type": "file_shared", "file_id": file, "channel_id": channel, "user_id": user},
+    }
 
 
 def post(client: TestClient, path: str, payload: dict[str, Any], interaction: bool = False):
-    body = (urlencode({"payload": json.dumps(payload)}) if interaction else json.dumps(payload)).encode()
+    body = (
+        urlencode({"payload": json.dumps(payload)}) if interaction else json.dumps(payload)
+    ).encode()
     return client.post(path, content=body, headers=headers(body))
 
 
 @pytest.fixture
 def setup(tmp_path: Path):
-    settings = SlackSettings(bot_token="xoxb-test", signing_secret="test-signing", team="TTEST",
-                             channel="CINTAKE", admin="UADMIN", project="test")
+    settings = SlackSettings(
+        bot_token="xoxb-test",
+        signing_secret="test-signing",
+        team="TTEST",
+        channel="CINTAKE",
+        admin="UADMIN",
+        project="test",
+    )
     store = Store(tmp_path / "control.sqlite3")
     api = FakeSlack()
     app = create_app(settings, api, store, worker_enabled=False)
@@ -80,31 +103,60 @@ def prepare(setup):
 
 
 def open_payload(intake: str, actor: str = "UADMIN") -> dict[str, Any]:
-    return {"type": "block_actions", "team": {"id": "TTEST"}, "channel": {"id": "CINTAKE"},
-            "user": {"id": actor}, "trigger_id": "trigger-test",
-            "actions": [{"action_id": "intake_info", "value": json.dumps({"id": intake, "version": 1})}]}
+    return {
+        "type": "block_actions",
+        "team": {"id": "TTEST"},
+        "channel": {"id": "CINTAKE"},
+        "user": {"id": actor},
+        "trigger_id": "trigger-test",
+        "actions": [
+            {"action_id": "intake_info", "value": json.dumps({"id": intake, "version": 1})}
+        ],
+    }
 
 
 def submit_payload(actor: str = "UADMIN") -> dict[str, Any]:
     def multi(*names: str) -> dict[str, Any]:
         return {"value": {"selected_options": [{"value": name} for name in names]}}
 
-    return {"type": "view_submission", "team": {"id": "TTEST"}, "user": {"id": actor},
-            "view": {"id": "VTEST", "callback_id": "meeting_intake", "state": {"values": {
-                "title": {"value": {"value": "가상 회의"}}, "date": {"value": {"selected_date": "2026-12-23"}},
-                "attendees": multi("UADMIN", "UOTHER"), "decision_makers": multi("UADMIN"),
-                "candidates": multi("UAPPROVER"), "unlinked_candidates": {"value": {"value": "추가 후보"}},
-                "approver": {"value": {"selected_option": {"value": "UAPPROVER"}}},
-            }}}}
+    return {
+        "type": "view_submission",
+        "team": {"id": "TTEST"},
+        "user": {"id": actor},
+        "view": {
+            "id": "VTEST",
+            "callback_id": "meeting_intake",
+            "state": {
+                "values": {
+                    "title": {"value": {"value": "가상 회의"}},
+                    "date": {"value": {"selected_date": "2026-12-23"}},
+                    "attendees": multi("UADMIN", "UOTHER"),
+                    "decision_makers": multi("UADMIN"),
+                    "candidates": multi("UAPPROVER"),
+                    "unlinked_candidates": {"value": {"value": "추가 후보"}},
+                    "approver": {"value": {"selected_option": {"value": "UAPPROVER"}}},
+                }
+            },
+        },
+    }
 
 
 def test_signature_valid_and_tampering_rejected():
     body = b'{"hello":"world"}'
     signed = headers(body)
-    assert verify_signature("test-signing", body, signed["x-slack-request-timestamp"], signed["x-slack-signature"])
-    assert not verify_signature("test-signing", body + b"x", signed["x-slack-request-timestamp"], signed["x-slack-signature"])
+    assert verify_signature(
+        "test-signing", body, signed["x-slack-request-timestamp"], signed["x-slack-signature"]
+    )
+    assert not verify_signature(
+        "test-signing",
+        body + b"x",
+        signed["x-slack-request-timestamp"],
+        signed["x-slack-signature"],
+    )
     old = headers(body, str(int(time.time()) - 301))
-    assert not verify_signature("test-signing", body, old["x-slack-request-timestamp"], old["x-slack-signature"])
+    assert not verify_signature(
+        "test-signing", body, old["x-slack-request-timestamp"], old["x-slack-signature"]
+    )
     assert not verify_signature("test-signing", body, "abc", "invalid")
 
 
@@ -154,9 +206,18 @@ def test_modal_contains_roles_and_no_guessed_meeting_date(setup):
     method, params = api.calls[-1]
     assert method == "views.open"
     fields = {block["block_id"]: block for block in params["view"]["blocks"] if "block_id" in block}
-    assert {"attendees", "decision_makers", "candidates", "unlinked_candidates", "approver"} <= fields.keys()
+    assert {
+        "attendees",
+        "decision_makers",
+        "candidates",
+        "unlinked_candidates",
+        "approver",
+    } <= fields.keys()
     assert "initial_date" not in fields["date"]["element"]
-    assert {option["value"] for option in fields["approver"]["element"]["options"]} == {"UADMIN", "UAPPROVER"}
+    assert {option["value"] for option in fields["approver"]["element"]["options"]} == {
+        "UADMIN",
+        "UAPPROVER",
+    }
 
 
 def test_meeting_submit_is_approved_once_without_processing(setup):
@@ -172,20 +233,31 @@ def test_meeting_submit_is_approved_once_without_processing(setup):
     assert details["date"] == "2026-12-23" and details["candidates"] == ["UAPPROVER"]
     assert "UAPPROVER" not in details["attendees"]
     with intakes.store.connect() as db:
-        assert db.execute("SELECT COUNT(*) FROM audit WHERE action='ARCHIVE_ANALYSIS_APPROVED'").fetchone()[0] == 1
-    assert not any(method not in {"files.info", "chat.postMessage", "views.open"} for method, _ in api.calls)
+        assert (
+            db.execute(
+                "SELECT COUNT(*) FROM audit WHERE action='ARCHIVE_ANALYSIS_APPROVED'"
+            ).fetchone()[0]
+            == 1
+        )
+    assert not any(
+        method not in {"files.info", "chat.postMessage", "views.open"} for method, _ in api.calls
+    )
 
 
 def test_wrong_actor_cannot_open_or_submit(setup):
     intake = prepare(setup)
     client, intakes, _ = setup
-    assert post(client, "/slack/interactions", open_payload(intake, "UOTHER"), True).status_code == 403
+    assert (
+        post(client, "/slack/interactions", open_payload(intake, "UOTHER"), True).status_code == 403
+    )
     post(client, "/slack/interactions", open_payload(intake), True)
     assert post(client, "/slack/interactions", submit_payload("UOTHER"), True).status_code == 403
     assert intakes.get(intake)["status"] == "WAITING_INFO"
 
 
-@pytest.mark.parametrize("kind", ["unregistered", "nonattendee_decider", "not_approver", "missing_date"])
+@pytest.mark.parametrize(
+    "kind", ["unregistered", "nonattendee_decider", "not_approver", "missing_date"]
+)
 def test_invalid_form_keeps_pending(setup, kind):
     intake = prepare(setup)
     client, intakes, _ = setup
