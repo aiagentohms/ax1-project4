@@ -1,6 +1,7 @@
 """등록: 승인된 초안을 쓰기 목록으로 펴고, 대장에 적으면서 하나씩 쓴다."""
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -25,7 +26,7 @@ class Step:
 
 
 class Tool(Protocol):
-    """바깥 서비스 하나. 다음 묶음의 Notion · Calendar · Slack 도구가 이 모양을 따른다."""
+    """바깥 서비스 하나. notion · gcal · slack_notice 의 도구와 가짜 도구가 모두 이 모양이다."""
 
     def check(self) -> None:
         """쓸 준비가 됐는지 읽기만 해서 본다. 안 됐으면 Refused 나 Unclear."""
@@ -43,25 +44,69 @@ _KINDS = {
     "meeting": ("calendar", "create", "공통 캘린더의 회의"),
     "due": ("calendar", "create", "담당자 캘린더의 기한"),
     "notice": ("slack", "notify", "담당자 알림"),
+    "handover": ("slack", "notify", "승인자가 할 일"),
 }
 
 
-def build_plan(run_id: str, meeting: dict, draft: dict) -> list[Step]:
-    """승인된 초안에서 쓸 것 전부를 순서대로 편다."""
+def build_plan(run_id: str, state: dict) -> list[Step]:
+    """그래프 상태의 초안에서 쓸 것 전부를 순서대로 편다."""
+    meeting, draft = state["meeting"], state["draft"]
+    contacts, absent, approval = state.get("contacts") or {}, state.get("absent_recipients") or [], state.get("approval") or {}
+
     def step(kind: str, n: int, **data) -> Step:
         tool, action, _ = _KINDS[kind]
         return Step(f"{run_id}:{kind}:{n}", tool, kind, action, {"meeting": meeting, **data})
 
     items = list(enumerate(draft["action_items"], 1))
-    owners = dict.fromkeys(i["owner"] for _, i in items if i["owner"])
+    people = [
+        {"name": o, "contact": contacts.get(o), "absent": o in absent, "items": [i for _, i in items if i["owner"] == o]}
+        for o in dict.fromkeys(i["owner"] for _, i in items if i["owner"])
+    ]
+    
+    direct = [p for p in people if (p["contact"] or "").startswith(("U", "W"))]
+    others = [p for p in people if p not in direct]
+    #: 승인자에게는 할 일을 한 통에 모은다: 본인이 맡은 일 · 직접 전할 사람 · 담당자를 정할 일. 맡은 일뿐이면 다른 담당자와 같은 알림이면 된다.
+    approver, unowned = approval.get("approver"), [i for _, i in items if not i["owner"]]
+    mine = [p for p in direct if p["contact"] == approver] if others or unowned else []
     return [
-        step("minutes", 1, draft=draft),
+        step("minutes", 1, draft=draft, approved_at=approval.get("decided_at")),
         *(step("task", n, item=i) for n, i in items),
         step("meeting", 1),
         *(step("due", n, item=i) for n, i in items if i["owner"] and i["due"]),
-        #: 지금은 담당자마다 알림 하나다. Slack 으로 직접 알릴 수 있는 사람과 없는 사람을 나누는 것(D-032)은 뒤 묶음에서 한다.
-        *(step("notice", n, owner=o, items=[i for _, i in items if i["owner"] == o]) for n, o in enumerate(owners, 1)),
+        *(step("notice", n, to=p["contact"], people=[p], approver=approver) for n, p in enumerate((p for p in direct if p not in mine), 1)),
+        *([step("handover", 1, to=approver, people=others, mine=mine, unowned=unowned)] if others or unowned else []),
     ]
+
+
+def minutes_key(step: Step) -> str:
+    """이 쓰기와 같은 실행의 회의록 항목 키. ids 에서 회의록 ID 를 꺼낼 때 쓴다."""
+    return step.key.split(":")[0] + ":minutes:1"
+
+
+def count(steps: list[Step]) -> dict[str, int]:
+    """종류마다 몇 건인가. 알림 둘은 메시지 수가 아니라 사람 수로, 담당자를 정할 일은 따로 센다."""
+    counts = Counter()
+    for s in steps:
+        counts[s.kind] += len(s.data["people"]) if s.tool == "slack" else 1
+        counts["notice"] += len(s.data.get("mine", []))
+        counts["unowned"] += len(s.data.get("unowned", []))
+    return {kind: n for kind, n in counts.items() if n}
+
+
+def outcome(run_id: str, state: dict, rows: list[dict]) -> dict:
+    """끝 안내에 적을 것. 계획이 아니라 대장에 "끝남" 으로 적힌 것만 센다."""
+    done = {r["item_key"]: r["external_id"] for r in rows if r["state"] == "done"}
+    plan = build_plan(run_id, state)
+    left = [s for s in plan if s.key not in done]
+    counts = count(plan)
+    return {
+        "counts": count([s for s in plan if s.key in done]),
+        "off_calendar": counts.get("task", 0) - counts.get("due", 0),
+        "minutes_id": done.get(f"{run_id}:minutes:1"),
+        #: 등록은 다 됐는데 알림만 남았으면 그 사람들의 이름. 등록이 남았으면 비운다.
+        "untold": [who for s in left for who in _told(s)] if all(s.tool == "slack" for s in left) else [],
+        "dry": any(i.startswith(_DRY) for i in done.values()),
+    }
 
 
 class Registrar:
@@ -86,13 +131,13 @@ class Registrar:
         """kinds 에 드는 것을 차례로 쓴다. 이미 끝난 것은 건너뛴다."""
         self._require_approval(run_id, state)
         problems, stopped = [], False
-        for step in build_plan(run_id, state["meeting"], state["draft"]):
+        for step in build_plan(run_id, state):
             if step.kind not in kinds:
                 continue
             if problem := self._write_one(run_id, step):
                 problems.append(problem)
                 #: 알림은 한 사람에게 못 갔다고 다른 사람을 거르지 않는다. 나머지는 하나가 막히면 거기서 멈춘다.
-                if step.kind != "notice":
+                if step.tool != "slack":
                     stopped = True
                     break
         rows = self.store.ledger(run_id)
@@ -103,18 +148,22 @@ class Registrar:
 
     def verify(self, run_id: str, state: dict) -> dict:
         """계획한 것이 모두 끝났고 밖에서도 보일 때만 SUCCEEDED."""
-        done = {r["item_key"] for r in self.store.ledger(run_id) if r["state"] == "done"}
+        done = {r["item_key"]: r["external_id"] for r in self.store.ledger(run_id) if r["state"] == "done"}
         problems, missing = [], False
-        for step in build_plan(run_id, state["meeting"], state["draft"]):
+        for step in build_plan(run_id, state):
             if step.key not in done:
                 missing = True
-            elif step.kind != "notice":
+            elif step.tool != "slack":
                 try:
-                    if self._find(step) is None:
-                        problems.append(f"{_KINDS[step.kind][2]}: 쓴 뒤에 사라짐")
+                    problem = "쓴 뒤에 사라짐" if self._find(step) is None else None
                 except Unclear as e:
-                    problems.append(f"{_KINDS[step.kind][2]}: 썼지만 다시 확인하지 못함 ({e})")
-        return {"status": "MANUAL_REQUIRED" if missing or problems else "SUCCEEDED", "errors": problems}
+                    problem = f"썼지만 다시 확인하지 못함 ({e})"
+                if problem:
+                    problems.append(f"{_label(step)}: {problem}")
+                    #: 대장에서도 "끝남" 을 거둔다. 그래야 끝 안내와 결과가 확인하지 못한 것을 만들었다고 세지 않는다.
+                    self.store.ledger_end(step.key, "unknown", done[step.key])
+        status = "MANUAL_REQUIRED" if missing or problems else "SUCCEEDED"
+        return {"status": status, "errors": problems, "effects": _effects(self.store.ledger(run_id))}
 
     def _write_one(self, run_id: str, step: Step) -> str | None:
         """하나를 쓴다. 끝났으면 None, 아니면 사람에게 보일 까닭."""
@@ -127,7 +176,7 @@ class Registrar:
         except (Unclear, Refused) as e:
             unknown = isinstance(e, Unclear)
             self.store.ledger_end(step.key, "unknown" if unknown else "failed")
-            return f"{_KINDS[step.kind][2]}: {'쓰였는지 알 수 없음' if unknown else '쓰지 못함'} ({e})"
+            return f"{_label(step)}: {'쓰였는지 알 수 없음' if unknown else '쓰지 못함'} ({e})"
         self.store.ledger_end(step.key, "done", external_id)
         return None
 
@@ -157,24 +206,40 @@ class Registrar:
             raise RuntimeError(f"승인되지 않은 등록: {run_id}")
 
 
+def _told(step: Step) -> list[str]:
+    """이 알림이 가지 않으면 사람이 챙겨야 하는 것."""
+    unowned = step.data.get("unowned")
+    return [p["name"] for p in step.data["people"] + step.data.get("mine", [])] + ([f"담당자 없는 일 {len(unowned)}건"] if unowned else [])
+
+
+def _label(step: Step) -> str:
+    """사람에게 보일 이름. 알림은 누구에게 못 갔는지까지 적는다."""
+    label = _KINDS[step.kind][2]
+    return f"{label} ({', '.join(_told(step))})" if step.tool == "slack" else label
+
+
 def _effects(rows: list[dict]) -> list[dict]:
     """대장을 팀 결과 형식(shared/schemas/result.py 의 Effect)으로 바꾼다."""
     states = {"done": "ok", "failed": "failed"}
     return [{"tool": r["tool"], "action": r["action"], "external_id": r["external_id"], "status": states.get(r["state"], "unknown")} for r in rows]
 
 
+#: 가짜 도구가 준 ID 는 이 글자로 시작한다. 끝 안내가 이것을 보고 "아무것도 쓰지 않았다" 고 말한다.
+_DRY = "dry-"
+
+
 class DryTool:
-    """아무것도 쓰지 않는 도구. 진짜 도구를 붙이기 전까지 자리를 채운다."""
+    """아무것도 쓰지 않는 도구. 계정 없이 흐름만 돌려 볼 때 쓴다 (approval_run, slack_door --dry)."""
 
     def check(self) -> None:
         pass
 
     def find(self, step: Step) -> str | None:
-        return f"dry-{step.key}"
+        return f"{_DRY}{step.key}"
 
     def create(self, step: Step, ids: dict[str, str]) -> str:
         print(f"  [가짜 등록] {_KINDS[step.kind][2]} · {step.key}")
-        return f"dry-{step.key}"
+        return f"{_DRY}{step.key}"
 
 
 def dry_tools() -> dict[str, Tool]:

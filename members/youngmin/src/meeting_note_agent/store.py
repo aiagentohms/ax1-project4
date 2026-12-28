@@ -1,4 +1,4 @@
-"""시스템 저장소(SQLite): 실행 상태 · 초안의 판 · 누름 기록 · Slack 접수 · 등록 대장. 실행 상태의 기준"""
+"""시스템 저장소(SQLite): 실행 상태 · 초안의 판 · 누름 기록 · Slack 접수 · 등록 대장 · 사람별 캘린더. 실행 상태의 기준"""
 from __future__ import annotations
 import json
 import sqlite3
@@ -64,6 +64,10 @@ CREATE TABLE IF NOT EXISTS ledger (
     external_id TEXT,
     sent_at     TEXT NOT NULL,
     received_at TEXT
+);
+CREATE TABLE IF NOT EXISTS calendars (
+    name        TEXT PRIMARY KEY,
+    calendar_id TEXT NOT NULL
 );
 """
 
@@ -274,3 +278,20 @@ class Store:
         """이 실행의 대장. 보낸 순서대로."""
         with closing(self._connect()) as db:
             return [dict(r) for r in db.execute("SELECT * FROM ledger WHERE run_id = ? ORDER BY rowid", (run_id,))]
+
+    #: 캘린더는 회의마다 만들지 않고 사람마다 하나를 만들어 다음 회의에 다시 쓴다. 그래서 실행(run_id)에 묶지 않고 이름에 묶는다.
+
+    def calendar(self, name: str) -> str | None:
+        """이 이름으로 만들어 둔 캘린더의 ID."""
+        with closing(self._connect()) as db:
+            row = db.execute("SELECT calendar_id FROM calendars WHERE name = ?", (name,)).fetchone()
+        return row["calendar_id"] if row else None
+
+    def save_calendar(self, name: str, calendar_id: str) -> None:
+        with closing(self._connect()) as db, db:
+            db.execute("INSERT OR REPLACE INTO calendars VALUES (?, ?)", (name, calendar_id))
+
+    def drop_calendar(self, name: str) -> None:
+        """적어 둔 ID 를 잊는다. 사람이 Google 에서 그 캘린더를 지웠을 때 쓴다."""
+        with closing(self._connect()) as db, db:
+            db.execute("DELETE FROM calendars WHERE name = ?", (name,))

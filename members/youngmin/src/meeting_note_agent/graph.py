@@ -90,7 +90,7 @@ def wait_approval(state: State) -> dict:
     return {**update, "draft": edited, "draft_version": draft_version(edited)} if edited else update
 
 
-_WRITES = {"write_minutes": ("minutes",), "write_tasks": ("task",), "write_calendar": ("meeting", "due"), "notify": ("notice",)}
+_WRITES = {"write_minutes": ("minutes",), "write_tasks": ("task",), "write_calendar": ("meeting", "due"), "notify": ("notice", "handover")}
 
 
 def _add_registration(builder: StateGraph, registrar: Registrar) -> None:

@@ -1,0 +1,48 @@
+"""Slack 알림 도구: 담당자에게는 맡은 일을, 승인자에게는 직접 전할 사람의 목록을 DM 으로 보낸다."""
+from __future__ import annotations
+
+from http.client import HTTPException
+from typing import Callable
+
+from slack_sdk import WebClient
+from slack_sdk.errors import SlackApiError
+from slack_sdk.http_retry.builtin_handlers import RateLimitErrorRetryHandler
+
+from . import slack_view as view
+from .registration import Refused, Step, Unclear, minutes_key
+
+_MAYBE_SENT = {"internal_error", "fatal_error", "service_unavailable"}
+
+
+def notice_client(token: str) -> WebClient:
+    """알림만 보내는 연결."""
+    return WebClient(token=token, retry_handlers=[RateLimitErrorRetryHandler(max_retry_count=2)])
+
+
+class SlackNotice:
+    def __init__(self, client: WebClient, link: Callable[[str], str]):
+        self.client, self.link = client, link
+
+    def check(self) -> None:
+        self._call(self.client.auth_test)
+
+    def find(self, step: Step) -> str | None:
+        raise Unclear("보낸 알림은 찾아볼 수 없음")
+
+    def create(self, step: Step, ids: dict[str, str]) -> str:
+        draw = view.notice_message if step.kind == "notice" else view.handover_message
+        text, blocks = draw(step.data, self.link(ids[minutes_key(step)]))
+        sent = self._call(self.client.chat_postMessage, channel=step.data["to"], text=text, blocks=blocks, unfurl_links=False)
+        return f"{sent['channel']}/{sent['ts']}"
+
+    @staticmethod
+    def _call(method: Callable, **args):
+        try:
+            return method(**args)
+        except SlackApiError as e:
+            error = e.response.get("error", "")
+            if error in _MAYBE_SENT or not error.isidentifier() or e.response.status_code >= 500:
+                raise Unclear(f"Slack 오류 {error}") from e
+            raise Refused(f"Slack 이 받지 않음: {error}") from e
+        except (OSError, HTTPException) as e:
+            raise Unclear(f"답을 받지 못함 ({type(e).__name__})") from e
