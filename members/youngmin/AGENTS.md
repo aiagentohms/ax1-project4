@@ -67,7 +67,9 @@ bash members/youngmin/scripts/verify.sh
 - **평가 실행은 초안에서 멈춘다**: 승인 요청을 보내지 않는다. 채점은 사람이 고치기 전 초안으로 한다
 - **`interrupt()` 가 있는 노드는 재개할 때 처음부터 다시 실행된다**: 메시지 보내기나 쓰기를 `wait_approval` 에 넣으면 두 번 나간다. 보내기는 앞 노드(`request_approval`)에 둔다 (D-024)
 - **`recover` 는 켤 때만**: 실행이 도는 중에 부르면 같은 실행을 겹쳐 돌린다
-- **`transcript.py` 는 평가셋 모양만 읽는다**: `## 대본` 제목과 `[Uxx]` 가 없는 실제 전사본은 발화 0개가 된다. 3단계에서 고친다 (D-015)
+- **Slack 에 보이는 글은 `slack_view.esc` 를 지난다**: 전사본에서 온 글을 그대로 내보내면 `<!channel>` 이 채널 전체 알림이 된다. → `tests/test_slack.py`
+- **Slack 버튼 · 창 처리의 첫 일은 `ack`**: 3초를 넘기면 누른 사람에게 오류가 보인다. LLM 이나 등록은 `ack` 뒤에 한다. → `tests/test_slack.py`
+- **봇은 한 번에 하나**: 둘을 켜면 이벤트가 나뉘어 간다. `approval_run` 도 같은 DB 를 쓰므로 봇을 끄고 돌린다
 
 ## 작업일지
 

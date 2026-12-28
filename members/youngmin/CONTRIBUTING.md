@@ -49,12 +49,13 @@ verify: (bash members/youngmin/scripts/verify.sh 의 마지막 줄)
 | 결과 파일 형식 | `shared/tools/validate.py` → `verify.sh` 3번 | 검사됨 |
 | `shared/` 를 `main` 과 맞춘 뒤 작업 | `verify.sh` 1번 | 검사됨 |
 | 정답 · 시험 조건 파일을 코드에 쓰지 않는다 | `verify.sh` 4번 (파일 이름이 주석 밖에 나오는지) | 검사됨 (이름만 본다) |
-| 키를 파일에 남기지 않는다 | `.gitignore` 의 `.env` · `verify.sh` 4번 | 검사됨 (`sk-` 모양만 본다) |
+| 키를 파일에 남기지 않는다 | `.gitignore` 의 `.env` · `verify.sh` 4번 | 검사됨 (`sk-` · `xoxb-` · `xapp-` 모양만 본다) |
 | 대본의 U-번호를 떼고 넣는다 | `tests/test_transcript.py` | 검사됨 (이 폴더의 코드만) |
 | 재시도는 최대 3번 호출 | `tests/test_llm.py` | 검사됨 |
-| 의존 방향 네 가지 ([ARCHITECTURE.md](ARCHITECTURE.md)) | 없음 | **약속뿐** |
+| 의존 방향 다섯 가지 ([ARCHITECTURE.md](ARCHITECTURE.md)) | 없음 | **약속뿐** |
 | 프롬프트는 연습용 회의로만 고친다 | 없음 | **약속뿐** |
-| 승인 뒤에만 등록한다 · 두 번 눌러도 등록은 한 번 | `tests/test_approval.py` (가짜 등록) | 검사됨 (실제 도구는 4단계부터) |
+| 승인 뒤에만 등록한다 · 두 번 눌러도 등록은 한 번 | `tests/test_approval.py` · `tests/test_slack.py` (가짜 등록, 가짜 Slack) | 검사됨 (실제 도구는 4단계부터) |
+| 봇 토큰은 `files.slack.com` 에만 보낸다 | `tests/test_slack.py` | 검사됨 |
 
 "약속뿐" 인 줄이 다음에 깨질 자리다.
 

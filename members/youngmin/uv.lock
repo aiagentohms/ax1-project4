@@ -548,6 +548,7 @@ dependencies = [
     { name = "openai" },
     { name = "pydantic" },
     { name = "python-dotenv" },
+    { name = "slack-bolt" },
 ]
 
 [package.dev-dependencies]
@@ -562,6 +563,7 @@ requires-dist = [
     { name = "openai", specifier = ">=3.74" },
     { name = "pydantic", specifier = ">=2.7" },
     { name = "python-dotenv", specifier = ">=1.0" },
+    { name = "slack-bolt", specifier = ">=1.31" },
 ]
 
 [package.metadata.requires-dev]
@@ -949,6 +951,27 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/f3/61/d7545dafb7ac2230c70d38d31cbfe4cc64f7144dc41f6e4e4b78ecd9f5bb/requests-toolbelt-1.0.0.tar.gz", hash = "sha256:7681a0a3d047012b5bdc0ee37d7f8f07ebe76ab08caeccfc3921ce23c88d5bc6", size = 206888, upload-time = "2023-05-01T04:11:33.229Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/3f/51/d4db610ef29373b879047326cbf6fa98b6c1969d6f6dc423279de2b1be2c/requests_toolbelt-1.0.0-py2.py3-none-any.whl", hash = "sha256:cccfdd665f0a24fcf4726e690f65639d272bb0637b9b92dfd91a5568ccf6bd06", size = 54481, upload-time = "2023-05-01T04:11:28.427Z" },
+]
+
+[[package]]
+name = "slack-bolt"
+version = "1.31.2"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "slack-sdk" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/a0/8e/c62bad77a46573632fb023a5733c4149b4705668e516914c67c862dec3c0/slack_bolt-1.31.2.tar.gz", hash = "sha256:7c6029c4670a9330826d48cc8190b2d717c66befeb708cbd6bda628624df7735", size = 135382, upload-time = "2026-12-16T07:31:15.393Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/4d/ec/133ad9a10c16fed25d817a9e0c66d01351a2899c67c3acc55150faecbff2/slack_bolt-1.31.2-py2.py3-none-any.whl", hash = "sha256:521d99d5ea2f819a100165bb4a7f84a0f6115ebe303802665bb9cc811c138598", size = 236647, upload-time = "2026-12-16T07:31:13.998Z" },
+]
+
+[[package]]
+name = "slack-sdk"
+version = "3.53.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/d8/53/78e1ef1c7597c179027795b65b76c6d3148c5d5646e91ebab4856401c9ba/slack_sdk-3.53.0.tar.gz", hash = "sha256:ff29e1276e021bf28450269b8035561e9004f2cee4a219c2a3d0ba0fd5744259", size = 327315, upload-time = "2026-12-18T02:51:29.501Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/05/fa/d412571f52570f02d97df0b9be2c1970d822d765d6d731a0361e0fcb683b/slack_sdk-3.53.0-py3-none-any.whl", hash = "sha256:6f888678c026d06872d583b3b3cfc9f069b4431fbca1e97f953f50fd6d7ae6bb", size = 385786, upload-time = "2026-12-18T02:51:27.866Z" },
 ]
 
 [[package]]

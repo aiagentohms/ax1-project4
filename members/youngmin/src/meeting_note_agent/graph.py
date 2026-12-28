@@ -21,6 +21,7 @@ class State(TypedDict, total=False):
     meeting: Meeting
     utterances: list[Utterance]
     absent_recipients: list[str]
+    unread_lines: int
     status: str
     extraction: dict | None
     draft: dict | None
@@ -74,15 +75,21 @@ def draft_version(draft: dict) -> str:
 
 
 def request_approval(state: State) -> dict:
-    """초안에 판을 매기고 승인 대기로 바꾼다. 3단계에서 Slack 승인 메시지를 여기서 보낸다."""
+    """초안에 판을 매기고 승인 대기로 바꾼다."""
+    #: 3단계 읽는 순서 3/6 — graph.py. 바뀐 곳은 여기와 wait_approval, State 의 unread_lines 한 칸이다.
+    #: 2단계에는 "Slack 승인 메시지를 여기서 보낸다" 고 적어 두었는데 보내지 않기로 바꿨다.
+    #: 이 노드가 도는 순간 저장소의 상태는 아직 VALIDATED 다. 여기서 보내면 사람이 빨리 누른 [승인] 이 "이미 처리된 요청" 으로 거절된다.
+    #: 그래서 그래프가 멈추고 저장소에 옮겨 적힌 뒤에 문(slack_door)이 보낸다.
     return {"draft_version": draft_version(state["draft"]), "status": "WAITING_APPROVAL"}
 
 
 def wait_approval(state: State) -> dict:
     """사람의 결정을 기다린다. 결정 없이 재개하면 다시 여기서 멈춘다."""
-    approval = interrupt({"draft_version": state["draft_version"]})
-    approved = approval["decision"] == "approve"
-    return {"approval": approval, "status": "EXECUTING" if approved else "REJECTED"}
+    approval = dict(interrupt({"draft_version": state["draft_version"]}))
+    #: 고쳐서 승인했으면 고친 초안이 함께 온다. 여기서 초안을 바꿔 놓으면 등록 노드는 언제나 "승인된 초안" 만 보게 된다.
+    edited = approval.pop("draft", None)
+    update = {"approval": approval, "status": "EXECUTING" if approval["decision"] == "approve" else "REJECTED"}
+    return {**update, "draft": edited, "draft_version": draft_version(edited)} if edited else update
 
 
 def make_register_node(register: Callable[[dict], list[dict]]) -> Callable[[State], dict]:

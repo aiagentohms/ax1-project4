@@ -1,7 +1,7 @@
 # youngmin — 회의록 오케스트레이션
 
 회의 전사본에서 할 일 · 결정 · 미결을 뽑아 초안을 만들고, 사람이 승인한 뒤에만 Notion · Google Calendar · Slack 에 등록하는 워크플로우입니다.
-지금은 **2단계(초안 → 승인에서 멈춤 → 이어 가기)** 까지 있습니다. 등록은 화면에 찍기만 하는 가짜이고, 외부 서비스에는 아직 아무것도 쓰지 않습니다.
+지금은 **3단계(Slack 에 전사본을 올림 → 접수 → 초안 → Slack 버튼으로 승인)** 까지 있습니다. 등록은 아직 가짜라, 승인해도 Notion · Calendar · 알림에는 아무것도 쓰지 않습니다.
 
 ## 문서
 
@@ -13,6 +13,7 @@
 | 브랜치 · PR · 사람과 AI 의 역할 | [CONTRIBUTING.md](CONTRIBUTING.md) |
 | AI 가 이 폴더에서 지킬 것 | [AGENTS.md](AGENTS.md) |
 | 헷갈리는 말 | [docs/GLOSSARY.md](docs/GLOSSARY.md) |
+| Slack 앱을 만들고 켜는 법 | [docs/SLACK.md](docs/SLACK.md) |
 
 팀 공통 규칙은 저장소 루트의 [CONVENTION.md](../../CONVENTION.md) 와 [AGENTS.md](../../AGENTS.md), 채점 기준은 [평가셋 README](../../shared/eval-set/README.md) 에 있습니다.
 
@@ -28,6 +29,8 @@ uv run --project members/youngmin pytest members/youngmin/tests -q              
 uv run --project members/youngmin python -m meeting_note_agent.eval_run P1 --preview    # LLM 에 보낼 글만 보기 (API 호출 없음)
 uv run --project members/youngmin python -m meeting_note_agent.eval_run P1              # 실제 실행 → 결과 파일 + 팀 검사
 uv run --project members/youngmin python -m meeting_note_agent.eval_run P1 --trial 2    # 다시 돌릴 때는 회차를 바꾼다
+
+uv run --project members/youngmin python -m meeting_note_agent.slack_door                                       # Slack 봇 켜기 (먼저 docs/SLACK.md)
 
 uv run --project members/youngmin python -m meeting_note_agent.approval_run start P2 --by 영민                    # 승인 대기까지 (실제 LLM 호출)
 uv run --project members/youngmin python -m meeting_note_agent.approval_run approve <실행ID> <판> --by 영민      # 이어 가기. 등록은 가짜
@@ -48,6 +51,7 @@ bash members/youngmin/scripts/verify.sh                                         
 |---|---|
 | 언어 · 환경 | Python 3.12, uv |
 | 그래프 | LangGraph 1.3 (`StateGraph`, `interrupt()`) |
+| Slack | Slack Bolt 1.31 (Socket Mode, 공개 주소 필요 없음). 봇 권한은 `files:read` · `chat:write` 둘 |
 | 저장소 | SQLite 한 파일. 실행 상태는 표준 라이브러리 `sqlite3`, 체크포인트는 `langgraph-checkpoint-sqlite` 3.2 |
 | LLM | OpenAI `gpt-6-luna`, reasoning effort `medium`, Responses API + Structured Outputs (strict) |
 | 검증 | pydantic 2 (LLM 출력 스키마, 팀 결과 스키마) |
@@ -66,8 +70,9 @@ bash members/youngmin/scripts/verify.sh                                         
 ## 3. 워크플로우 흐름
 
 ```mermaid
-flowchart LR
-  A["회의 정보 + 전사본"] --> B["validate: 입력 확인"]
+flowchart TB
+  S["Slack: 전사본 올림 → 접수 창"] --> A["회의 정보 + 전사본"]
+  A --> B["validate: 입력 확인"]
   B --> C["extract: LLM 추출 (스키마 검증, 재시도 2회)"]
   C --> D["check_rules: 근거 · 담당자 · 기한 요일 · 결정권자 대조"]
   D --> E["초안 (PLANNED)"]
@@ -81,6 +86,8 @@ flowchart LR
 
 - LLM 은 근거를 줄 번호로 내고, 코드가 전사본 원문을 그대로 복사합니다.
 - 규칙 검사는 할 일을 지우지 않습니다. 명단에 없는 담당자와 요일이 맞지 않는 기한은 값만 비웁니다.
+- 전사본은 `이름: 발언` 한 줄 모양으로 읽습니다. 읽지 못한 줄은 버리되 몇 줄인지 접수 메시지와 승인 메시지에 적습니다.
+- [고쳐서 승인] 은 할 일의 내용 · 담당자 · 기한 · 확정 여부를 고칩니다. AI 가 낸 처음 초안은 따로 남습니다.
 - 승인은 초안의 판(내용 해시)에 묶입니다. 승인자가 아닌 사람 · 이미 처리된 실행 · 옛 판의 누름은 기록만 남기고 아무것도 바꾸지 않습니다.
 - 평가 실행은 초안에서 멈춥니다. 채점은 사람이 고치기 전 초안으로 하기 때문입니다.
 
@@ -88,13 +95,14 @@ flowchart LR
 
 ## 4. 아직 안 되는 것
 
-- Slack 접수와 Slack 승인 버튼, [고쳐서 승인] (지금은 터미널에서 승인 · 거절만)
-- Notion · Google Calendar · Slack 등록, 되돌리기
+- Notion · Google Calendar · Slack 알림 등록, Drive 보관, 되돌리기
+- Slack 문은 가짜 Slack 으로만 시험했습니다. 실제 워크스페이스에서 확인할 것은 [docs/SLACK.md](docs/SLACK.md) 4절에 있습니다.
+- 승인 화면에서 빠진 할 일을 더하거나, 규칙 검사가 뺀 결정을 되살리는 것
 - 녹음부터 돌리는 `audio` 방식
 - 감사 기록 파일
 - 프롬프트는 P1 · P2 를 한 번씩 돌려 본 첫 판입니다. 연습용으로 더 다듬지 않았습니다.
 
 ## 코드 읽는 순서
 
-`src/meeting_note_agent/` 는 이 순서로 읽습니다: `config` → `transcript` → `schemas` → `prompt` → `usage` → `llm` → `rules` → `graph` → `eval_run`, 이어서 `store` → `approval` → `approval_run`.
+`src/meeting_note_agent/` 는 이 순서로 읽습니다: `config` → `transcript` → `schemas` → `prompt` → `usage` → `llm` → `rules` → `graph` → `eval_run`, 이어서 `store` → `approval` → `approval_run`, 그다음 `slack_view` → `slack_door`.
 `#:` 로 시작하는 줄은 읽고 지우는 학습 주석입니다.

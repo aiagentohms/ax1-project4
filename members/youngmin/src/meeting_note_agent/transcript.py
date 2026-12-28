@@ -33,44 +33,31 @@ class Utterance(TypedDict):
     speaker: str
     text: str
 
+_LINE = re.compile(r"^(?:\[U\d+\]\s*)?(?P<speaker>[^:]{1,20}?)\s*(?:(?<!\d):|:(?!\d))\s*(?P<text>.+)$")
 
-#: 평가셋 대본의 한 줄: `[U06] 임준혁: 식당 예약은 제가 …`
-#:   \[U\d+\]          U-번호 (버린다)
-#:   (?P<speaker>[^:]+) 첫 콜론 앞까지가 이름
-#:   (?P<text>.+)       나머지가 발언. 발언 안에 콜론이 또 있어도 된다 (예: "3:30 에 봐요")
-_SCRIPT_LINE = re.compile(r"^\[U\d+\]\s*(?P<speaker>[^:]+):\s*(?P<text>.+)$")
-
-
-def parse_script_md(markdown: str) -> list[Utterance]:
-    """script.md 에서 `## 대본` 아래의 발화만 뽑는다. U-번호는 뗀다."""
-    #: 팀 규약 C3 (transcript 입력 규칙):
-    #:   - `## 대본` 아래의 `[Uxx] 이름: 발언` 줄에서 U-번호를 떼고 `이름: 발언` 만 넣는다
-    #:   (참석자와 역할은 input.json 으로 받음)
-    #: 입력 문을 만드는 단계에서 U-번호 선택으로 바꿈
+def parse_transcript(text: str) -> tuple[list[Utterance], int]:
+    """전사본에서 (발화 목록, 읽지 못한 줄 수) 를 뽑는다. `## 대본` 제목이 있으면 그 아래만 본다."""
+    lines = [line.strip() for line in text.splitlines()]
+    in_script = "## 대본" not in lines
     utterances: list[Utterance] = []
-    in_script = False
-    for line in markdown.splitlines():
+    unread = 0
+    for line in lines:
         if line.startswith("## "):
-            #: `## 대본` 을 만나면 켜고, 그 뒤에 다른 `## ` 제목이 나오면 끈다.
-            in_script = line.strip() == "## 대본"
-            continue
-        if not in_script:
-            continue
-        m = _SCRIPT_LINE.match(line.strip())
-        if m:
-            utterances.append(
-                {"no": len(utterances) + 1, "speaker": m["speaker"].strip(), "text": m["text"].strip()}
-            )
-    return utterances
+            in_script = line == "## 대본" or "## 대본" not in lines
+        elif in_script and line:
+            m = _LINE.match(line)
+            if m:
+                utterances.append({"no": len(utterances) + 1, "speaker": m["speaker"], "text": m["text"]})
+            else:
+                unread += 1
+    return utterances, unread
 
 
 def load_eval_meeting(meeting_id: str) -> tuple[Meeting, list[Utterance]]:
     """평가셋 회의 하나를 읽기 여는 파일: input.json, script.md"""
-    #: 팀 규칙(AGENTS.md): answer.json · conditions.md · cuts.md (정답과 시험 조건) 는
-    #: 워크플로우 코드나 프롬프트에 쓰지 않는다.
     folder = EVAL_SET_DIR / meeting_id
     meeting: Meeting = json.loads((folder / "input.json").read_text(encoding="utf-8"))
-    utterances = parse_script_md((folder / "script.md").read_text(encoding="utf-8"))
+    utterances, _ = parse_transcript((folder / "script.md").read_text(encoding="utf-8"))
     return meeting, utterances
 
 
