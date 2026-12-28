@@ -7,7 +7,8 @@
 1. https://api.slack.com/apps → **Create New App** → **From a manifest** → 테스트 워크스페이스 → [slack-manifest.yaml](../slack-manifest.yaml) 의 내용을 붙여 넣는다
 2. **Basic Information → App-Level Tokens → Generate**: 권한 `connections:write` 하나를 넣고 만든다 → `xapp-` 로 시작하는 값이 `SLACK_APP_TOKEN`
 3. **Install App** → 설치 → `xoxb-` 로 시작하는 값이 `SLACK_BOT_TOKEN`
-4. `#test-youngmin` 채널에서 `/invite @회의록 봇 (youngmin)`. 봇이 채널에 없으면 파일 이벤트가 오지 않는다
+4. 이미 만든 앱이면: **App Manifest** 에 새 내용을 붙여 저장하고 **Reinstall** 한다 (12-28 에 `channels:read` · `groups:read` 가 늘었다). 다시 설치하면 토큰이 바뀌었는지 보고 `.env` 를 맞춘다
+5. `#test-youngmin` 채널에서 `/invite @회의록 봇 (youngmin)`. 봇이 채널에 없으면 파일 이벤트가 오지 않는다
 
 ## 2. `.env` 채우기
 
@@ -27,8 +28,8 @@ uv run --project members/youngmin python -m meeting_note_agent.slack_door
 ```
 
 1. 채널에 `shared/eval-set/P2/script.md` 를 올린다 → 스레드에 접수 메시지
-2. [접수] → 회의한 날을 `2027-02-23` 으로 바꾸고, 역할과 결정권자를 `shared/eval-set/P2/input.json` 대로 적어 제출한다. **여기서 실제 LLM 을 부른다**
-3. 승인 메시지가 오면 [승인] · [고쳐서 승인] · [거절] 가운데 하나를 누른다. 지금은 승인해도 Notion · Calendar · 알림에 아무것도 쓰지 않는다
+2. [접수] → 회의한 날을 `2027-02-23` 으로 바꾸고, 역할과 결정권자를 `shared/eval-set/P2/input.json` 대로 적어 제출한다. `@` 로 보일 사람은 셋째 칸에 멤버 ID 를 적는다 (`이름 / 역할 / U…`, 회사 밖 사람은 `외부`). **여기서 실제 LLM 을 부른다**
+3. 승인 메시지가 오면 맨 아래 확인이 필요한 일을 하나씩 체크하고 [승인] · [고쳐서 승인] · [거절] 가운데 하나를 누른다. 지금은 승인해도 Notion · Calendar · 알림에 아무것도 쓰지 않는다
 
 받는 파일은 UTF-8 `.txt` · `.md`, 1MB 까지, 한 줄에 `이름: 발언` 모양이다. 다른 형식의 파일에는 답하지 않는다.
 봇은 한 번에 하나만 켠다. 둘을 켜면 이벤트가 나뉘어 간다. `approval_run` 도 봇을 끈 뒤에 쓴다 (같은 `data/runs.db` 를 쓴다).
@@ -44,6 +45,10 @@ uv run --project members/youngmin python -m meeting_note_agent.slack_door
 | 3 | 승인 대기 중에 봇을 껐다 켜고 [승인] | 이어진다 | |
 | 4 | **봇을 끈 채로** 파일을 올리고 다시 켠다 | 모른다 (O-8) | 오지 않으면 파일을 다시 올린다. 이것을 규칙으로 적을지 보충 장치를 만들지 정한다 |
 | 5 | 같은 파일을 다시 올린다 · [승인] 을 두 번 누른다 | 새 실행이 생기지 않는다 · "이미 처리된 요청" | |
+
+| 6 | 한 사람의 셋째 칸에 채널에 있는 멤버 ID, 다른 사람에게 `외부` 를 적는다 | 앞사람은 `@`, 뒷사람은 코드 모양 | 모두 코드 모양이면 앱을 다시 설치하지 않은 것이다 (터미널에 `missing_scope`) |
+| 7 | 확인이 필요한 일이 있는 초안에서 체크하지 않고 [승인] → 모두 체크하고 [승인] | 앞은 "n건이 아직", 뒤는 승인된다 | 다 체크해도 막히면 버튼 요청에 `state` 가 오지 않는 것이다. AI 에게 알려 체크를 저장하는 방식으로 바꾼다. 그동안은 [고쳐서 승인] 으로 승인할 수 있다 |
+| 8 | 승인 메시지가 올 때 `@` 로 보이는 사람에게 알림이 가는가 (다른 계정이 있을 때) | 가지 않는다 | 가면 승인 전에는 코드 모양만 쓴다 |
 
 ## 안 될 때
 

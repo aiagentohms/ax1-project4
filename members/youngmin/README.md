@@ -51,7 +51,7 @@ bash members/youngmin/scripts/verify.sh                                         
 |---|---|
 | 언어 · 환경 | Python 3.12, uv |
 | 그래프 | LangGraph 1.3 (`StateGraph`, `interrupt()`) |
-| Slack | Slack Bolt 1.31 (Socket Mode, 공개 주소 필요 없음). 봇 권한은 `files:read` · `chat:write` 둘 |
+| Slack | Slack Bolt 1.31 (Socket Mode, 공개 주소 필요 없음). 봇 권한은 `files:read` · `chat:write` · `channels:read` · `groups:read` 넷 |
 | 저장소 | SQLite 한 파일. 실행 상태는 표준 라이브러리 `sqlite3`, 체크포인트는 `langgraph-checkpoint-sqlite` 3.2 |
 | LLM | OpenAI `gpt-6-luna`, reasoning effort `medium`, Responses API + Structured Outputs (strict) |
 | 검증 | pydantic 2 (LLM 출력 스키마, 팀 결과 스키마) |
@@ -96,7 +96,8 @@ flowchart TB
 ## 4. 아직 안 되는 것
 
 - Notion · Google Calendar · Slack 알림 등록, Drive 보관, 되돌리기
-- Slack 을 쓰지 않는 사람 · 외부 인원 · 불참자에게 알림을 나눠 보내는 것 (D-031 ~ D-034, 설계만 있음)
+- Slack 을 쓰지 않는 사람 · 외부 인원 · 불참자에게 알림을 나눠 보내는 것 (D-032 ~ D-034, 설계만 있음)
+- 담당자가 DM 에서 체크하고 캔버스로 전체 현황을 보는 것 (D-042, 설계만 있음)
 - 다른 승인자가 승인을 넘겨받는 것, 승인할 때 승인자 목록을 다시 보는 것 (D-035, 설계만 있음)
 - Slack 문은 가짜 Slack 으로만 시험했습니다. 실제 워크스페이스에서 확인할 것은 [docs/SLACK.md](docs/SLACK.md) 4절에 있습니다.
 - 승인 화면에서 빠진 할 일을 더하거나, 규칙 검사가 뺀 결정을 되살리는 것

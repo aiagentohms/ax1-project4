@@ -72,6 +72,7 @@ class SlackDoor:
         app.action("open_edit")(self.on_open_edit)
         app.action("open_reject")(self.on_open_reject)
         app.action("approve")(self.on_approve)
+        app.action("check")(self.on_check)
         app.view("accept")(self.on_accept)
         app.view("edit")(self.on_edit)
         app.view("reject")(self.on_reject)
@@ -121,7 +122,7 @@ class SlackDoor:
         if self._press(body, run_id, "open_accept", allowed=self._is_approver(body)):
             intake = self.store.get_intake(run_id)
             names = view.speakers(parse_transcript(intake["content"])[0])
-            modal = view.intake_modal(run_id, Path(intake["file_name"]).stem, date.today().isoformat(), names, self.store.known_roles())
+            modal = view.intake_modal(run_id, Path(intake["file_name"]).stem, date.today().isoformat(), names, self.store.known_roles(), self.store.known_contacts())
             self.client.views_open(trigger_id=body["trigger_id"], view=modal)
 
     def on_decline(self, ack, body, action) -> None:
@@ -134,7 +135,7 @@ class SlackDoor:
         run_id = body["view"]["private_metadata"]
         intake = self.store.get_intake(run_id)
         utterances, unread = parse_transcript(intake["content"])
-        meeting, absent, errors = view.read_intake(body["view"]["state"]["values"], view.speakers(utterances))
+        meeting, absent, contacts, errors = view.read_intake(body["view"]["state"]["values"], view.speakers(utterances))
         if not errors and self.store.same_meeting(meeting["title"], meeting["date"]):
             errors["title"] = "제목과 날짜가 같은 회의가 이미 진행 중이거나 등록됐습니다. 다른 회의라면 제목을 다르게 적어 주세요."
         if errors:
@@ -144,7 +145,7 @@ class SlackDoor:
         run = self.store.get_run(run_id)
         material = {
             "meeting": {"meeting_id": run["meeting_key"], **meeting}, "utterances": utterances,
-            "absent_recipients": absent, "unread_lines": unread,
+            "absent_recipients": absent, "contacts": contacts, "unread_lines": unread,
         }
         #: 누른 사람이 이 회의의 승인자가 된다 (D-006).
         changes = {"approver": body["user"]["id"], "material": json.dumps(material, ensure_ascii=False)}
@@ -158,14 +159,29 @@ class SlackDoor:
     def on_approve(self, ack, body, action) -> None:
         ack()
         run_id, version = action["value"].split(":")
-        if self._press(body, run_id, "approve", version):
+        draft = self.store.get_draft(run_id, version)
+        checked, left = view.read_checks(body.get("state"), draft) if draft else (None, 0)
+        if left:
+            #: 확인이 필요한 일이 남아 있으면 등록하지 않는다. 자격과 판은 여기서도 저장소가 먼저 본다.
+            if self._press(body, run_id, "unchecked", version):
+                self._whisper(body, run_id, f"확인이 필요한 일 {left}건이 아직 체크되지 않아 승인하지 않았습니다. 체크한 뒤 다시 [승인] 을 눌러 주세요. 틀린 것은 [고쳐서 승인] 에서 고치거나 뺍니다.")
+            return
+        #: 체크한 일은 '확정' 으로 바뀐 새 판이 된다. AI 가 낸 처음 판은 그대로 남는다.
+        new = (draft_version(checked), checked) if checked != draft else None
+        if self._press(body, run_id, "approve", version, new_draft=new):
             self._advance(run_id)
+
+    def on_check(self, ack) -> None:
+        """체크박스를 켜고 껐다. 값은 [승인] 을 누를 때 함께 오므로 받았다고만 답한다."""
+        ack()
 
     def on_open_edit(self, ack, body, action) -> None:
         ack()
         run_id, version = action["value"].split(":")
         if self._press(body, run_id, "open_edit", version):
-            modal = view.edit_modal(action["value"], self.store.get_draft(run_id, version), self.service.review(run_id))
+            #: 메시지에서 이미 체크한 일은 창에서도 '확정' 이 켜진 채로 보인다.
+            checked, _ = view.read_checks(body.get("state"), self.store.get_draft(run_id, version))
+            modal = view.edit_modal(action["value"], checked, self.service.review(run_id))
             self.client.views_open(trigger_id=body["trigger_id"], view=modal)
 
     def on_edit(self, ack, body) -> None:
@@ -206,9 +222,16 @@ class SlackDoor:
         thread = intake["thread_ts"] or intake["intake_ts"]
 
         if run["draft_version"]:
-            draft = self.store.get_draft(run_id, run["draft_version"])
-            blocks = view.approval_message(run, draft, self.service.review(run_id))
-            self._draw(intake, "approval_ts", "회의록 초안의 승인을 기다립니다.", blocks, thread)
+            draft, review = self.store.get_draft(run_id, run["draft_version"]), self.service.review(run_id)
+            text = "회의록 초안의 승인을 기다립니다."
+            #: 처음 보낼 때는 이름을 코드 모양으로 두고, 곧바로 고치면서 @ 로 바꾼다.
+            #: 앱이 보낸 메시지의 @ 는 채널에 있는 그 사람에게 알림을 보낸다. 승인 전의 초안으로 담당자를 부르지 않으려는 것이다.
+            #: https://docs.slack.dev/messaging/formatting-message-text#mentioning-users
+            #: 고칠 때는 알림이 가지 않는다는 말은 문서에서 찾지 못했다. 실제 Slack 에서 확인한다 (docs/SLACK.md 4절).
+            if intake["approval_ts"] is None:
+                self._draw(intake, "approval_ts", text, view.approval_message(run, draft, review), thread)
+            if review.get("contacts") or run["status"] != "WAITING_APPROVAL":
+                self._draw(intake, "approval_ts", text, view.approval_message(run, draft, review, self._members()), thread)
         if run["status"] == "WAITING_APPROVAL":
             self._schedule_reminder(run, thread)
         elif run["status"] in ("SUCCEEDED", "REJECTED", "FAILED"):
@@ -252,6 +275,22 @@ class SlackDoor:
     def _is_approver(self, body: dict) -> bool:
         return body["user"]["id"] in self.approvers
 
+    def _members(self) -> set[str]:
+        """채널에 있는 사람의 멤버 ID. 알 수 없으면 비어 있고, 그때는 이름이 코드 모양으로 보인다."""
+        #: https://docs.slack.dev/reference/methods/conversations.members — 권한 channels:read (비공개 채널은 groups:read)
+        # ponytail: 앞의 200명만 본다. 더 큰 채널에서 쓰게 되면 cursor 로 이어 읽는다.
+        try:
+            return set(self.client.conversations_members(channel=self.channel, limit=200)["members"])
+        except SlackApiError:
+            log.exception("채널 사람 목록을 읽지 못함")
+            return set()
+
+    def _whisper(self, body: dict, run_id: str, text: str) -> None:
+        """누른 사람에게만 보이는 말."""
+        intake = self.store.get_intake(run_id)
+        thread = intake and (intake["thread_ts"] or intake["intake_ts"])
+        self.client.chat_postEphemeral(channel=self.channel, user=body["user"]["id"], thread_ts=thread, text=text)
+
     def _press(self, body: dict, run_id: str, action: str, version: str | None = None, **changes) -> bool:
         """누름을 저장소에 판정받는다. 받아들이지 않았으면 누른 사람에게만 까닭을 알리고 False."""
         user = body["user"]["id"]
@@ -261,9 +300,7 @@ class SlackDoor:
             result = "unknown"
         if result == "applied":
             return True
-        intake = self.store.get_intake(run_id)
-        thread = intake and (intake["thread_ts"] or intake["intake_ts"])
-        self.client.chat_postEphemeral(channel=self.channel, user=user, thread_ts=thread, text=_REFUSED[result])
+        self._whisper(body, run_id, _REFUSED[result])
         return False
 
     def _advance(self, run_id: str) -> None:
