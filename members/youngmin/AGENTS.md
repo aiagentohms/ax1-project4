@@ -70,10 +70,11 @@ bash members/youngmin/scripts/verify.sh
 - **`recover` 는 켤 때만**: 실행이 도는 중에 부르면 같은 실행을 겹쳐 돌린다
 - **Slack 에 보이는 글은 `slack_view.esc` 를 지난다**: 전사본에서 온 글을 그대로 내보내면 `<!channel>` 이 채널 전체 알림이 된다. → `tests/test_slack.py`
 - **Slack 버튼 · 창 처리의 첫 일은 `ack`**: 3초를 넘기면 누른 사람에게 오류가 보인다. LLM 이나 등록은 `ack` 뒤에 한다. → `tests/test_slack.py`
-- **봇은 한 번에 하나**: 둘을 켜면 이벤트가 나뉘어 간다. `approval_run` 은 연습 봇(`--dry`)과 같은 DB 를 쓰므로 연습 봇을 끄고 돌린다
-- **`slack_door` 는 실제로 쓴다**: `--dry` 를 빼고 켜면 승인이 Notion · Calendar · DM 으로 나간다. 확인하려고 켤 때는 `--dry` 다. 실제로 켜는 것은 영민이 한다
+- **봇은 한 번에 하나**: 둘을 켜면 이벤트가 나뉘어 간다. `scenario_run` 도 봇이다. 평소의 봇이 함께 켜져 있으면 시험용 회의가 `runs.db` 로 들어가 등록될 수 있다. `approval_run` 은 연습 봇(`--dry`)과 같은 DB 를 쓰므로 연습 봇을 끄고 돌린다
+- **`slack_door` 는 실제로 쓴다**: `--dry` 를 빼고 켜면 승인이 Notion · Calendar · DM 으로 나간다. 확인하려고 켤 때는 `--dry` 다. 실제로 켜는 것은 영민이 한다. `scenario_run` 도 T3 을 빼면 실제로 쓰므로 같다
 - **쓰기를 다시 보내는 코드를 도구에 넣지 않는다**: 다시 보낼지는 등록 대장이 정한다. `slack_sdk` 는 연결이 끊기면 기본으로 한 번 더 보내므로 알림용 연결(`notice_client`)에서 껐다. → `tests/test_tools.py`
 - **감사 기록(`store.note`)에 글을 넘기지 않는다**: 할 일 · 이름 · 사유 · 오류 글은 적지 않고 수 · 종류 · 코드만 넘긴다. 새 바깥 호출은 `registration.audited` 로 부른다. → `tests/test_audit.py`
+- **시나리오의 예상(`scenario_run.CASES`)은 결과를 보고 고치지 않는다**: 어긋나면 코드나 환경을 고치고 다음 회차로 다시 돌린다. 예상 자체가 틀렸으면 까닭을 D-054 에 적고 고친다
 - **Notion 속성 이름은 코드와 문서 두 곳에 있다**: `notion.py` 의 `MINUTES` · `TASKS` 를 바꾸면 [docs/ACCOUNTS.md](docs/ACCOUNTS.md) 1-1 과 이미 만든 DB 도 바꿔야 한다
 
 ## 작업일지
