@@ -1,6 +1,8 @@
 ﻿<#
 전사 서버를 켠다. 이 PC의 Tailscale IP를 찾아 넣으므로 SPEECH_HOST는 넣지 않는다.
 
+더블클릭으로는 start.cmd(켜기)와 register.cmd(저절로 켜기 등록)를 쓴다.
+
     powershell -ExecutionPolicy Bypass -File start.ps1              켜기
     powershell -ExecutionPolicy Bypass -File start.ps1 -Register    Windows에 로그인할 때 저절로 켜기
     powershell -ExecutionPolicy Bypass -File start.ps1 -Unregister  저절로 켜기 취소
@@ -26,9 +28,15 @@ if ($Unregister) {
 $saved = [Environment]::GetEnvironmentVariable('SPEECH_TOKEN', 'User')
 if (-not $env:SPEECH_TOKEN) { $env:SPEECH_TOKEN = $saved }
 if (-not $env:SPEECH_TOKEN -or ($Register -and -not $saved)) {
-    Write-Host '[실패] 토큰이 저장되어 있지 않습니다. 아래 명령을 한 번 실행한 뒤 다시 하세요.' -ForegroundColor Red
-    Write-Host "[Environment]::SetEnvironmentVariable('SPEECH_TOKEN', '회의 서버 .env와 같은 값', 'User')"
-    exit 1
+    Write-Host '처음 한 번만 묻습니다. 회의 서버 .env의 SPEECH_TOKEN과 같은 값을 붙여 넣고 Enter를 누르세요.'
+    $token = "$(Read-Host 'SPEECH_TOKEN')".Trim()
+    if ($token -notmatch '^[\x21-\x7e]+$') { # HTTP 헤더에 넣으므로 한글과 공백은 쓸 수 없다
+        Write-Host '[실패] 토큰은 영문, 숫자, 기호로만 넣어 주세요.' -ForegroundColor Red
+        exit 1
+    }
+    [Environment]::SetEnvironmentVariable('SPEECH_TOKEN', $token, 'User')
+    $env:SPEECH_TOKEN = $token
+    Write-Host '이 PC에 저장했습니다.'
 }
 
 if ($Register) {

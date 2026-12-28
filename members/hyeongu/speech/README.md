@@ -41,25 +41,23 @@ NVIDIA GPU가 있는 Windows PC에서 처음 한 번만 한다.
 
 ## 켜기
 
-토큰을 이 PC에 한 번만 저장하고 터미널을 새로 연다. 회의 서버 `.env`의 `SPEECH_TOKEN`과 같은 값이다.
+이 폴더의 파일을 더블클릭한다. Tailscale IP는 스크립트가 찾는다.
+
+| 파일 | 하는 일 |
+|---|---|
+| `start.cmd` | 지금 켠다 |
+| `register.cmd` | Windows에 로그인할 때마다 최소화한 창으로 켜지게 등록한다. 한 번만 하면 된다 |
+
+처음 한 번은 토큰을 묻는다. 회의 서버 `.env`의 `SPEECH_TOKEN`과 같은 값을 붙여 넣으면 이 PC의 사용자 환경 변수에 저장한다. 창을 닫으면 서버가 꺼진다. 켜져 있는 동안 GPU 메모리를 계속 쓴다.
+
+등록을 취소하거나, 회의 서버와 같은 PC에서만 쓸 때는 터미널에서 실행한다.
 
 ```powershell
-[Environment]::SetEnvironmentVariable('SPEECH_TOKEN', '직접 정한 긴 값', 'User')
+powershell -ExecutionPolicy Bypass -File start.ps1 -Unregister
 ```
-
-그다음부터는 이 폴더 안에서 아래 명령만 실행한다. Tailscale IP는 스크립트가 찾는다.
-
 ```powershell
-powershell -ExecutionPolicy Bypass -File start.ps1
+powershell -ExecutionPolicy Bypass -File start.ps1 -Local
 ```
-
-Windows에 로그인할 때 저절로 켜려면 한 번만 등록한다. 최소화한 창으로 켜지고, 창을 닫으면 꺼진다. 켜져 있는 동안 GPU 메모리를 계속 쓴다. 취소는 `-Unregister`다.
-
-```powershell
-powershell -ExecutionPolicy Bypass -File start.ps1 -Register
-```
-
-회의 서버와 같은 PC에서만 쓰면 두 명령 모두 뒤에 `-Local`을 붙인다.
 
 ### 스크립트 없이 켜기
 

@@ -1,6 +1,8 @@
 ﻿<#
 DB, 회의 서버, Funnel을 한 번에 켠다. 끌 때는 Ctrl+C를 한 번 누른다.
 
+start.cmd를 더블클릭하거나 아래 명령을 쓴다.
+
     powershell -ExecutionPolicy Bypass -File members/hyeongu/start.ps1
 
 이미 켜져 있으면 새로 켜지 않고 상태만 보여 준다.
@@ -71,8 +73,16 @@ if (Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyCon
     Stop-WithError "$Port 포트를 다른 프로그램이 쓰고 있습니다."
 }
 
+$ErrorActionPreference = 'Continue' # docker가 stderr에 쓰는 안내를 오류로 보지 않는다
+docker info *> $null
+if ($LASTEXITCODE -ne 0) {
+    Write-Host 'Docker Desktop을 켭니다. 1~2분 걸릴 수 있습니다.'
+    docker desktop start
+}
+$ErrorActionPreference = 'Stop'
+
 docker compose -f "$PSScriptRoot/compose.yaml" up -d --wait
-if ($LASTEXITCODE -ne 0) { Stop-WithError 'DB를 켜지 못했습니다. Docker Desktop이 켜져 있는지 확인하세요.' }
+if ($LASTEXITCODE -ne 0) { Stop-WithError 'DB를 켜지 못했습니다. Docker Desktop을 직접 켠 뒤 다시 하세요.' }
 Show-Ok 'DB'
 Show-Speech
 

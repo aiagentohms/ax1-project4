@@ -28,7 +28,7 @@ uv run --project members/hyeongu hyeongu P1 --trial 1
 
 ### Slack에서 전체 흐름 쓰기
 
-[설정하기](docs/setup.md)의 1~5번을 끝내고 Docker Desktop을 켠 뒤 실행한다. DB, 회의 서버, Funnel을 차례로 켜고, 전사 서버와 Funnel이 연결되지 않으면 경고한다. 끌 때는 Ctrl+C를 누른다.
+[설정하기](docs/setup.md)의 1~5번을 끝낸 뒤 이 폴더의 `start.cmd`를 더블클릭한다. Docker Desktop, DB, 회의 서버, Funnel을 차례로 켜고, 전사 서버와 Funnel이 연결되지 않으면 경고한다. 끌 때는 Ctrl+C를 누른다. 터미널에서는 아래 명령을 쓴다.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File members/hyeongu/start.ps1
