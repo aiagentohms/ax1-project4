@@ -1,7 +1,7 @@
 # youngmin — 회의록 오케스트레이션
 
 회의 전사본에서 할 일 · 결정 · 미결을 뽑아 초안을 만들고, 사람이 승인한 뒤에만 Notion · Google Calendar · Slack 에 등록하는 워크플로우입니다.
-지금은 **4단계의 첫 묶음(등록 대장과 쓰기 순서)** 까지 있습니다. Slack 에 전사본을 올리고 버튼으로 승인하면 등록 순서가 끝까지 돌지만, 도구가 아직 가짜라 Notion · Calendar · 알림에는 아무것도 쓰지 않습니다.
+지금은 **4단계의 둘째 묶음(실제 등록 도구)** 까지 있습니다. Slack 에 전사본을 올리고 버튼으로 승인하면 Notion · Google Calendar 에 쓰고 담당자에게 DM 을 보냅니다. 2026-12-28 에 테스트 계정으로 회의 1건(P2)을 끝까지 등록했습니다 (확인한 것과 남은 것: [docs/ACCOUNTS.md](docs/ACCOUNTS.md) 4절). `--dry` 로 켜면 계정 없이 연습할 수 있습니다.
 
 ## 문서
 
@@ -14,6 +14,7 @@
 | AI 가 이 폴더에서 지킬 것 | [AGENTS.md](AGENTS.md) |
 | 헷갈리는 말 | [docs/GLOSSARY.md](docs/GLOSSARY.md) |
 | Slack 앱을 만들고 켜는 법 | [docs/SLACK.md](docs/SLACK.md) |
+| 등록할 Notion · Google 을 준비하는 법 | [docs/ACCOUNTS.md](docs/ACCOUNTS.md) |
 
 팀 공통 규칙은 저장소 루트의 [CONVENTION.md](../../CONVENTION.md) 와 [AGENTS.md](../../AGENTS.md), 채점 기준은 [평가셋 README](../../shared/eval-set/README.md) 에 있습니다.
 
@@ -30,7 +31,9 @@ uv run --project members/youngmin python -m meeting_note_agent.eval_run P1 --pre
 uv run --project members/youngmin python -m meeting_note_agent.eval_run P1              # 실제 실행 → 결과 파일 + 팀 검사
 uv run --project members/youngmin python -m meeting_note_agent.eval_run P1 --trial 2    # 다시 돌릴 때는 회차를 바꾼다
 
-uv run --project members/youngmin python -m meeting_note_agent.slack_door                                       # Slack 봇 켜기 (먼저 docs/SLACK.md)
+uv run --project members/youngmin python -m meeting_note_agent.slack_door --dry                                 # Slack 봇 연습. 승인해도 밖에 쓰지 않는다 (먼저 docs/SLACK.md)
+uv run --project members/youngmin python -m meeting_note_agent.google_login                                     # 구글 로그인 (7일마다, 먼저 docs/ACCOUNTS.md)
+uv run --project members/youngmin python -m meeting_note_agent.slack_door                                       # Slack 봇 켜기. 승인하면 실제로 등록한다
 
 uv run --project members/youngmin python -m meeting_note_agent.approval_run start P2 --by 영민                    # 승인 대기까지 (실제 LLM 호출)
 uv run --project members/youngmin python -m meeting_note_agent.approval_run approve <실행ID> <판> --by 영민      # 이어 가기. 등록은 가짜
@@ -42,7 +45,7 @@ bash members/youngmin/scripts/verify.sh                                         
 
 - 결과는 `results/youngmin/<회의ID>_transcript_r<회차>.json` 에 씁니다. 연습용(P1 ~ P3)은 `results/youngmin/practice/` 아래입니다.
 - 같은 이름의 결과가 이미 있으면 API 를 부르기 전에 멈춥니다. 실패한 실행의 결과도 지우지 않습니다.
-- `approval_run` 은 결과 파일을 쓰지 않습니다. 실행 기록은 `members/youngmin/data/runs.db` (커밋되지 않음) 에 남습니다. `start` · `approve` · `reject` 는 각각 다른 프로세스입니다.
+- `approval_run` 은 결과 파일을 쓰지 않습니다. 실행 기록은 `members/youngmin/data/dry.db` 에 남습니다. 연습(`slack_door --dry`)도 이 파일을 쓰고, 실제 등록은 `runs.db` 를 씁니다. 둘 다 커밋되지 않습니다. `start` · `approve` · `reject` 는 각각 다른 프로세스입니다.
 - 실행이 끝나면 방금 쓴 파일을 팀 검사기(`shared/tools/validate.py`)로 검사해 ✅ / ❌ 를 찍습니다.
 
 ## 2. 도구 · 모델 · 기술 스택
@@ -52,6 +55,7 @@ bash members/youngmin/scripts/verify.sh                                         
 | 언어 · 환경 | Python 3.12, uv |
 | 그래프 | LangGraph 1.3 (`StateGraph`, `interrupt()`) |
 | Slack | Slack Bolt 1.31 (Socket Mode, 공개 주소 필요 없음). 봇 권한은 `files:read` · `chat:write` · `channels:read` · `groups:read` 넷 |
+| 등록 | Notion API (`2026-12-01`) · Google Calendar API v3 를 `httpx` 로 직접 호출. 구글 권한은 `calendar.app.created` · `calendar.calendarlist.readonly` 둘. 알림은 봇이 보내는 Slack DM |
 | 저장소 | SQLite 한 파일. 실행 상태는 표준 라이브러리 `sqlite3`, 체크포인트는 `langgraph-checkpoint-sqlite` 3.2 |
 | LLM | OpenAI `gpt-6-luna`, reasoning effort `medium`, Responses API + Structured Outputs (strict) |
 | 검증 | pydantic 2 (LLM 출력 스키마, 팀 결과 스키마) |
@@ -79,7 +83,7 @@ flowchart TB
   E -->|"평가 실행"| Z["끝"]
   E -->|"서비스 실행"| W["승인 대기 (WAITING_APPROVAL): 멈춤"]
   W -->|"승인"| K["precheck: 도구가 준비됐나"]
-  K --> X["회의록 → 할 일 → 캘린더 → 알림 (지금은 가짜 도구)"]
+  K --> X["회의록 → 할 일 → 캘린더 → 알림 "]
   X --> V["verify: 계획한 것이 모두 밖에 있나"]
   V -->|"모두 있음"| OK["SUCCEEDED"]
   V -->|"빠지거나 모름"| M["MANUAL_REQUIRED"]
@@ -90,25 +94,31 @@ flowchart TB
   B -->|"입력이 틀림"| F["FAILED"]
   C -->|"세 번 모두 실패"| F
 ```
+*쓰기는 사람이 승인한 뒤에만 시작하고, 성공은 밖에서 다시 찾아진 것만 센다.*
 
 - LLM 은 근거를 줄 번호로 내고, 코드가 전사본 원문을 그대로 복사합니다.
 - 규칙 검사는 할 일을 지우지 않습니다. 명단에 없는 담당자와 요일이 맞지 않는 기한은 값만 비웁니다.
 - 전사본은 `이름: 발언` 한 줄 모양으로 읽습니다. 읽지 못한 줄은 버리되 몇 줄인지 접수 메시지와 승인 메시지에 적습니다.
 - [고쳐서 승인] 은 할 일의 내용 · 담당자 · 기한 · 확정 여부를 고칩니다. AI 가 낸 처음 초안은 따로 남습니다.
 - 승인은 초안의 판(내용 해시)에 묶입니다. 승인자가 아닌 사람 · 이미 처리된 실행 · 옛 판의 누름은 기록만 남기고 아무것도 바꾸지 않습니다.
-- 등록은 쓰기마다 대장에 "보내는 중" 을 먼저 적고, 쓴 뒤에 받은 ID 를 적습니다. 도중에 꺼지면 대장을 보고 끝난 것은 건너뛰고, 보내다 만 것은 밖에 있는지 찾아본 뒤에 이어 갑니다.
+- 기한 있는 할 일은 담당자의 캘린더에, 회의는 공통 캘린더에 종일 일정으로 넣습니다. 담당자나 기한이 없는 일은 Notion 에만 남고, 승인 화면과 끝 안내에 몇 건인지 적습니다.
+- 멤버 ID 를 아는 담당자에게는 맡은 일을 DM 으로 보냅니다. 기한이 빠른 일이 위에 옵니다. 승인자에게는 승인한 뒤 할 일을 한 통에 모아 보냅니다: 본인이 맡은 일 · 직접 전할 사람(외부 인원과 Slack 을 쓰지 않는 사람) · 담당자를 정할 일.
+- 등록은 쓰기마다 대장에 "보내는 중" 을 먼저 적고, 쓴 뒤에 받은 ID 를 적습니다. 도중에 꺼지면 대장을 보고 끝난 것은 건너뛰고, 보내다 만 것은 밖에 있는지 찾아본 뒤에 이어 갑니다. 갔는지 모르는 Slack 알림만은 다시 보내지 않고 승인자에게 이름을 알려 줍니다.
 - 평가 실행은 초안에서 멈춥니다. 채점은 사람이 고치기 전 초안으로 하기 때문입니다.
 
 구조와 이유는 [ARCHITECTURE.md](ARCHITECTURE.md) 와 [DECISIONS.md](DECISIONS.md) 에 있습니다.
 
 ## 4. 아직 안 되는 것
 
-- 실제 Notion · Google Calendar · Slack 알림 도구, Drive 보관. 순서와 대장만 있고 도구는 가짜입니다
+- 실제 계정에서 아직 확인하지 못한 것: 담당자 본인에게 가는 DM, 등록 도중 꺼졌다 켜기, 만들어 둔 캘린더 다시 쓰기 ([docs/ACCOUNTS.md](docs/ACCOUNTS.md) 4절)
+- Drive 보관
+- 사람별 캘린더의 공유. 사람이 손으로 합니다 (D-045)
+- 결정 · 할 일 · 미결을 합쳐 90건 남짓을 넘는 회의의 등록. 쓰기 전에 거절합니다
 - 되돌리기. 일부만 쓰고 막히면 쓴 것을 그대로 두고 `MANUAL_REQUIRED` 로 끝냅니다
-- Slack 을 쓰지 않는 사람 · 외부 인원 · 불참자에게 알림을 나눠 보내는 것 (D-032 ~ D-034, 설계만 있음)
+- 명단에 없는 사람을 [고쳐서 승인] 에서 담당자로 적는 것 (D-033, 설계만 있음)
 - 담당자가 DM 에서 체크하고 캔버스로 전체 현황을 보는 것 (D-042, 설계만 있음)
 - 다른 승인자가 승인을 넘겨받는 것, 승인할 때 승인자 목록을 다시 보는 것 (D-035, 설계만 있음)
-- Slack 문은 가짜 Slack 으로만 시험했습니다. 실제 워크스페이스에서 확인할 것은 [docs/SLACK.md](docs/SLACK.md) 4절에 있습니다.
+- 실제 Slack 에서 아직 확인하지 못한 것 (봇을 끈 동안 올린 파일, 채널에 있는 사람의 `@` 등): [docs/SLACK.md](docs/SLACK.md) 4절
 - 승인 화면에서 빠진 할 일을 더하거나, 규칙 검사가 뺀 결정을 되살리는 것
 - 녹음부터 돌리는 `audio` 방식
 - 감사 기록 파일
@@ -116,5 +126,5 @@ flowchart TB
 
 ## 코드 읽는 순서
 
-`src/meeting_note_agent/` 는 이 순서로 읽습니다: `config` → `transcript` → `schemas` → `prompt` → `usage` → `llm` → `rules` → `graph` → `eval_run`, 이어서 `store` → `approval` → `approval_run`, 그다음 `slack_view` → `slack_door`, 마지막으로 `registration` (이어서 `store` 의 맨 아래와 `graph` 의 등록 노드).
+`src/meeting_note_agent/` 는 이 순서로 읽습니다: `config` → `transcript` → `schemas` → `prompt` → `usage` → `llm` → `rules` → `graph` → `eval_run`, 이어서 `store` → `approval` → `approval_run`, 그다음 `slack_view` → `slack_door`, 그리고 `registration` (이어서 `store` 의 맨 아래와 `graph` 의 등록 노드), 마지막으로 `web` → `notion` → `gcal` → `slack_notice` → `google_login`.
 `#:` 로 시작하는 줄은 읽고 지우는 학습 주석입니다.

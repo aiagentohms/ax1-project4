@@ -49,13 +49,15 @@ verify: (bash members/youngmin/scripts/verify.sh 의 마지막 줄)
 | 결과 파일 형식 | `shared/tools/validate.py` → `verify.sh` 3번 | 검사됨 |
 | `shared/` 를 `main` 과 맞춘 뒤 작업 | `verify.sh` 1번 | 검사됨 |
 | 정답 · 시험 조건 파일을 코드에 쓰지 않는다 | `verify.sh` 4번 (파일 이름이 주석 밖에 나오는지) | 검사됨 (이름만 본다) |
-| 키를 파일에 남기지 않는다 | `.gitignore` 의 `.env` · `verify.sh` 4번 | 검사됨 (`sk-` · `xoxb-` · `xapp-` 모양만 본다) |
+| 키를 파일에 남기지 않는다 | `.gitignore` 의 `.env` · `verify.sh` 4번 | 검사됨 (OpenAI · Slack · Notion · Google 의 값 모양만 본다) |
 | 대본의 U-번호를 떼고 넣는다 | `tests/test_transcript.py` | 검사됨 (이 폴더의 코드만) |
 | 재시도는 최대 3번 호출 | `tests/test_llm.py` | 검사됨 |
-| 의존 방향 다섯 가지 ([ARCHITECTURE.md](ARCHITECTURE.md)) | 없음 | **약속뿐** |
+| 의존 방향 여섯 가지 ([ARCHITECTURE.md](ARCHITECTURE.md)) | 없음 | **약속뿐** |
 | 프롬프트는 연습용 회의로만 고친다 | 없음 | **약속뿐** |
-| 승인 뒤에만 등록한다 · 두 번 눌러도 등록은 한 번 | `tests/test_approval.py` · `tests/test_slack.py` (가짜 도구, 가짜 Slack) | 검사됨 (실제 도구는 다음 묶음부터) |
-| 등록 도중 꺼지거나 답을 못 받아도 두 번 쓰지 않는다 · 확인되지 않은 것을 성공이라고 하지 않는다 | `tests/test_registration.py` (가짜 도구) | 검사됨 (실제 도구는 다음 묶음부터) |
+| 승인 뒤에만 등록한다 · 두 번 눌러도 등록은 한 번 | `tests/test_approval.py` · `tests/test_slack.py` (가짜 도구, 가짜 Slack) | 검사됨 (실제 Slack 에서도 두 번째 누름이 거절됨, 12-28) |
+| 등록 도중 꺼지거나 답을 못 받아도 두 번 쓰지 않는다 · 확인되지 않은 것을 성공이라고 하지 않는다 | `tests/test_registration.py` (가짜 도구) · `tests/test_tools.py` (실제 도구, 가짜 서버) | 검사됨 (실제 계정에서 끊김과 꺼짐은 확인 전) |
+| 갔는지 모르는 알림은 다시 보내지 않는다 · 외부 인원에게 직접 보내지 않는다 | `tests/test_tools.py` · `tests/test_registration.py` | 검사됨 |
+| 연습은 실제 저장소를 건드리지 않는다 | `tests/test_slack.py` | 검사됨 |
 | 봇 토큰은 `files.slack.com` 에만 보낸다 | `tests/test_slack.py` | 검사됨 |
 
 "약속뿐" 인 줄이 다음에 깨질 자리다.

@@ -10,6 +10,7 @@
 4. [ARCHITECTURE.md](ARCHITECTURE.md) — 모듈 경계와 의존 방향
 5. [DECISIONS.md](DECISIONS.md) — 열린 것과 정한 것. **"AI 가 정함 · 확인 전" 은 결정이 아니다**
 6. [docs/GLOSSARY.md](docs/GLOSSARY.md) — 헷갈린 적이 있는 말
+7. 실제 등록을 다룰 때: [docs/ACCOUNTS.md](docs/ACCOUNTS.md) — 계정 준비와 아직 확인하지 못한 것
 
 출력 값의 기준과 채점은 [평가셋 README](../../shared/eval-set/README.md) 2 · 3장이 주인이다.
 
@@ -69,7 +70,10 @@ bash members/youngmin/scripts/verify.sh
 - **`recover` 는 켤 때만**: 실행이 도는 중에 부르면 같은 실행을 겹쳐 돌린다
 - **Slack 에 보이는 글은 `slack_view.esc` 를 지난다**: 전사본에서 온 글을 그대로 내보내면 `<!channel>` 이 채널 전체 알림이 된다. → `tests/test_slack.py`
 - **Slack 버튼 · 창 처리의 첫 일은 `ack`**: 3초를 넘기면 누른 사람에게 오류가 보인다. LLM 이나 등록은 `ack` 뒤에 한다. → `tests/test_slack.py`
-- **봇은 한 번에 하나**: 둘을 켜면 이벤트가 나뉘어 간다. `approval_run` 도 같은 DB 를 쓰므로 봇을 끄고 돌린다
+- **봇은 한 번에 하나**: 둘을 켜면 이벤트가 나뉘어 간다. `approval_run` 은 연습 봇(`--dry`)과 같은 DB 를 쓰므로 연습 봇을 끄고 돌린다
+- **`slack_door` 는 실제로 쓴다**: `--dry` 를 빼고 켜면 승인이 Notion · Calendar · DM 으로 나간다. 확인하려고 켤 때는 `--dry` 다. 실제로 켜는 것은 영민이 한다
+- **쓰기를 다시 보내는 코드를 도구에 넣지 않는다**: 다시 보낼지는 등록 대장이 정한다. `slack_sdk` 는 연결이 끊기면 기본으로 한 번 더 보내므로 알림용 연결(`notice_client`)에서 껐다. → `tests/test_tools.py`
+- **Notion 속성 이름은 코드와 문서 두 곳에 있다**: `notion.py` 의 `MINUTES` · `TASKS` 를 바꾸면 [docs/ACCOUNTS.md](docs/ACCOUNTS.md) 1-1 과 이미 만든 DB 도 바꿔야 한다
 
 ## 작업일지
 
