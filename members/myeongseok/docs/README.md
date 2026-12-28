@@ -9,6 +9,7 @@
 - [운영·재현](operations.md), [시연](demo.md)
 - [현재 검증 후보와 한계](release_candidate.md), [누적 검증](verification.md)
 - [개발일지·사용자/AI/팀원 기여](development_log.md)
+- [팀 공유용 오케스트레이션 개발 인사이트](orchestration_insights.md)
 
 ## 설치와 연결
 
