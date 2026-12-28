@@ -62,7 +62,8 @@ fi
 #: -I 는 바이너리 파일을 건너뛰고, -l 은 파일 이름만 찍는다 (키 값 자체는 화면에 찍지 않는다).
 #: .env 는 키를 두는 곳이라 뺀다. .venv 는 설치된 패키지다.
 #: 3단계: Slack 토큰(xoxb- 봇, xapp- 앱)의 모양도 함께 본다.
-if grep -rIlE '(sk-|xox[a-z]-|xapp-)[A-Za-z0-9_-]{20,}' members/youngmin results/youngmin \
+#: 4단계: Notion 토큰(ntn_), 구글 클라이언트 비밀(GOCSPX-)과 갱신 토큰(1//0)의 모양도 본다.
+if grep -rIlE '(sk-|xox[a-z]-|xapp-|ntn_|GOCSPX-|1//0)[A-Za-z0-9_-]{20,}' members/youngmin results/youngmin \
     --exclude-dir=.venv --exclude-dir=.pytest_cache --exclude=.env 2>/dev/null; then
   echo "❌ 위 파일에 API 키로 보이는 값이 있다"
   fail=1
