@@ -22,6 +22,7 @@ from slack_sdk.errors import SlackApiError
 from . import config, slack_view as view
 from .approval import ApprovalService
 from .graph import draft_version
+from .registration import dry_tools
 from .store import AlreadyRunning
 from .transcript import parse_transcript
 from .usage import require_price
@@ -234,7 +235,7 @@ class SlackDoor:
                 self._draw(intake, "approval_ts", text, view.approval_message(run, draft, review, self._members()), thread)
         if run["status"] == "WAITING_APPROVAL":
             self._schedule_reminder(run, thread)
-        elif run["status"] in ("SUCCEEDED", "REJECTED", "FAILED"):
+        elif run["status"] in ("SUCCEEDED", "REJECTED", "FAILED", "MANUAL_REQUIRED"):
             self._cancel_reminder(intake)
             self._say(thread, view.closing(run))
         self.store.update_intake(run_id, announced=run["status"])
@@ -345,7 +346,7 @@ def main() -> None:
         raise SystemExit(f"members/youngmin/.env 에 채울 것: {', '.join(missing)} (만드는 법: members/youngmin/docs/SLACK.md)")
     require_price(config.OPENAI_MODEL)
 
-    service = ApprovalService(register=lambda draft: [])
+    service = ApprovalService(dry_tools())
     app = App(token=config.SLACK_BOT_TOKEN)
     door = SlackDoor(service, app.client, config.SLACK_CHANNEL_ID, config.SLACK_APPROVERS)
     door.register(app)

@@ -21,6 +21,7 @@ import os
 
 from . import config
 from .approval import ApprovalService
+from .registration import dry_tools
 from .store import AlreadyRunning
 from .transcript import load_eval_meeting
 from .usage import require_price
@@ -33,13 +34,6 @@ _MESSAGE = {
 }
 
 
-def fake_register(draft: dict) -> list[dict]:
-    """가짜 등록: 화면에 찍기만 한다. 4단계에서 진짜 도구로 바뀐다."""
-    for item in draft["action_items"]:
-        print(f"  [가짜 등록] {item['owner'] or '담당자 없음'} · {item['due'] or '기한 없음'} · {item['task']}")
-    return [{"tool": "other", "action": "create", "external_id": f"fake-{n}", "status": "ok"} for n, _ in enumerate(draft["action_items"], 1)]
-
-
 def _show(service: ApprovalService, run_id: str) -> None:
     run = service.store.get_run(run_id)
     if run is None:
@@ -49,6 +43,8 @@ def _show(service: ApprovalService, run_id: str) -> None:
         print(f"사유: {run['reason']}")
     if run["draft_version"]:
         print(json.dumps(service.store.get_draft(run_id, run["draft_version"]), ensure_ascii=False, indent=2))
+    for row in service.store.ledger(run_id):
+        print(f"대장 {row['item_key']} · {row['state']} · {row['external_id'] or '-'}")
     for p in service.store.presses(run_id):
         print(f"누름 {p['pressed_at']} · {p['user']} · {p['action']} · {p['result']}")
 
@@ -74,7 +70,7 @@ def main() -> None:
         if not os.getenv("OPENAI_API_KEY"):
             raise SystemExit("OPENAI_API_KEY 가 없습니다. members/youngmin/.env.example 을 .env 로 복사해 키를 넣으세요.")
 
-    service = ApprovalService(register=fake_register)
+    service = ApprovalService(dry_tools())
     if args.command == "start":
         meeting, utterances = load_eval_meeting(args.meeting_id)
         try:

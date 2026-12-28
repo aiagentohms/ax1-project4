@@ -1,4 +1,4 @@
-"""시스템 저장소(SQLite): 실행 상태 · 초안의 판 · 누름 기록 · Slack 접수. 실행 상태의 기준"""
+"""시스템 저장소(SQLite): 실행 상태 · 초안의 판 · 누름 기록 · Slack 접수 · 등록 대장. 실행 상태의 기준"""
 from __future__ import annotations
 import json
 import sqlite3
@@ -55,10 +55,18 @@ CREATE TABLE IF NOT EXISTS intakes (
     reminder_id TEXT,
     announced   TEXT
 );
+CREATE TABLE IF NOT EXISTS ledger (
+    item_key    TEXT PRIMARY KEY,
+    run_id      TEXT NOT NULL REFERENCES runs(run_id),
+    tool        TEXT NOT NULL,
+    action      TEXT NOT NULL,
+    state       TEXT NOT NULL,
+    external_id TEXT,
+    sent_at     TEXT NOT NULL,
+    received_at TEXT
+);
 """
 
-#: 누름마다 (지금 있어야 할 상태, 바뀔 상태). 여기에 없는 누름은 없다.
-#: open_ 으로 시작하는 셋은 창을 여는 누름이고, unchecked 는 확인할 것을 다 체크하지 않고 누른 [승인] 이다. 상태를 같은 값으로 "바꾸므로" 판정과 기록만 하고 아무것도 달라지지 않는다.
 _PRESS = {
     "open_accept": ("RECEIVED", "RECEIVED"),
     "accept": ("RECEIVED", "VALIDATED"),
@@ -245,3 +253,24 @@ class Store:
         #: IS NOT 은 비어 있는 값(NULL)도 "다르다" 로 본다. != 는 NULL 과 견주면 참도 거짓도 아니어서 줄이 빠진다.
         with closing(self._connect()) as db:
             return [r["run_id"] for r in db.execute("SELECT run_id FROM runs JOIN intakes USING (run_id) WHERE announced IS NOT status ORDER BY runs.created_at")]
+
+
+    def ledger_begin(self, run_id: str, item_key: str, tool: str, action: str) -> tuple[bool, dict]:
+        """보내기 전에 적는다. (처음 적는 줄인가, 그 줄) 을 돌려준다."""
+        #: 이 함수가 끝난 뒤에야 밖으로 보낸다. 그래서 "대장에 없으면 보낸 적이 없다" 가 언제나 참이다.
+        with closing(self._connect()) as db, db:
+            first = db.execute(
+                "INSERT OR IGNORE INTO ledger (item_key, run_id, tool, action, state, sent_at) VALUES (?, ?, ?, ?, 'sending', ?)",
+                (item_key, run_id, tool, action, _now()),
+            ).rowcount == 1
+            return first, dict(db.execute("SELECT * FROM ledger WHERE item_key = ?", (item_key,)).fetchone())
+
+    def ledger_end(self, item_key: str, state: str, external_id: str | None = None) -> None:
+        """답을 받은 뒤(또는 받지 못한 채로) 결과를 적는다."""
+        with closing(self._connect()) as db, db:
+            db.execute("UPDATE ledger SET state = ?, external_id = ?, received_at = ? WHERE item_key = ?", (state, external_id, _now(), item_key))
+
+    def ledger(self, run_id: str) -> list[dict]:
+        """이 실행의 대장. 보낸 순서대로."""
+        with closing(self._connect()) as db:
+            return [dict(r) for r in db.execute("SELECT * FROM ledger WHERE run_id = ? ORDER BY rowid", (run_id,))]

@@ -15,6 +15,7 @@ from slack_sdk.models.blocks import Block
 
 from meeting_note_agent import slack_view as view
 from meeting_note_agent.config import EVAL_SET_DIR
+from meeting_note_agent.registration import Refused
 from meeting_note_agent.slack_door import SlackDoor, download
 from meeting_note_agent.transcript import load_eval_meeting
 
@@ -394,3 +395,23 @@ def test_token_goes_only_to_slack_files(url, monkeypatch):
     monkeypatch.setattr("urllib.request.build_opener", lambda *a: SimpleNamespace(open=lambda *a, **k: pytest.fail("밖으로 나감")))
     with pytest.raises(OSError):
         download(url, "가짜")
+
+
+@pytest.mark.parametrize("trouble, status, said", [
+    ("check", "FAILED", "승인은 받았지만 등록하지 못했습니다"),
+    ("create", "MANUAL_REQUIRED", "이미 등록된 것이 남아 있을 수 있어"),
+])
+def test_blocked_registration_is_told_as_it_is(world, trouble, status, said):
+    #: 승인한 뒤에 막힌 것을 "초안을 만들지 못했다" 거나 "등록했다" 고 말하지 않는다.
+    def refuse(*args):
+        if trouble == "check" or args[0].kind == "task":
+            raise Refused("DB <운영>")
+        return "id"
+
+    setattr(world.tool, trouble, refuse)
+    world.upload()
+    run_id = world.last_button("open_accept")
+    world.accept()
+    world.click("approve", world.last_button("approve"))
+    assert world.status(run_id) == status and said in world.slack.said()
+    assert "초안을 만들지 못했습니다" not in world.slack.said() and "DB &lt;운영&gt;" in world.slack.said()
