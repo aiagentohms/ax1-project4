@@ -128,9 +128,32 @@ PYTHONPATH=members/jeonggi/src members/jeonggi/.venv/Scripts/python.exe -m jeong
 
 테스트는 승인된 샌드박스의 가상 자료만 사용합니다. 실서비스·모델 연동 검증을 로컬 합성 회귀 시험과 구분합니다. 클라우드 전달 기능을 켠 모델 서버나 권한 없는 공유 PC에서는 사용하지 않습니다.
 
+### Notion 테스트 DB에 승인한 초안 게시
+
+이 단계는 **화자 확인과 별개**입니다. 검증을 통과한 기존 초안의 `run_id`를 이어받아 초안과 근거 파일을 감사 기록의 해시와 대조합니다. 승인자가 미리 본 회의록과 선택한 확정 업무를 별도 페이지로 만듭니다. 담당자 미확인·보류 업무, 전사 원문과 근거 인용은 전송하지 않습니다. 근거는 발화 ID로만 남습니다. Drive·Calendar·Slack은 이 명령으로 변경되지 않습니다.
+
+실제 비공개 테스트 DB에서는 승인한 가상 회의록 한 페이지의 생성과 제목·본문·`Automation Key` 재조회를 확인했습니다. 개별 업무 페이지 등록과 실패 후 실제 휴지통 처리는 아직 실서비스에서 검증하지 않았습니다.
+
+1. [Notion Developer portal](https://app.notion.com/developers/connections)에서 워크스페이스 소유자가 **내부 연결**을 만듭니다. `API token` 방식을 선택하고 읽기·추가 및 보상용 수정 권한만 켭니다. [공식 설정 가이드](https://developers.notion.com/guides/connections-and-tokens/internal-connections)를 참고하세요.
+2. 공개하지 않은 **원본 테스트 DB 한 곳**만 `Content access` 또는 DB의 `Connections → Add connection`에서 공유합니다. 기본 제목 속성에 더해 이름이 `Automation Key`인 **텍스트** 속성을 추가합니다. DB의 `Manage data sources → Copy data source ID`에서 데이터 소스 ID를 복사합니다. DB 링크나 보기 ID와 다른 값입니다.
+3. Windows에서는 `%LOCALAPPDATA%\JeonggiNotionTest\.env`를 로컬에 직접 만들고 [`.env.example`](.env.example)의 Notion 항목만 채웁니다. `NOTION_APPROVER_LOGIN`은 게시를 맡은 OS 사용자의 로그인 이름(`python -c "import os; print(os.getlogin())"`)입니다. 토큰을 채팅, 실행 인자, 로그, Git에 넣지 않습니다.
+
+저장소 루트에서 설치된 Python 환경을 사용합니다. Windows에서는 아래 예시처럼 로그인한 승인자가 **Windows Terminal/PowerShell**에서 직접 실행하세요. 인증 파일을 다른 위치에 두었으면 `notion_cli` 바로 뒤, 하위 명령 앞에 `--env <저장소 밖 .env 절대 경로>`를 추가합니다.
+
+```powershell
+$env:PYTHONPATH = 'members/jeonggi/src'
+python -B -m jeonggi_workflow.notion_cli check
+python -B -m jeonggi_workflow.notion_cli publish --runtime-dir 'members/jeonggi/.runtime' --run-id '<가상 실행 ID>'
+python -B -m jeonggi_workflow.notion_cli status --runtime-dir 'members/jeonggi/.runtime' --run-id '<가상 실행 ID>'
+```
+
+- `check`는 대상과 속성만 읽으며 쓰기 권한이나 실제 등록을 검증하지 않습니다. `401`은 토큰, `403`은 권한, `404`는 공유 여부와 데이터 소스 ID부터 확인합니다.
+- `--runtime-dir`은 초안 `drafts/`와 `state.sqlite3`를 보관한 **같은** 기존 로컬 폴더입니다. `publish`는 대상·내용·되돌릴 범위를 보여 주고 화면에 표시된 `PUBLISH …`를 정확히 입력한 경우에만 진행합니다. `REJECT`는 게시 없이 종료합니다. `--items 1 3`은 할 일 배열의 1번과 3번만 선택합니다. `--items`만 주면 회의록만 게시합니다. 옵션을 안 주면 확정 업무를 모두 미리 보여 줍니다. 승인 전에 중단하면 나중에 다시 검토할 수 있습니다.
+- 각 페이지는 원본 데이터 소스·제목·키·본문을 재조회해 확인합니다. 후속 등록 실패 시, 이 실행에서 새로 생성하고 검증한 미변경 페이지만 승인 범위에서 휴지통으로 보내고 재조회합니다. `MANUAL_REQUIRED`나 중단된 `EXECUTING`은 무조건 다시 실행하지 않습니다. 같은 SQLite의 `notion_publications`, `notion_publish_events`와 테스트 DB의 `Automation Key`로 남은 객체를 대조하세요. 기존 페이지 수정, 자동 재게시, 공유 PC/원격 승인, LangGraph 연결은 이 시험 경로의 범위 밖입니다.
+
 ## 도구와 기술
 
-- 현재: Python(`http.server`, `sqlite3`, `unittest`), Slack·Google Drive 공식 Python SDK, Google OAuth Desktop 인증, `python-dotenv`, 로컬 Cohere Transcribe 2.0·DiariZen, 로컬 화자 확인, Ollama·Basalt 선택형 추출과 Pydantic 결과 검증.
+- 현재: Python(`http.server`, `sqlite3`, `unittest`), Slack·Google Drive 공식 Python SDK, Google OAuth Desktop 인증, Notion 공식 REST API 연동 시험 경로, `python-dotenv`, 로컬 Cohere Transcribe 2.0·DiariZen, 로컬 화자 확인, Ollama·Basalt 선택형 추출과 Pydantic 결과 검증.
 - 설계: LangGraph로 승인·재개, SQLite로 감사 이력, Slack·Google Drive·Notion·Google Calendar는 공식 API·SDK, Langfuse는 허용된 지표 전송에 사용합니다. API 전사와 운영 모델 선정은 후속 작업입니다.
 
 ## 워크플로우
@@ -143,4 +166,4 @@ PYTHONPATH=members/jeonggi/src members/jeonggi/.venv/Scripts/python.exe -m jeong
 
 ## 아직 안 되는 것
 
-`--speaker-review`를 쓰지 않으면 기존대로 로컬 전사까지만 진행합니다. 전사 원문의 Drive 보관, API 전사, LangGraph 실행·재개, 승인 후 게시와 전체 평가 실행은 아직 연결하지 않았습니다.
+`--speaker-review`를 쓰지 않으면 기존대로 로컬 전사까지만 진행합니다. Notion은 별도의 로컬 승인 명령으로 시험할 수 있습니다. 전사 원문의 Drive 보관, API 전사, LangGraph 실행·재개, Slack에서의 최종 검토·배정 통지, Calendar 등록과 전체 평가 실행은 아직 연결하지 않았습니다.
