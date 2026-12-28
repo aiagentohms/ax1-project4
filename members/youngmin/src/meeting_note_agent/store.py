@@ -1,23 +1,5 @@
-"""시스템 저장소(SQLite): 실행 상태 · 초안의 판 · 누름 기록 · Slack 접수. 실행 상태의 기준은 여기다."""
-#: ──────────────────────────────────────────────────────────────────────
-#: 2단계 읽는 순서 2/4 — store.py   (1/4 graph.py → 2/4 store.py → 3/4 approval.py → 4/4 approval_run.py)
-#: 왜 체크포인터 말고 저장소가 또 필요한가:
-#:   체크포인터 : 그래프가 "어디까지 갔고 상태가 무엇인가" 를 저장한다. LangGraph 가 표를 만들고 관리한다
-#:   저장소     : "지금 버튼을 눌러도 되는가, 누가 눌렀는가" 를 저장한다. 우리가 묻고 우리가 바꾼다
-#: 버튼 두 번 누름을 막으려면 "대기 중일 때만 한 번 바꾼다" 가 필요한데, 체크포인터에는 그런 명령이 없다.
-#:
-#: 3단계 읽는 순서 2/6 — store.py   (transcript → store → graph → approval → slack_view → slack_door)
-#: 3단계에서 더한 것 셋:
-#:   events          : 이미 받은 Slack 이벤트. 같은 이벤트가 다시 오면 아무것도 하지 않는다
-#:   intakes         : Slack 에서 온 실행의 파일 내용과 메시지 자리. 실행 하나에 한 줄
-#:   runs.material   : 그래프에 넣을 재료(회의 정보 + 발화). 꺼져도 처음부터 다시 돌릴 수 있다
-#: 설계 문서의 files · meetings 표는 만들지 않았다. 회의 키를 파일 내용의 해시로 정하니
-#: "같은 파일을 다시 올렸는가" 를 아래 one_open_run 색인이 이미 대답하기 때문이다 (D-027).
-#: ledger · tasks 는 4단계(등록)에서 더한다.
-#: 확인한 문서: https://docs.python.org/3/library/sqlite3.html · https://www.sqlite.org/partialindex.html
-#: ──────────────────────────────────────────────────────────────────────
+"""시스템 저장소(SQLite): 실행 상태 · 초안의 판 · 누름 기록 · Slack 접수. 실행 상태의 기준"""
 from __future__ import annotations
-
 import json
 import sqlite3
 import uuid
@@ -25,10 +7,6 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
-#: 부분 유일 색인(one_open_run): WHERE 에 걸리는 줄끼리만 meeting_key 가 겹치지 않아야 한다.
-#: 거절 · 실패 · 되돌림으로 끝난 회의는 다시 올릴 수 있고, 진행 중이거나 등록이 끝난 회의는 두 번째 실행을 만들 수 없다.
-#: MANUAL_REQUIRED 도 막는다. 밖에 남은 것이 있는데 다시 돌리면 겹쳐 쌓이기 때문이다.
-#: approver 는 [접수] 를 누르기 전까지 비어 있다. 누른 사람이 그 회의의 승인자가 된다 (D-006).
 _OPEN = "status NOT IN ('REJECTED', 'FAILED', 'COMPENSATED')"
 _SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS runs (
@@ -80,13 +58,14 @@ CREATE TABLE IF NOT EXISTS intakes (
 """
 
 #: 누름마다 (지금 있어야 할 상태, 바뀔 상태). 여기에 없는 누름은 없다.
-#: open_ 으로 시작하는 셋은 창을 여는 누름이다. 상태를 같은 값으로 "바꾸므로" 판정과 기록만 하고 아무것도 달라지지 않는다.
+#: open_ 으로 시작하는 셋은 창을 여는 누름이고, unchecked 는 확인할 것을 다 체크하지 않고 누른 [승인] 이다. 상태를 같은 값으로 "바꾸므로" 판정과 기록만 하고 아무것도 달라지지 않는다.
 _PRESS = {
     "open_accept": ("RECEIVED", "RECEIVED"),
     "accept": ("RECEIVED", "VALIDATED"),
     "decline": ("RECEIVED", "REJECTED"),
     "open_edit": ("WAITING_APPROVAL", "WAITING_APPROVAL"),
     "open_reject": ("WAITING_APPROVAL", "WAITING_APPROVAL"),
+    "unchecked": ("WAITING_APPROVAL", "WAITING_APPROVAL"),
     "approve": ("WAITING_APPROVAL", "EXECUTING"),
     "reject": ("WAITING_APPROVAL", "REJECTED"),
 }
@@ -112,10 +91,6 @@ class Store:
             db.executescript(_SCHEMA)
 
     def _connect(self) -> sqlite3.Connection:
-        #: 일 하나마다 연결을 새로 연다. Slack 처리기는 여러 스레드에서 부르는데, SQLite 연결은 스레드끼리 나눠 쓰지 못한다.
-        #: 아래에서 되풀이되는 `with closing(...) as db, db:` 는 둘을 한다.
-        #:   closing(...) : 끝나면 연결을 닫는다
-        #:   db           : 블록이 잘 끝나면 commit, 예외가 나면 rollback 한다 (블록 하나 = 트랜잭션 하나)
         db = sqlite3.connect(self.path, timeout=10)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys = ON")
@@ -126,8 +101,6 @@ class Store:
 
         재료(material)까지 있으면 VALIDATED, 없으면 [접수] 를 기다리는 RECEIVED 로 시작한다.
         """
-        #: 터미널(approval_run)은 재료를 들고 시작하고, Slack 은 파일만 있는 채로 시작해 [접수] 때 재료가 생긴다.
-        #: 실행 ID 는 LangGraph 의 thread_id 로도 쓴다. 저장소의 한 줄과 체크포인트 한 묶음이 같은 이름으로 이어진다.
         run_id = "r_" + uuid.uuid4().hex[:12]
         now = _now()
         try:
@@ -137,14 +110,11 @@ class Store:
                     (run_id, meeting_key, "VALIDATED" if material else "RECEIVED", approver, _dump(material) if material else None, now, now),
                 )
                 if intake:
-                    #: 실행과 접수를 한 트랜잭션에 넣는다. "실행은 있는데 어느 Slack 메시지인지 모르는" 줄이 생기지 않는다.
                     db.execute(
                         "INSERT INTO intakes (run_id, channel, thread_ts, file_name, content) VALUES (:run_id, :channel, :thread_ts, :file_name, :content)",
                         {"run_id": run_id, **intake},
                     )
         except sqlite3.IntegrityError as e:
-            #: "있는지 먼저 조회하고 없으면 넣기" 로 하지 않는다. 조회와 넣기 사이에 다른 요청이 끼어들 수 있다.
-            #: 그냥 넣어 보고, 색인이 거절하면 이미 있는 것이다.
             raise AlreadyRunning(meeting_key) from e
         return run_id
 
@@ -160,10 +130,6 @@ class Store:
 
     @staticmethod
     def _transition(db: sqlite3.Connection, run_id: str, expected: str, new: str, changes: dict) -> bool:
-        #: 이 파일에서 가장 중요한 한 문장이다. 상태를 바꾸는 SQL 은 여기에만 있다.
-        #: 확인(WHERE status = 기대값)과 변경(SET status = 새값)이 한 문장이라 그 사이에 아무도 끼어들지 못한다.
-        #: rowcount 1 = 내가 바꿨다. 0 = 남이 먼저 바꿨거나 기대한 상태가 아니다.
-        #: 칸 이름(changes 의 키)은 코드에만 적혀 있고 밖에서 들어오지 않는다. 밖에서 온 값은 모두 ? 자리로 들어간다.
         changes = {"status": new, "updated_at": _now(), **changes}
         columns = ", ".join(f"{name} = ?" for name in changes)
         cur = db.execute(f"UPDATE runs SET {columns} WHERE run_id = ? AND status = ?", (*changes.values(), run_id, expected))
@@ -258,8 +224,6 @@ class Store:
 
     def same_meeting(self, title: str, date: str) -> bool:
         """제목과 날짜가 같은 회의가 진행 중이거나 등록이 끝났는가."""
-        #: 내용이 조금이라도 다른 파일은 회의 키가 달라 색인에 걸리지 않는다. 같은 회의의 고친 전사본이 그렇다.
-        #: 그대로 두면 한 회의가 두 번 등록되므로 접수 창에서 사람에게 묻는다.
         query = f"SELECT 1 FROM runs WHERE material ->> '$.meeting.title' = ? AND material ->> '$.meeting.date' = ? AND {_OPEN}"
         with closing(self._connect()) as db:
             return db.execute(query, (title, date)).fetchone() is not None
@@ -269,6 +233,12 @@ class Store:
         with closing(self._connect()) as db:
             rows = db.execute("SELECT material FROM runs WHERE material IS NOT NULL ORDER BY created_at").fetchall()
         return {a["name"]: a["role"] for r in rows for a in json.loads(r["material"])["meeting"]["attendees"]}
+
+    def known_contacts(self) -> dict[str, str]:
+        """지금까지 접수한 회의에서 이름마다 마지막으로 적은 셋째 칸 (멤버 ID 나 '외부')."""
+        with closing(self._connect()) as db:
+            rows = db.execute("SELECT material FROM runs WHERE material IS NOT NULL ORDER BY created_at").fetchall()
+        return {name: contact for r in rows for name, contact in json.loads(r["material"]).get("contacts", {}).items()}
 
     def unannounced(self) -> list[str]:
         """지금 상태를 아직 Slack 에 알리지 못한 실행. 알리기 직전에 꺼진 것들이다."""

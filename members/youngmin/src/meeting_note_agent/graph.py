@@ -21,6 +21,7 @@ class State(TypedDict, total=False):
     meeting: Meeting
     utterances: list[Utterance]
     absent_recipients: list[str]
+    contacts: dict[str, str]
     unread_lines: int
     status: str
     extraction: dict | None
@@ -76,10 +77,6 @@ def draft_version(draft: dict) -> str:
 
 def request_approval(state: State) -> dict:
     """초안에 판을 매기고 승인 대기로 바꾼다."""
-    #: 3단계 읽는 순서 3/6 — graph.py. 바뀐 곳은 여기와 wait_approval, State 의 unread_lines 한 칸이다.
-    #: 2단계에는 "Slack 승인 메시지를 여기서 보낸다" 고 적어 두었는데 보내지 않기로 바꿨다.
-    #: 이 노드가 도는 순간 저장소의 상태는 아직 VALIDATED 다. 여기서 보내면 사람이 빨리 누른 [승인] 이 "이미 처리된 요청" 으로 거절된다.
-    #: 그래서 그래프가 멈추고 저장소에 옮겨 적힌 뒤에 문(slack_door)이 보낸다.
     return {"draft_version": draft_version(state["draft"]), "status": "WAITING_APPROVAL"}
 
 
