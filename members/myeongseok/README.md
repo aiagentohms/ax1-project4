@@ -1,5 +1,7 @@
 # 명석 — 회의 전사본 승인·등록 워크플로우
 
+필요할 때 `members/myeongseok/Start_Dispatch.cmd`를 더블클릭하면 Slack·전사·ngrok을 한 번에 준비합니다. [원클릭 실행·Notion 등록 시각 안내](docs/start_and_timestamps.md). Notion 새 프로그램 등록은 한국시간·초 단위 시각을 남기며, 기존 항목의 복원 불가능한 초는 미확인으로 구분합니다.
+
 운영 근거 인용은 [원문 구간 번호 선택·원문 복사 방식](docs/evidence_references.md)을 사용합니다. AI의 인용 생략으로 중단되던 사례를 수정했으며, 사용자가 승인한 재추출1건의 실제 검토 대기 전환을 확인했습니다.
 
 2026-12-28: [로컬 음성 전사·화자 확인 확장](docs/audio_transcription.md)을 추가했습니다. 기존 전사본 경로와 별도로 설치하며, 실제 가상 M4A의 Drive→Slack→전사→화자 확인→추출→전체 거절을 검증했습니다. [개발 내역·역할 구분](docs/development_log.md)도 함께 기록합니다.

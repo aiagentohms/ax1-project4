@@ -1,0 +1,21 @@
+{
+  "date": "2026-12-28",
+  "reported_duration_seconds": 3475,
+  "input_bytes": 111225678,
+  "initial_root_cause": "Slack, speech and ngrok processes were stopped; no intake event was recorded",
+  "recovery": "existing Slack file metadata located and queued once; no reupload required",
+  "human_metadata_approval_observed": true,
+  "archive_status": "STORED",
+  "audio_status_at_observation": "MAPPING",
+  "uploads": 1,
+  "polls": 41,
+  "failures": 0,
+  "utterance_count": 279,
+  "speaker_count": 4,
+  "last_utterance_end_seconds": 3474.1,
+  "mapping_notice_delivered": true,
+  "exact_gpu_processing_seconds": "not persisted by current adapter; do not infer from polling time",
+  "registration_batches": 0,
+  "scope": "one long WAV transcription completed; recognition accuracy and final extraction/registration not yet assessed",
+  "privacy": "No transcript, names, tokens, job identifiers or remote IDs included."
+}
