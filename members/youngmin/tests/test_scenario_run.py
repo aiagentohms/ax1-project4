@@ -308,6 +308,6 @@ def test_records_are_never_overwritten_and_carry_no_text(world, tmp_path, capsys
     text = (folder / "T8_r1.json").read_text(encoding="utf-8")
     saved = json.loads(text)
     assert "run_id" not in saved["log"][0]
-    assert saved["passed"] and saved["attempt"] == 1 and saved["log"] == records[0]["log"] and "✅ 통과  T8" in capsys.readouterr().out
+    assert saved["passed"] and saved["attempt"] == 1 and saved["log"] == records[0]["log"] and "✅ 통과  T8  예상 MANUAL_REQUIRED · 실제 MANUAL_REQUIRED" in capsys.readouterr().out
     #: 회의의 글, 온전한 멤버 ID 와 외부 ID 는 팀 저장소에 올라가지 않는다.
     assert not any(secret in text for secret in ("견적", "홍나래", BOSS, OTHER, "page-0", "example.slack.com"))

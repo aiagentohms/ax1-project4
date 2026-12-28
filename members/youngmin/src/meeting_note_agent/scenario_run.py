@@ -361,7 +361,7 @@ def save(records: Iterable[dict], attempt: int, folder: Path = RECORDS) -> None:
         with path.open("x", encoding="utf-8") as f:
             f.write(body.replace('"log": []', f'"log": [\n    {log}\n  ]' if log else '"log": []') + "\n")
         failed = [what for what, ok in record["checks"].items() if not ok]
-        print(f"{'✅ 통과' if record['passed'] else '❌ 실패'}  {record['scenario']}  {record['actual']['status']}  {path.name}" + (f"  (어긋난 것: {', '.join(failed)})" if failed else ""))
+        print(f"{'✅ 통과' if record['passed'] else '❌ 실패'}  {record['scenario']}  예상 {record['expected']['status']} · 실제 {record['actual']['status']}  {path.name}" + (f"  (어긋난 것: {', '.join(failed)})" if failed else ""))
 
 
 def _guide(name: str) -> str:
