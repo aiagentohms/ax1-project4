@@ -21,7 +21,7 @@ from meeting_note_agent.transcript import load_eval_meeting
 from test_approval import FakeTool, service
 from test_graph import fake_fail, fake_ok
 
-CHANNEL, BOSS, OTHER = "C_TEST", "U_BOSS", "U_OTHER"
+CHANNEL, BOSS, OTHER, MEMBER = "C_TEST", "U_BOSS", "U_OTHER", "U0MEMBER1"
 SCRIPT = (EVAL_SET_DIR / "P1" / "script.md").read_bytes()
 PEOPLE = "배수현 / 진행\n임준혁 / 총무\n노아름 / 디자인"
 
@@ -53,7 +53,7 @@ class FakeSlack(WebClient):
         ids = [b["block_id"] for b in blocks if "block_id" in b]
         assert len(ids) == len(set(ids))
         n = len(self.sent)
-        return {"ok": True, "ts": f"{n}.0", "scheduled_message_id": f"Q{n}", "permalink": "https://example.slack.com/x", "file": self.file}
+        return {"ok": True, "ts": f"{n}.0", "scheduled_message_id": f"Q{n}", "permalink": "https://example.slack.com/x", "file": self.file, "members": [BOSS, MEMBER]}
 
     def calls(self, method):
         return [args for name, args in self.sent if name == method]
@@ -88,9 +88,11 @@ class World:
         event = {"type": "file_shared", "channel_id": channel, "file_id": "F1", "user_id": user, "event_ts": "100.0"}
         self.send({"type": "event_callback", "event_id": event_id or f"Ev{self.events}", "event": event})
 
-    def click(self, action, value, user=BOSS):
+    def click(self, action, value, user=BOSS, checks=()):
+        #: 메시지의 체크 상태는 버튼을 누른 요청에 이런 모양으로 함께 온다.
+        state = {"values": {f"check:{n}": {"check": {"type": "checkboxes", "selected_options": [{"value": str(n)}]}} for n in checks}}
         action = {"type": "button", "action_id": action, "block_id": "b", "value": value, "action_ts": "1.0"}
-        return self.send({"type": "block_actions", "user": {"id": user}, "trigger_id": "t", "actions": [action]})
+        return self.send({"type": "block_actions", "user": {"id": user}, "trigger_id": "t", "state": state, "actions": [action]})
 
     def submit(self, callback, metadata, values, user=BOSS):
         values = {k: {"v": v} for k, v in values.items()}
@@ -194,6 +196,8 @@ def test_intake_form_errors_keep_the_window_open(world):
     errors = world.accept(people="배수현 / 진행\n임준혁", makers={"value": "없는 사람"})
     assert "이름 / 역할" in errors["people"] and "없는 사람" in errors["makers"]
     assert "노아름" in world.accept(people="배수현 / 진행\n임준혁 / 총무")["people"]
+    assert "@준혁" in world.accept(people="배수현 / 진행\n임준혁 / 총무 / @준혁\n노아름 / 디자인")["people"]
+    assert "두 번" in world.accept(absent={"value": "한지우\n한지우 / 물류"})["absent"]
     assert world.status(world.last_button("open_accept")) == "RECEIVED"
     world.accept(makers={"value": "배수현"})
     #: 다음 회의의 접수 창에는 이번에 적은 역할이 채워진다.
@@ -223,6 +227,83 @@ def test_edit_then_approve(world):
     assert (item["task"], item["owner"], item["due"], item["status"]) == ("식당 예약하고 알리기", "한지우", None, "확인 필요")
     assert run["status"] == "SUCCEEDED" and run["draft_version"] != version and world.tool.calls == 1
     assert world.service.review(run_id)["approval"]["edited"] is True
+
+
+def draft_of(*items):
+    keys = ("task", "owner", "due", "status")
+    return {"action_items": [{**dict(zip(keys, i)), "evidence": f"근거 {n}"} for n, i in enumerate(items)], "decisions": [{"text": "1월 18일에 연다", "evidence": ""}], "open_items": []}
+
+
+def rich(blocks):
+    """rich_text 블록들의 (종류, 요소들) 줄. 종류는 section · list · preformatted."""
+    for b in (b for b in blocks if b["type"] == "rich_text"):
+        for part in b["elements"]:
+            for line in part["elements"] if part["type"] == "rich_text_list" else [part]:
+                yield part["type"].removeprefix("rich_text_"), line["elements"]
+
+
+def test_approval_message_is_grouped_by_person_and_names_only_channel_members():
+    draft = draft_of(("시안 정리", "나", "2027-01-04", "확정"), ("견적 받기", "가", None, "확정"), ("입고 확인", "다", None, "확정"), ("문구 보기", "나", None, "확인 필요"))
+    meeting = {"title": "점검", "date": "2026-12-28", "attendees": [{"name": n, "role": "r"} for n in "가나"]}
+    review = {"meeting": meeting, "absent_recipients": ["다"], "contacts": {"가": "외부", "나": MEMBER, "다": "U0AWAY01"}}
+    run = {"run_id": "r", "draft_version": "v", "status": "WAITING_APPROVAL", "approver": BOSS}
+    blocks = view.approval_message(run, draft, review, {BOSS, MEMBER})
+    lines = list(rich(blocks))
+    #: 결정이 가장 위, 그다음 명단 순서로 사람, '확인 필요' 인 일은 사람 칸에 없고 체크로만 있다.
+    assert "결정 1건" in lines[0][1][0]["text"]
+    heads = [line for kind, line in lines[2:] if kind == "section"]
+    assert [h[0].get("user_id") or h[0]["text"] for h in heads] == ["가", MEMBER, "다"]
+    assert heads[0][0]["style"] == {"code": True} == heads[2][0]["style"] and "외부" in heads[0][1]["text"] and "불참자" in heads[2][1]["text"]
+    assert "2027-01-04 (월)" in str(lines) and "문구 보기" not in str(lines)
+    #: 근거는 할 일 바로 아래의 코드 블록이다.
+    assert [line[0]["text"] for kind, line in lines if kind == "preformatted"] == ["근거 1", "근거 0", "근거 2"]
+    checks = [b for b in blocks if "accessory" in b]
+    assert [b["block_id"] for b in checks] == ["check:3"] and f"<@{MEMBER}>" in checks[0]["text"]["text"]
+    assert checks[0]["text"]["text"].endswith("```근거 3```")
+    assert blocks.index(checks[0]) == len(blocks) - 3
+
+
+def test_approval_waits_until_every_doubt_is_checked(tmp_path):
+    world = World(tmp_path)
+    world.upload()
+    world.accept(people=f"배수현 / 진행\n임준혁 / 총무 / {MEMBER}\n노아름 / 디자인 / 외부")
+    run_id, version = world.last_button("approve").split(":")
+    #: 가짜 LLM 이 낸 초안에는 '확인 필요' 가 없다. 저장된 초안을 그런 초안으로 바꿔 놓고 누른다.
+    draft = draft_of(("하나", "임준혁", None, "확인 필요"), ("둘", None, None, "확인 필요"), ("셋", None, None, "확정"))
+    world.store.save_draft(run_id, "doubt", draft)
+    value = f"{run_id}:doubt"
+
+    world.click("approve", value, checks=[0], user=OTHER)
+    assert "누를 수 있는 사람이 아닙니다" in world.slack.calls("chat.postEphemeral")[-1]["text"]
+    world.click("approve", value, checks=[0])
+    assert "1건이 아직" in world.slack.calls("chat.postEphemeral")[-1]["text"]
+    assert world.status(run_id) == "WAITING_APPROVAL" and world.tool.calls == 0
+    #: 창을 열면 메시지에서 체크한 일은 '확정' 이 켜져 있다.
+    world.click("open_edit", value, checks=[0])
+    flags = [b["element"].get("initial_options", []) for b in world.slack.calls("views.open")[-1]["view"]["blocks"] if b.get("block_id", "").startswith("flags")]
+    assert [len(f) for f in flags] == [1, 0, 1]
+
+    world.click("approve", value, checks=[0, 1])
+    run = world.store.get_run(run_id)
+    assert run["status"] == "SUCCEEDED" and world.tool.calls == 1
+    assert {i["status"] for i in world.store.get_draft(run_id, run["draft_version"])["action_items"]} == {"확정"}
+    assert {i["status"] for i in world.store.get_draft(run_id, "doubt")["action_items"]} == {"확인 필요", "확정"}
+
+
+def test_draft_does_not_call_owners_when_first_posted(world):
+    #: 보내는 메시지의 @ 는 알림이 된다. 승인 전에는 고친 메시지에서만 @ 로 보인다.
+    world.upload()
+    world.accept(people=f"배수현 / 진행\n임준혁 / 총무 / {MEMBER}\n노아름 / 디자인 / 외부")
+    posted, updated = world.slack.calls("chat.postMessage")[1]["blocks"], world.slack.calls("chat.update")[-1]["blocks"]
+    assert MEMBER not in json.dumps(posted) and MEMBER in json.dumps(updated)
+    #: 셋째 칸은 회의 정보와 따로 저장되고, 다음 접수 창에 미리 채워진다.
+    material = json.loads(world.store.get_run(world.last_button("open_accept"))["material"])
+    assert material["contacts"] == {"임준혁": MEMBER, "노아름": "외부"} and MEMBER not in json.dumps(material["meeting"])
+    world.content = SCRIPT + "\n[U99] 배수현: 추가".encode()
+    world.upload()
+    world.click("open_accept", world.last_button("open_accept"))
+    people = next(b for b in world.slack.calls("views.open")[-1]["view"]["blocks"] if b["block_id"] == "people")
+    assert f"임준혁 / 총무 / {MEMBER}" in people["element"]["initial_value"]
 
 
 def test_reject_with_reason(world):
@@ -295,8 +376,13 @@ def test_long_draft_fits_and_transcript_cannot_mention_everyone():
     meeting = load_eval_meeting("P1")[0]
     blocks = view.approval_message(run, draft, {"meeting": meeting})
     texts = [b["text"]["text"] for b in blocks if b["type"] == "section"]
+    assert sum(len(b["accessory"]["options"][0]["value"].split()) for b in blocks if "accessory" in b) == 60
     assert len(blocks) <= 50 and max(map(len, texts)) <= 3000 and not any("<!channel>" in t for t in texts)
     assert "\n".join(texts).count("&lt;!channel&gt;") == 60
+    #: 할 일이 아주 길어도 코드 블록은 모두 닫혀 있다.
+    long = {**draft, "action_items": [{**item, "task": "&" * 3000, "evidence": "&`" * 500}] * 60}
+    texts = [b["text"]["text"] for b in view.approval_message(run, long, {"meeting": meeting}) if b["type"] == "section"]
+    assert max(map(len, texts)) <= 3000 and sum(t.count("```") for t in texts) == 120
     #: 할 일이 너무 많아 고치기 창에 다 담지 못하면 버튼을 내지 않는다.
     assert [e["action_id"] for e in blocks[-1]["elements"]] == ["approve", "open_reject"]
     many = view.edit_modal("r:v", {"action_items": [item] * view.MAX_EDITABLE}, {"meeting": meeting})

@@ -1,5 +1,5 @@
 # Slack 앱 설정. https://api.slack.com/apps → Create New App → From a manifest 에 이 내용을 붙여 넣는다.
-# 권한은 둘뿐이다. 채널의 대화를 읽는 권한(channels:history 등)은 받지 않는다.
+# 권한은 넷이다. channels:read · groups:read 는 채널에 누가 있는지만 본다. 대화를 읽는 권한(channels:history 등)은 받지 않는다.
 # 확인한 문서: https://docs.slack.dev/reference/app-manifest
 display_information:
   name: meeting-note-agent
@@ -13,6 +13,8 @@ oauth_config:
     bot:
       - files:read
       - chat:write
+      - channels:read
+      - groups:read
 settings:
   event_subscriptions:
     bot_events:
