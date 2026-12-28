@@ -70,13 +70,13 @@ def main() -> None:
         if not os.getenv("OPENAI_API_KEY"):
             raise SystemExit("OPENAI_API_KEY 가 없습니다. members/youngmin/.env.example 을 .env 로 복사해 키를 넣으세요.")
 
-    service = ApprovalService(dry_tools())
+    service = ApprovalService(dry_tools(), config.DRY_DB_PATH)
     if args.command == "start":
         meeting, utterances = load_eval_meeting(args.meeting_id)
         try:
             run = service.start(meeting, utterances, approver=args.by)
         except AlreadyRunning:
-            raise SystemExit(f"{args.meeting_id}: 진행 중이거나 등록이 끝난 실행이 이미 있습니다. 처음부터 다시 보려면 {config.DB_PATH.parent} 를 지우세요.")
+            raise SystemExit(f"{args.meeting_id}: 진행 중이거나 등록이 끝난 실행이 이미 있습니다. 처음부터 다시 보려면 {config.DRY_DB_PATH} 를 지우세요.")
         _show(service, run["run_id"])
         if run["status"] == "WAITING_APPROVAL":
             print(f"\n승인을 기다립니다. 이 프로세스는 끝납니다. 이어 가려면:\n  … approval_run approve {run['run_id']} {run['draft_version']} --by {args.by}")

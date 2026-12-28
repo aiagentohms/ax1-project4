@@ -1,10 +1,12 @@
-"""Slack 문: 채널에 올라온 전사본을 접수하고, 버튼으로 승인을 받는다. 등록은 아직 가짜라 밖에 쓰지 않는다.
+"""Slack 문: 채널에 올라온 전사본을 접수하고, 버튼으로 승인을 받고, 승인된 것을 등록한 결과를 알린다.
 
-사용법 (저장소 루트에서. 먼저 docs/SLACK.md 대로 앱을 만들고 .env 를 채운다)
-  uv run --project members/youngmin python -m meeting_note_agent.slack_door      (끄기: Ctrl+C)
+사용법 (저장소 루트에서. 먼저 docs/SLACK.md 와 docs/ACCOUNTS.md 대로 .env 를 채운다. 끄기: Ctrl+C)
+  uv run --project members/youngmin python -m meeting_note_agent.slack_door          (승인하면 실제로 등록한다)
+  uv run --project members/youngmin python -m meeting_note_agent.slack_door --dry    (연습. 승인해도 밖에 쓰지 않는다)
 """
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import logging
@@ -19,11 +21,14 @@ from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
 from slack_sdk.errors import SlackApiError
 
-from . import config, slack_view as view
+from . import config, registration, slack_view as view
 from .approval import ApprovalService
 from .graph import draft_version
-from .registration import dry_tools
-from .store import AlreadyRunning
+from .gcal import CalendarTool, GoogleAuth
+from .notion import NotionTool
+from .registration import Refused, Tool, Unclear, dry_tools
+from .slack_notice import SlackNotice, notice_client
+from .store import AlreadyRunning, Store
 from .transcript import parse_transcript
 from .usage import require_price
 
@@ -60,9 +65,11 @@ def download(url: str, token: str) -> bytes:
 
 
 class SlackDoor:
-    def __init__(self, service: ApprovalService, client, channel: str, approvers: set[str], fetch=download):
+    def __init__(self, service: ApprovalService, client, channel: str, approvers: set[str], fetch=download, link=None):
         self.service, self.store, self.client = service, service.store, client
         self.channel, self.approvers, self.fetch = channel, approvers, fetch
+        #: link 는 회의록 ID 를 주소로 바꾸는 함수다 (NotionTool.page_url). 연습이면 None.
+        self.link = link
 
     def register(self, app: App) -> None:
         """Slack 이 보내는 것과 처리할 함수를 짝짓는다."""
@@ -225,20 +232,30 @@ class SlackDoor:
         if run["draft_version"]:
             draft, review = self.store.get_draft(run_id, run["draft_version"]), self.service.review(run_id)
             text = "회의록 초안의 승인을 기다립니다."
-            #: 처음 보낼 때는 이름을 코드 모양으로 두고, 곧바로 고치면서 @ 로 바꾼다.
-            #: 앱이 보낸 메시지의 @ 는 채널에 있는 그 사람에게 알림을 보낸다. 승인 전의 초안으로 담당자를 부르지 않으려는 것이다.
-            #: https://docs.slack.dev/messaging/formatting-message-text#mentioning-users
-            #: 고칠 때는 알림이 가지 않는다는 말은 문서에서 찾지 못했다. 실제 Slack 에서 확인한다 (docs/SLACK.md 4절).
+            #: "승인하면 만들 것" 은 등록이 쓰는 것과 같은 함수로 센다. 화면에 적은 수와 실제로 만드는 수가 갈라질 수 없다.
+            counts = registration.count(registration.build_plan(run_id, {**review, "draft": draft}))
             if intake["approval_ts"] is None:
-                self._draw(intake, "approval_ts", text, view.approval_message(run, draft, review), thread)
+                self._draw(intake, "approval_ts", text, view.approval_message(run, draft, review, counts), thread)
             if review.get("contacts") or run["status"] != "WAITING_APPROVAL":
-                self._draw(intake, "approval_ts", text, view.approval_message(run, draft, review, self._members()), thread)
+                self._draw(intake, "approval_ts", text, view.approval_message(run, draft, review, counts, self._members()), thread)
         if run["status"] == "WAITING_APPROVAL":
             self._schedule_reminder(run, thread)
         elif run["status"] in ("SUCCEEDED", "REJECTED", "FAILED", "MANUAL_REQUIRED"):
             self._cancel_reminder(intake)
-            self._say(thread, view.closing(run))
+            self._say(thread, view.closing(run, *self._outcome(run)))
         self.store.update_intake(run_id, announced=run["status"])
+
+    def _outcome(self, run: dict) -> tuple[dict | None, str | None]:
+        """(등록한 결과, 회의록 주소). 승인하지 않은 실행이면 둘 다 None."""
+        if run["decision"] != "approve":
+            return None, None
+        result = registration.outcome(run["run_id"], self.service.review(run["run_id"]), self.store.ledger(run["run_id"]))
+        #: 연습에는 주소가 없다. 주소를 못 읽어도 결과는 알린다.
+        try:
+            return result, self.link(result["minutes_id"]) if self.link and result["minutes_id"] else None
+        except Refused:
+            log.exception("회의록 주소를 읽지 못함 %s", run["run_id"])
+            return result, None
 
     def _draw(self, intake: dict, column: str, text: str, blocks: list[dict], thread: str | None = None) -> None:
         """메시지가 없으면 보내고, 있으면 고친다."""
@@ -278,8 +295,6 @@ class SlackDoor:
 
     def _members(self) -> set[str]:
         """채널에 있는 사람의 멤버 ID. 알 수 없으면 비어 있고, 그때는 이름이 코드 모양으로 보인다."""
-        #: https://docs.slack.dev/reference/methods/conversations.members — 권한 channels:read (비공개 채널은 groups:read)
-        # ponytail: 앞의 200명만 본다. 더 큰 채널에서 쓰게 되면 cursor 로 이어 읽는다.
         try:
             return set(self.client.conversations_members(channel=self.channel, limit=200)["members"])
         except SlackApiError:
@@ -322,6 +337,8 @@ class SlackDoor:
         """같은 파일이 이미 있을 때의 답. 그 회의의 접수 메시지로 가는 링크를 붙인다."""
         text = "같은 내용의 파일이 이미 접수됐거나 등록됐습니다. 새로 시작하지 않았습니다."
         run = self.store.open_run(key)
+        if run and run["status"] == "MANUAL_REQUIRED":
+            text = "이 회의는 등록을 끝내지 못한 채 남아 있어 사람이 정리해야 합니다. 새로 시작하지 않았습니다."
         intake = run and self.store.get_intake(run["run_id"])
         if not intake or not intake["intake_ts"]:
             return text
@@ -337,23 +354,55 @@ class SlackDoor:
         return None
 
 
+_SLACK_KEYS = ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "SLACK_CHANNEL_ID", "SLACK_APPROVERS")
+_REGISTER_KEYS = ("NOTION_TOKEN", "NOTION_MINUTES_ID", "NOTION_TASKS_ID", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REFRESH_TOKEN")
+
+
+def real_tools(store: Store) -> dict[str, Tool]:
+    """실제로 쓰는 도구 셋. 쓸 곳은 모두 .env 와 저장소에서만 온다. 전사본이나 LLM 이 정할 수 없다."""
+    notion = NotionTool(config.NOTION_TOKEN, config.NOTION_MINUTES_ID, config.NOTION_TASKS_ID)
+    google = GoogleAuth(config.GOOGLE_CLIENT_ID, config.GOOGLE_CLIENT_SECRET, config.GOOGLE_REFRESH_TOKEN)
+    return {
+        "notion": notion,
+        "calendar": CalendarTool(google, store, notion.page_url),
+        "slack": SlackNotice(notice_client(config.SLACK_BOT_TOKEN), notion.page_url),
+    }
+
+
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Slack 봇 켜기")
+    parser.add_argument("--dry", action="store_true", help="연습. 승인해도 Notion · Calendar · 알림에 쓰지 않는다")
+    dry = parser.parse_args().dry
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    missing = [n for n in ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "SLACK_CHANNEL_ID", "SLACK_APPROVERS") if not getattr(config, n)]
+    #: httpx 는 요청마다 주소를 한 줄씩 적는다. 할 일이 많으면 볼 것이 묻혀서 줄인다.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    #: .env.example 의 `가짜` 가 그대로 남아 있는 것도 채우지 않은 것으로 본다. 진짜 값에는 한글이 없다.
+    values = {n: getattr(config, n) for n in _SLACK_KEYS + (() if dry else _REGISTER_KEYS)}
+    missing = [n for n, value in values.items() if not value or not str(value).isascii()]
     if not os.getenv("OPENAI_API_KEY"):
         missing.append("OPENAI_API_KEY")
     if missing:
-        raise SystemExit(f"members/youngmin/.env 에 채울 것: {', '.join(missing)} (만드는 법: members/youngmin/docs/SLACK.md)")
+        raise SystemExit(f"members/youngmin/.env 에 채울 것: {', '.join(missing)} (만드는 법: members/youngmin/docs/ 의 SLACK.md 와 ACCOUNTS.md. 등록 없이 켜려면 --dry)")
     require_price(config.OPENAI_MODEL)
 
-    service = ApprovalService(dry_tools())
+    path = config.DRY_DB_PATH if dry else config.DB_PATH
+    tools = dry_tools() if dry else real_tools(Store(path))
+    #: 켤 때 한 번 읽기만 해서 본다. 승인까지 다 받은 뒤에야 "구글 로그인이 끝났다" 를 알게 되지 않게 하려는 것이다.
+    for name, tool in tools.items():
+        try:
+            tool.check()
+        except (Refused, Unclear) as e:
+            raise SystemExit(f"{name} 을 쓸 수 없습니다: {e} (docs/ACCOUNTS.md)")
+
+    service = ApprovalService(tools, path)
     app = App(token=config.SLACK_BOT_TOKEN)
-    door = SlackDoor(service, app.client, config.SLACK_CHANNEL_ID, config.SLACK_APPROVERS)
+    door = SlackDoor(service, app.client, config.SLACK_CHANNEL_ID, config.SLACK_APPROVERS, link=None if dry else tools["notion"].page_url)
     door.register(app)
 
     service.recover()
     for run_id in service.store.unannounced():
         door.announce(run_id)
+    print("연습으로 켰습니다. 승인해도 밖에 쓰지 않습니다." if dry else "켰습니다. 승인하면 Notion · Calendar · Slack 에 실제로 씁니다.")
     SocketModeHandler(app, config.SLACK_APP_TOKEN).start()
 
 
