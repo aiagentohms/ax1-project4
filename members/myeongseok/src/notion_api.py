@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from typing import Any
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 import httpx
 
@@ -10,8 +12,20 @@ from .service_config import ServiceFailure, notion_id
 # 다중 데이터 소스를 지원하는 안정 버전에 고정합니다.
 # https://developers.notion.com/guides/get-started/upgrade-guide-2025-09-03
 VERSION = "2025-09-03"
+STAMP_FIELD = "등록 시각(한국시간)"
+CREATED_FIELD = "Notion 생성 시각"
 PROPERTY_TYPES = {"항목명": "title", "구분": "select", "담당자": "rich_text", "Slack ID": "rich_text",
-                  "기한": "date", "상태": "select", "근거": "rich_text", "회의 ID": "rich_text", "항목 ID": "rich_text"}
+                  "기한": "date", "상태": "select", "근거": "rich_text", "회의 ID": "rich_text", "항목 ID": "rich_text",
+                  STAMP_FIELD: "rich_text", CREATED_FIELD: "created_time"}
+
+
+def kst_stamp(value: datetime, *, seconds_known: bool = True) -> str:
+    if value.tzinfo is None:
+        raise ValueError("등록 시각에는 시간대가 필요합니다.")
+    local = value.astimezone(ZoneInfo("Asia/Seoul"))
+    if seconds_known:
+        return local.strftime("%Y년 %m월 %d일 %H시 %M분 %S초 (KST)")
+    return local.strftime("%Y년 %m월 %d일 %H시 %M분 (KST · 초 미확인)")
 
 
 def rich(text: str | None) -> list[dict[str, Any]]:
@@ -22,6 +36,7 @@ def schema() -> dict[str, Any]:
     properties = {name: {kind: {}} for name, kind in PROPERTY_TYPES.items()}
     properties["구분"] = {"select": {"options": [{"name": name} for name in ("할 일", "결정", "미결")]}}
     properties["상태"] = {"select": {"options": [{"name": name} for name in ("등록됨", "검토 중", "완료", "취소")]}}
+    properties[STAMP_FIELD]["description"] = "새 항목의 첫 Notion 생성 요청 시각(한국시간·초 단위). 기존 항목은 Notion 생성 시각 기준이며 초 미확인으로 표시."
     return properties
 
 
@@ -84,6 +99,7 @@ class NotionAPI:
             "기한": {"date": {"start": item["due"]} if item.get("due") else None},
             "상태": {"select": {"name": "등록됨"}}, "근거": {"rich_text": rich(item["evidence"])},
             "회의 ID": {"rich_text": rich(item["intake"])}, "항목 ID": {"rich_text": rich(item["key"])},
+            STAMP_FIELD: {"rich_text": rich(kst_stamp(datetime.now(timezone.utc)))},
         }
         result = self.request("POST", "pages", json={"parent": {"type": "data_source_id", "data_source_id": self.source},
                                                        "properties": properties})
@@ -91,6 +107,42 @@ class NotionAPI:
             return notion_id(result["id"])
         except (KeyError, ValueError):
             raise ServiceFailure(manual=True) from None
+
+    def migrate_timestamps(self) -> dict[str, int]:
+        """사용자가 승인한 등록 시각 표시 추가. 기존 업무 필드와 채워진 시각은 변경하지 않는다."""
+        # https://developers.notion.com/reference/update-a-data-source
+        # https://developers.notion.com/reference/page-property-values#created-time
+        current = self.request("GET", "data_sources/" + self.source).get("properties", {})
+        expected = {name: schema()[name] for name in (STAMP_FIELD, CREATED_FIELD)}
+        for name in expected:
+            if name in current and current[name].get("type") != PROPERTY_TYPES[name]:
+                raise ValueError("등록 시각 필드의 기존 자료형이 다릅니다. 자동 변환하지 않았습니다.")
+        missing = {name: spec for name, spec in expected.items() if name not in current}
+        if missing:
+            self.request("PATCH", "data_sources/" + self.source, json={"properties": missing})
+        updated, preserved, cursor = 0, 0, None
+        for _ in range(20):
+            page = self.request("POST", "data_sources/" + self.source + "/query",
+                json={"page_size": 100, **({"start_cursor": cursor} if cursor else {})})
+            for row in page.get("results", []):
+                if (row.get("parent", {}).get("data_source_id") != self.source
+                        or row.get("in_trash") or row.get("archived")):
+                    continue
+                value = row.get("properties", {}).get(STAMP_FIELD, {}).get("rich_text", [])
+                if value:
+                    preserved += 1
+                    continue
+                created = datetime.fromisoformat(row["created_time"].replace("Z", "+00:00"))
+                self.request("PATCH", "pages/" + notion_id(row["id"]), json={"properties": {
+                    STAMP_FIELD: {"rich_text": rich(kst_stamp(created, seconds_known=False))}}})
+                updated += 1
+            if not page.get("has_more"):
+                self.check()
+                return {"added_fields": len(missing), "updated_pages": updated, "preserved_pages": preserved}
+            cursor = page.get("next_cursor")
+            if not cursor:
+                raise ValueError("Notion 다음 페이지 위치를 확인할 수 없습니다.")
+        raise ValueError("시각 보완은 2000개 한도입니다. 기존 값은 보존했으며 수동 확인이 필요합니다.")
 
     def remove(self, identity: str, key: str) -> None:
         # https://developers.notion.com/reference/patch-page
