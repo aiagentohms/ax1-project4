@@ -42,7 +42,8 @@ class SlackNotice:
         except SlackApiError as e:
             error = e.response.get("error", "")
             if error in _MAYBE_SENT or not error.isidentifier() or e.response.status_code >= 500:
-                raise Unclear(f"Slack 오류 {error}") from e
-            raise Refused(f"Slack 이 받지 않음: {error}") from e
+                #: 오류 이름이 아닌 글이 왔으면(장애 때의 HTML 등) 감사 기록에는 응답 코드만 남긴다.
+                raise Unclear(f"Slack 오류 {error}", error if error.isidentifier() else e.response.status_code) from e
+            raise Refused(f"Slack 이 받지 않음: {error}", error) from e
         except (OSError, HTTPException) as e:
             raise Unclear(f"답을 받지 못함 ({type(e).__name__})") from e
