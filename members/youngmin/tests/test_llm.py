@@ -3,8 +3,11 @@ import json
 from types import SimpleNamespace
 
 import openai
+import pytest
+from pydantic import ValidationError
 
 from meeting_note_agent import llm
+from meeting_note_agent.schemas import ExtractedAction
 
 MEETING = {"meeting_id": "X1", "title": "시험", "date": "2027-02-03", "meeting_type": "시험", "attendees": [{"name": "가나", "role": "진행"}]}
 UTTERANCES = [{"no": 1, "speaker": "가나", "text": "자료는 제가 보낼게요."}]
@@ -54,3 +57,12 @@ def test_gives_up_after_three_calls_without_a_response():
     result = llm.extract(MEETING, UTTERANCES, [], client=client, sleep=lambda s: None)
     assert result.extraction is None
     assert [u["type"] for u in result.usage] == ["error"] * 3 and len(result.errors) == 3
+
+
+def test_due_must_be_written_as_yyyy_mm_dd():
+    item = {"task": "자료 보내기", "owner": "가나", "due": "2027-02-25", "due_phrase": "2월 25일까지", "status": "확정", "evidence_lines": [1]}
+    assert ExtractedAction(**item).due == "2027-02-25"
+    #: 파이썬은 아래 둘도 날짜로 읽지만 팀 결과 형식은 받지 않는다. 여기서 걸려야 다시 묻는다.
+    for due in ("20270225", "2027-W08-4"):
+        with pytest.raises(ValidationError, match="YYYY-MM-DD"):
+            ExtractedAction(**{**item, "due": due})

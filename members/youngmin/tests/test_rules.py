@@ -57,6 +57,17 @@ def test_due_is_blanked_when_weekday_differs_or_before_meeting():
     assert draft["action_items"][0]["due"] == "2027-03-10" and changes == []
 
 
+def test_weekday_check_is_skipped_only_when_phrase_says_before():
+    #: "금요일 전날" 의 답은 목요일이다. 요일이 달라도 틀린 것이 아니므로 남긴다.
+    for phrase in ("금요일 전날까지", "금요일 회의 전까지", "금요일 전에"):
+        draft, changes = run([action(due="2027-02-04", due_phrase=phrase)])
+        assert draft["action_items"][0]["due"] == "2027-02-04" and changes == [], phrase
+    #: "오전" 의 "전" 은 앞선다는 뜻이 아니다. 요일을 그대로 대조해 비운다.
+    for phrase in ("금요일 오전까지", "금요일 오전에"):
+        draft, _ = run([action(due="2027-02-04", due_phrase=phrase)])
+        assert draft["action_items"][0]["due"] is None, phrase
+
+
 def test_decision_needs_a_decision_maker_line():
     draft, changes = run(decisions=[{"text": "장소는 본사", "evidence_lines": [1]}, {"text": "색은 파란색", "evidence_lines": [3]}])
     assert [d["text"] for d in draft["decisions"]] == ["장소는 본사"]

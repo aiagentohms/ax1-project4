@@ -48,8 +48,9 @@ class ExtractedAction(_Strict):
     @field_validator("due")
     @classmethod
     def _due_is_a_date(cls, v: str | None) -> str | None:
-        if v is not None:
-            date.fromisoformat(v)
+        # fromisoformat 은 20270225, 2027-W08-4 도 읽는다. 팀 결과 형식은 YYYY-MM-DD 만 받는다.
+        if v is not None and date.fromisoformat(v).isoformat() != v:
+            raise ValueError("due 는 YYYY-MM-DD 로 적어야 함")
         return v
 
     @model_validator(mode="after")
