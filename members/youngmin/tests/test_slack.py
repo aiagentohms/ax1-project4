@@ -18,7 +18,7 @@ from slack_sdk.models.blocks import Block
 
 from meeting_note_agent import config, slack_door, slack_view as view
 from meeting_note_agent.config import EVAL_SET_DIR
-from meeting_note_agent.registration import Refused, dry_tools
+from meeting_note_agent.registration import Refused, build_plan, dry_tools
 from meeting_note_agent.slack_door import SlackDoor, download
 from meeting_note_agent.slack_notice import notice_client
 from meeting_note_agent.transcript import load_eval_meeting
@@ -221,8 +221,9 @@ def test_edit_then_approve(world):
     value = world.last_button("open_edit")
     run_id, version = value.split(":")
     world.click("open_edit", value)
-    assert world.slack.calls("views.open")[-1]["view"]["callback_id"] == "edit"
-    values = {
+    modal = world.slack.calls("views.open")[-1]["view"]
+    assert modal["callback_id"] == "edit"
+    values = untouched(modal) | {
         "task:0": {"value": "식당 예약하고 알리기"}, "owner:0": {"selected_option": {"value": "한지우"}},
         "due:0": {"selected_date": "2027-01-01"}, "flags:0": {"selected_options": []},
     }
@@ -234,6 +235,62 @@ def test_edit_then_approve(world):
     assert (item["task"], item["owner"], item["due"], item["status"]) == ("식당 예약하고 알리기", "한지우", None, "확인 필요")
     assert run["status"] == "SUCCEEDED" and run["draft_version"] != version and world.tool.calls == 1
     assert world.service.review(run_id)["approval"]["edited"] is True
+
+
+def untouched(modal):
+    """창을 열어 아무것도 고치지 않고 제출했을 때 Slack 이 보내는 값."""
+    kinds = {
+        "plain_text_input": lambda e: {"value": e.get("initial_value")}, "static_select": lambda e: {"selected_option": e.get("initial_option")},
+        "datepicker": lambda e: {"selected_date": e.get("initial_date")}, "checkboxes": lambda e: {"selected_options": e.get("initial_options", [])},
+    }
+    return {b["block_id"]: kinds[b["element"]["type"]](b["element"]) for b in modal["blocks"] if b["type"] == "input"}
+
+
+def test_edit_window_adds_a_task_and_drops_notes(world):
+    world.upload()
+    world.accept()
+    run_id = world.last_button("open_edit").split(":")[0]
+    draft = draft_of(("하나", "임준혁", None, "확정"), ("둘", None, None, "확인 필요"), ("셋", "노아름", None, "확정"))
+    draft |= {"decisions": [{"text": f"결정 {n}", "evidence": ""} for n in range(12)], "open_items": [{"text": "미" * 90, "evidence": ""}, {"text": "미결 1", "evidence": ""}]}
+    world.store.save_draft(run_id, "v", draft)
+    value = f"{run_id}:v"
+    world.click("open_edit", value)
+    modal = world.slack.calls("views.open")[-1]["view"]
+    assert len(modal["blocks"]) == view._edit_size(draft)
+    #: 체크박스 선택지의 글은 75자까지다. SDK 의 검사는 이것을 보지 않는다.
+    assert max(len(o["text"]["text"]) for b in modal["blocks"] for o in b.get("element", {}).get("options", [])) == 75
+    values = untouched(modal)
+    #: 아무것도 고치지 않으면 초안도 그대로다. ‘확정’ 을 켠 것은 확인한 것이라 고친 곳으로 세지 않는다.
+    assert view.read_edit({k: {"v": v} for k, v in values.items()}, draft, "2027-02-01") == (draft, {})
+    checked = {k: {"v": v} for k, v in (values | {"flags:1": {"selected_options": [{"value": "firm"}]}}).items()}
+    assert "edits" not in view.read_edit(checked, draft, "2027-02-01")[0]
+    doubted = {k: {"v": v} for k, v in (values | {"flags:0": {"selected_options": []}}).items()}
+    assert view.read_edit(doubted, draft, "2027-02-01")[0]["edits"] == 1
+
+    #: 내용 없이 담당자나 기한만 적은 더하기 칸은 말없이 버리지 않는다.
+    for half in ({"other:new": {"value": "정다은"}}, {"due:new": {"selected_date": "2027-02-05"}}):
+        assert "task:new" in world.submit("edit", value, values | half)
+    assert "due:new" in world.submit("edit", value, values | {"task:new": {"value": "x"}, "due:new": {"selected_date": "2027-01-31"}})
+    assert world.status(run_id) == "WAITING_APPROVAL" and world.tool.calls == 0
+
+    world.submit("edit", value, values | {
+        "other:0": {"value": " 정다은 "}, "other:1": {"value": "배수현"}, "flags:2": {"selected_options": [{"value": "firm"}, {"value": "drop"}]},
+        "decisions:10": {"selected_options": [{"value": "11"}]}, "open_items:0": {"selected_options": [{"value": "0"}]},
+        "task:new": {"value": "견적 다시 받기"}, "other:new": {"value": "정다은"}, "due:new": {"selected_date": "2027-02-05"},
+    })
+    [done] = world.tool.drafts
+    assert [(i["task"], i["owner"], i["due"], i["status"], i["evidence"]) for i in done["action_items"]] == [
+        ("하나", "정다은", None, "확정", "근거 0"), ("둘", "배수현", None, "확인 필요", "근거 1"), ("견적 다시 받기", "정다은", "2027-02-05", "확정", "승인자가 추가"),
+    ]
+    #: 뺀 것은 결정 10 과 미결 1 뿐이고, 화면에서 잘린 글도 등록에는 온전하다.
+    assert [d["text"] for d in done["decisions"]] == [f"결정 {n}" for n in range(12) if n != 10] and done["open_items"] == draft["open_items"][:1]
+    #: 고친 곳: 담당자 둘 · 뺀 할 일 · 더한 할 일 · 뺀 결정 · 뺀 미결.
+    seen = json.dumps(world.slack.calls("chat.update")[-1]["blocks"], ensure_ascii=False)
+    assert "고쳐서 승인했습니다 (고친 곳 6)" in seen and "불참자에게 가는 일 2" in seen and "승인자가 추가" in seen
+    #: 이름을 적어 더한 사람에게는 봇이 알릴 길이 없어 승인자의 "직접 전해 주세요" 로 간다.
+    plan = build_plan(run_id, world.service.review(run_id))
+    [person] = [p for s in plan if s.kind == "handover" for p in s.data["people"] if p["name"] == "정다은"]
+    assert person["absent"] and len(person["items"]) == 2
 
 
 def draft_of(*items):
@@ -517,8 +574,16 @@ def test_long_draft_fits_and_transcript_cannot_mention_everyone():
     assert max(map(len, texts)) <= 3000 and sum(t.count("```") for t in texts) == 120
     #: 할 일이 너무 많아 고치기 창에 다 담지 못하면 버튼을 내지 않는다.
     assert [e["action_id"] for e in blocks[-1]["elements"]] == ["approve", "open_reject", "take_over"]
-    many = view.edit_modal("r:v", {"action_items": [item] * view.MAX_EDITABLE}, {"meeting": meeting})
-    assert len(many["blocks"]) <= 100
+    #: 할 일 18개에 결정과 미결이 20개씩이면 꼭 100블록이다. 하나 더 많으면 버튼이 없다.
+    note = {"text": "가" * 200, "evidence": ""}
+    full = {"action_items": [item] * 18, "decisions": [note] * 20, "open_items": [note] * 20}
+    assert len(view.edit_modal("r:v", full, {"meeting": meeting})["blocks"]) == 100
+
+    def buttons(draft):
+        return [e["action_id"] for e in view.approval_message(run, draft, {"meeting": meeting}, {})[-1]["elements"]]
+    assert "open_edit" in buttons(full) and "open_edit" not in buttons({**full, "decisions": [note] * 21})
+    #: 할 일을 하나도 찾지 못한 초안에서도 빠진 할 일을 더할 수 있다.
+    assert "open_edit" in buttons({"action_items": [], "decisions": [], "open_items": []})
 
 
 @pytest.mark.parametrize("url", ["http://files.slack.com/x", "https://files.slack.com.example.com/x", "https://example.com/x"])
