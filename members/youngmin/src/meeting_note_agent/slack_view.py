@@ -39,13 +39,16 @@ _NOBODY = "-"
 OUTSIDE = "외부"
 _MEMBER_ID = re.compile(r"[UW][A-Z0-9]{5,}")
 
-#: 끝 상태마다 접수 스레드에 남기는 말. 되돌리기 쪽 두 상태(COMPENSATED · MANUAL_REQUIRED)는 5단계에서 더한다.
+#: 끝 상태마다 접수 스레드에 남기는 말. 되돌리기가 끝난 상태(COMPENSATED)는 5단계에서 더한다.
 #: SUCCEEDED 의 말은 4단계에서 회의록 링크와 건수로 바뀐다. 지금은 등록이 없으므로 "등록했다" 고 말하지 않는다.
 _CLOSING = {
     "SUCCEEDED": "승인을 받았습니다. 등록 도구를 아직 연결하지 않아 Notion · Calendar · 알림에는 아무것도 쓰지 않았습니다.",
     "REJECTED": "등록하지 않고 끝냈습니다. 등록된 것은 없습니다. 같은 파일을 다시 올리면 새로 시작합니다.",
     "FAILED": "초안을 만들지 못했습니다. 등록된 것은 없습니다. 같은 파일을 다시 올리면 새로 시작합니다.",
+    "MANUAL_REQUIRED": "등록을 끝내지 못했습니다. 이미 등록된 것이 남아 있을 수 있어, 같은 파일을 다시 올려도 새로 시작하지 않습니다. 사람이 확인해야 합니다.",
 }
+#: 승인한 뒤의 FAILED 는 초안이 아니라 등록이 막힌 것이다. 쓴 것이 하나도 없을 때만 이 상태가 된다.
+_NOT_REGISTERED = "승인은 받았지만 등록하지 못했습니다. 등록된 것은 없습니다. 같은 파일을 다시 올리면 새로 시작합니다."
 
 
 def esc(text: str) -> str:
@@ -361,5 +364,5 @@ def read_edit(values: dict, draft: dict, meeting_date: str) -> tuple[dict, dict[
 
 def closing(run: dict) -> str:
     """끝난 실행을 접수 스레드에 알리는 말."""
-    text = _CLOSING[run["status"]]
+    text = _NOT_REGISTERED if run["status"] == "FAILED" and run["decision"] == "approve" else _CLOSING[run["status"]]
     return f"{text}\n사유: {esc(run['reason'])}" if run["reason"] else text

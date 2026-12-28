@@ -12,23 +12,35 @@ from test_graph import fake_fail, fake_ok
 
 
 class FakeTool:
-    """등록이 몇 번 불렸는지 세는 가짜 도구. crash=True 면 처음 한 번은 도중에 꺼진 것처럼 예외를 낸다."""
+    """회의록이 몇 번 쓰였는지 세는 가짜 도구. crash=True 면 처음 한 번은 쓰다가 꺼진 것처럼 예외를 낸다."""
+    #: 회의록은 승인 하나에 하나뿐이라, 이 수가 곧 "등록이 몇 번 돌았나" 다. 등록 안쪽의 시험은 test_registration.py 에 있다.
 
     def __init__(self, crash=False):
-        self.calls = 0
+        self.drafts = []
         self.crash = crash
 
-    def __call__(self, draft):
+    @property
+    def calls(self):
+        return len(self.drafts)
+
+    def check(self):
+        pass
+
+    def find(self, step):
+        return f"fake-{step.key}" if step.kind != "minutes" or self.drafts else None
+
+    def create(self, step, ids):
         if self.crash:
             self.crash = False
             raise RuntimeError("등록 도중 꺼짐")
-        self.calls += 1
-        return [{"tool": "other", "action": "create", "external_id": "fake-1", "status": "ok"}]
+        if step.kind == "minutes":
+            self.drafts.append(step.data["draft"])
+        return f"fake-{step.key}"
 
 
 def service(tmp_path, tool, llm_extract=fake_ok):
     #: 같은 tmp_path 로 다시 부르면 "프로세스를 껐다 켠 것" 과 같다. 파일만 같고 나머지는 모두 새로 만들기 때문이다.
-    return ApprovalService(register=tool, db_path=tmp_path / "runs.db", llm_extract=llm_extract)
+    return ApprovalService(dict.fromkeys(("notion", "calendar", "slack"), tool), db_path=tmp_path / "runs.db", llm_extract=llm_extract)
 
 
 def start(svc):
@@ -122,17 +134,17 @@ def test_recover_starts_a_run_that_never_reached_the_graph(tmp_path):
 
 
 def test_edited_draft_is_what_gets_registered_even_after_a_restart(tmp_path):
-    registered = []
-    svc = service(tmp_path, lambda draft: registered.append(draft) or [])
+    tool = FakeTool()
+    svc = service(tmp_path, tool)
     run = start(svc)
     original = svc.store.get_draft(run["run_id"], run["draft_version"])
     edited = {**original, "action_items": [{**original["action_items"][0], "owner": "한지우"}]}
     #: 고쳐서 승인한 결정을 적자마자 꺼졌다가 다시 켜진 경우다.
     pressed = svc.store.press(run["run_id"], "영민", "approve", run["draft_version"], new_draft=(draft_version(edited), edited))
     assert pressed == "applied"
-    svc = service(tmp_path, lambda draft: registered.append(draft) or [])
+    svc = service(tmp_path, tool)
     svc.recover()
-    assert registered == [edited]
+    assert tool.drafts == [edited]
     state = svc.review(run["run_id"])
     assert state["approval"]["edited"] is True and state["draft_version"] == svc.store.get_run(run["run_id"])["draft_version"]
     #: AI 가 낸 처음 판은 그대로 남아 있다.

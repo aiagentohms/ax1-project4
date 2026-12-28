@@ -54,7 +54,8 @@ verify: (bash members/youngmin/scripts/verify.sh 의 마지막 줄)
 | 재시도는 최대 3번 호출 | `tests/test_llm.py` | 검사됨 |
 | 의존 방향 다섯 가지 ([ARCHITECTURE.md](ARCHITECTURE.md)) | 없음 | **약속뿐** |
 | 프롬프트는 연습용 회의로만 고친다 | 없음 | **약속뿐** |
-| 승인 뒤에만 등록한다 · 두 번 눌러도 등록은 한 번 | `tests/test_approval.py` · `tests/test_slack.py` (가짜 등록, 가짜 Slack) | 검사됨 (실제 도구는 4단계부터) |
+| 승인 뒤에만 등록한다 · 두 번 눌러도 등록은 한 번 | `tests/test_approval.py` · `tests/test_slack.py` (가짜 도구, 가짜 Slack) | 검사됨 (실제 도구는 다음 묶음부터) |
+| 등록 도중 꺼지거나 답을 못 받아도 두 번 쓰지 않는다 · 확인되지 않은 것을 성공이라고 하지 않는다 | `tests/test_registration.py` (가짜 도구) | 검사됨 (실제 도구는 다음 묶음부터) |
 | 봇 토큰은 `files.slack.com` 에만 보낸다 | `tests/test_slack.py` | 검사됨 |
 
 "약속뿐" 인 줄이 다음에 깨질 자리다.

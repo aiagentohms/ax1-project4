@@ -11,6 +11,7 @@ from langgraph.types import Command
 
 from . import config, llm
 from .graph import build_graph
+from .registration import Registrar, Tool
 from .store import Store
 from .transcript import Meeting, Utterance
 
@@ -18,14 +19,14 @@ from .transcript import Meeting, Utterance
 class ApprovalService:
     def __init__(
         self,
-        register: Callable[[dict], list[dict]],
+        tools: dict[str, Tool],
         db_path: Path = config.DB_PATH,
         llm_extract: Callable[..., llm.LLMResult] = llm.extract,
     ):
         self.store = Store(db_path)
     
         saver = SqliteSaver(sqlite3.connect(db_path, check_same_thread=False, timeout=10))
-        self.graph = build_graph(llm_extract, register=register, checkpointer=saver)
+        self.graph = build_graph(llm_extract, registrar=Registrar(self.store, tools), checkpointer=saver)
 
     def start(self, meeting: Meeting, utterances: list[Utterance], approver: str, absent_recipients: list[str] | None = None) -> dict:
         """회의를 넣고 승인 대기(또는 FAILED)까지 돌린다. 실행 정보를 돌려준다."""
@@ -90,7 +91,7 @@ class ApprovalService:
         if state.get("draft_version") and state["draft_version"] != run["draft_version"]:
             self.store.save_draft(run_id, state["draft_version"], state["draft"])
         if state["status"] != run["status"]:
-            changes = {"reason": " / ".join(state.get("errors", []))} if state["status"] == "FAILED" else {}
+            changes = {"reason": " / ".join(state.get("errors", []))} if state["status"] in ("FAILED", "MANUAL_REQUIRED") else {}
             self.store.transition(run_id, run["status"], state["status"], **changes)
 
     @staticmethod

@@ -12,6 +12,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
 from . import llm
+from .registration import Registrar
 from .rules import apply_rules
 from .transcript import Meeting, Utterance
 
@@ -89,13 +90,25 @@ def wait_approval(state: State) -> dict:
     return {**update, "draft": edited, "draft_version": draft_version(edited)} if edited else update
 
 
-def make_register_node(register: Callable[[dict], list[dict]]) -> Callable[[State], dict]:
-    """등록 노드를 만든다. 실제로 쓰는 함수를 밖에서 받는다 (지금은 가짜, 4단계에서 진짜)."""
-    
-    def node(state: State) -> dict:
-        return {"effects": register(state["draft"]), "status": "SUCCEEDED"}
+_WRITES = {"write_minutes": ("minutes",), "write_tasks": ("task",), "write_calendar": ("meeting", "due"), "notify": ("notice",)}
 
-    return node
+
+def _add_registration(builder: StateGraph, registrar: Registrar) -> None:
+    """등록 노드들을 차례로 잇는다. 한 노드가 상태를 바꾸면(FAILED · MANUAL_REQUIRED) 거기서 끝난다."""
+    def write_node(kinds: tuple[str, ...]) -> Callable:
+        #: 실행 ID 는 그래프 상태에 없다. 체크포인터에 넘긴 thread_id 가 곧 실행 ID 다.
+        return lambda state, config: registrar.write(config["configurable"]["thread_id"], state, kinds)
+
+    builder.add_node("precheck", lambda state, config: registrar.precheck(config["configurable"]["thread_id"], state))
+    for name, kinds in _WRITES.items():
+        builder.add_node(name, write_node(kinds))
+    builder.add_node("verify", lambda state, config: registrar.verify(config["configurable"]["thread_id"], state))
+
+    names = ["precheck", *_WRITES, "verify"]
+    for here, following in zip(names, names[1:]):
+        #: following=following: 람다는 변수의 "나중 값" 을 본다. 기본값으로 묶어 두지 않으면 모든 갈래가 마지막 이름으로 간다.
+        builder.add_conditional_edges(here, lambda s, following=following: following if s["status"] == "EXECUTING" else END, [END, following])
+    builder.add_edge("verify", END)
 
 
 def _failed(state: State) -> bool:
@@ -104,12 +117,12 @@ def _failed(state: State) -> bool:
 
 def build_graph(
     llm_extract: Callable[..., llm.LLMResult] = llm.extract,
-    register: Callable[[dict], list[dict]] | None = None,
+    registrar: Registrar | None = None,
     checkpointer=None,
 ):
     """그래프를 조립해 실행할 수 있는 모양으로 돌려준다.
 
-    register 를 주지 않으면 초안에서 끝난다 (평가 실행). 주면 승인 대기와 등록이 붙고, checkpointer 가 필요하다.
+    registrar 를 주지 않으면 초안에서 끝난다 (평가 실행). 주면 승인 대기와 등록이 붙고, checkpointer 가 필요하다.
     """
     builder = StateGraph(State)
     builder.add_node("validate", validate)
@@ -119,14 +132,13 @@ def build_graph(
     builder.add_edge(START, "validate")
     builder.add_conditional_edges("validate", lambda s: END if _failed(s) else "extract", [END, "extract"])
     builder.add_conditional_edges("extract", lambda s: END if _failed(s) else "check_rules", [END, "check_rules"])
-    if register is None:
+    if registrar is None:
         builder.add_edge("check_rules", END)
         return builder.compile()
     builder.add_node("request_approval", request_approval)
     builder.add_node("wait_approval", wait_approval)
-    builder.add_node("register", make_register_node(register))
     builder.add_edge("check_rules", "request_approval")
     builder.add_edge("request_approval", "wait_approval")
-    builder.add_conditional_edges("wait_approval", lambda s: "register" if s["status"] == "EXECUTING" else END, [END, "register"])
-    builder.add_edge("register", END)
+    builder.add_conditional_edges("wait_approval", lambda s: "precheck" if s["status"] == "EXECUTING" else END, [END, "precheck"])
+    _add_registration(builder, registrar)
     return builder.compile(checkpointer=checkpointer)
