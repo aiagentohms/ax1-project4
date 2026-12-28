@@ -27,6 +27,9 @@ _WEEKDAY = {"월": 0, "화": 1, "수": 2, "목": 3, "금": 4, "토": 5, "일": 6
 #: "금요일", "금 요일" 을 찾는다. "일요일" 의 첫 글자 "일" 만 잡히도록 뒤에 "요일" 을 요구한다.
 #: ("2월 5일" 의 "일" 은 뒤에 "요일" 이 없어서 잡히지 않는다)
 _WEEKDAY_WORD = re.compile(r"([월화수목금토일])\s*요일")
+#: "금요일 전날까지", "금요일 회의 전까지", "금요일 전에" 처럼 말한 요일보다 앞선다는 표현을 찾는다.
+#: (?<!오) : 바로 앞 글자가 "오" 가 아닐 때만. "금요일 오전까지" 의 "전" 은 앞선다는 뜻이 아니다.
+_BEFORE_WORD = re.compile(r"(?<!오)전(?:날|까지|에)")
 
 
 def _evidence(lines: list[int], by_no: dict[int, Utterance]) -> str:
@@ -50,8 +53,9 @@ def _check_due(due: str | None, phrase: str | None, meeting_day: date) -> tuple[
     #:   "다음 주 목요일"     + 2027-03-03(수) → 요일이 다르다 → 비운다
     #: 틀린 날짜를 고쳐 주지는 않는다. 어느 쪽이 맞는지 코드는 모른다. 비우고 사람에게 넘긴다.
     #: 표현에 요일이 없으면 ("3월 10일까지") 대조할 것이 없어 그대로 둔다.
+    #: "금요일 전날까지" 는 목요일이 맞는 답이다. 말한 요일과 다른 것이 정상이므로 대조하지 않는다 (D-036).
     said = {_WEEKDAY[w] for w in _WEEKDAY_WORD.findall(phrase or "")}
-    if said and day.weekday() not in said:
+    if said and day.weekday() not in said and not _BEFORE_WORD.search(phrase):
         return None, f"기한 {due} 의 요일이 원문 표현 '{phrase}' 과 다름"
     return due, None
 
@@ -97,7 +101,7 @@ def apply_rules(
         if makers and not (speakers & makers):
             #: 평가셋 README 2장: "결정권자가 정했다고 말한 것만 셉니다."
             #: 근거 줄을 말한 사람 가운데 결정권자가 없으면 결정으로 싣지 않는다.
-            #: 지우는 것은 아니다. auto_changes 에 남아 승인 화면에서 사람이 되살릴 수 있다.
+            #: 뺀 문장은 auto_changes 에 남아 승인 화면의 "자동으로 바꾼 것" 에 보인다. 되살리는 칸은 아직 없다 (D-018).
             #: 결정권자가 없는 회의(makers 가 빈 집합)는 코드로 가릴 방법이 없어 검사하지 않는다.
             changes.append({"where": "decisions", "task": note["text"], "field": "decision", "was": note["text"], "reason": "근거 발화에 결정권자의 말이 없음"})
             continue
