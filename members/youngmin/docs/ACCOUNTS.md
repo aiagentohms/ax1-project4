@@ -64,22 +64,23 @@ DB 설정의 **Manage data sources** 에서 data source ID 를 복사한다. **�
 | `NOTION_MINUTES_ID` | 회의록 DB 의 data source ID |
 | `NOTION_TASKS_ID` | 할 일 DB 의 data source ID |
 
-## 2. Google Calendar
+## 2. Google Calendar 와 Drive
 
-봇은 사람의 구글 계정으로 로그인해 **자기가 만든 캘린더에만** 쓴다. 원래 있던 캘린더의 일정은 읽을 수도 고칠 수도 없다. 캘린더의 목록만 읽는다.
+봇은 사람의 구글 계정으로 로그인해 **자기가 만든 캘린더에만** 쓴다. 원래 있던 캘린더의 일정은 읽을 수도 고칠 수도 없다. 캘린더의 목록만 읽는다. Drive 도 같다. **이 앱이 만든 폴더와 파일만** 보이고, 원래 있던 파일은 보지 못한다.
 
 ### 2-1. 구글 클라우드 (한 번)
 
 https://console.cloud.google.com 에서
 
 1. 새 프로젝트를 만든다
-2. **APIs & Services → Library** 에서 **Google Calendar API** 를 켠다
+2. **APIs & Services → Library** 에서 **Google Calendar API** 와 **Google Drive API** 를 둘 다 켠다
 3. **Google Auth platform → Branding → Get Started**: 앱 이름, 문의 메일, Audience 는 **External**, 연락 메일 → 동의 → **Create**
 4. **Audience → Test users → Add users**: 로그인할 구글 계정을 넣는다. 넣지 않은 계정은 로그인할 수 없다
-5. **Data Access → Add or Remove Scopes** 에 아래 둘을 넣고 저장한다
+5. **Data Access → Add or Remove Scopes** 에 아래 셋을 넣고 저장한다
    - `https://www.googleapis.com/auth/calendar.app.created` — 봇이 만든 캘린더와 그 안의 일정
    - `https://www.googleapis.com/auth/calendar.calendarlist.readonly` — 캘린더 목록 읽기
-6. **Clients → Create Client → Desktop app** → 받은 값을 `.env` 의 `GOOGLE_CLIENT_ID` · `GOOGLE_CLIENT_SECRET` 에 넣는다
+   - `https://www.googleapis.com/auth/drive.file` — 이 앱이 만든 Drive 파일과 폴더
+6. (이미 만들었으면 건너뛴다) **Clients → Create Client → Desktop app** → 받은 값을 `.env` 의 `GOOGLE_CLIENT_ID` · `GOOGLE_CLIENT_SECRET` 에 넣는다
 
 ### 2-2. 로그인 (7일마다)
 
@@ -87,15 +88,25 @@ https://console.cloud.google.com 에서
 uv run --project members/youngmin python -m meeting_note_agent.google_login
 ```
 
-브라우저에서 권한 **두 개를 모두** 허용한다. 끝나면 `.env` 의 `GOOGLE_REFRESH_TOKEN` 이 채워진다. 토큰은 화면에 나오지 않는다.
+브라우저에서 권한 **세 개를 모두** 허용한다. 끝나면 `.env` 의 `GOOGLE_REFRESH_TOKEN` 이 채워진다. 토큰은 화면에 나오지 않는다.
 
 **테스트 상태의 앱은 로그인이 7일 뒤에 끝난다.** 봇은 켤 때와 등록하기 직전에 이것을 확인하고, 끝났으면 아무것도 쓰지 않고 멈춘다. 발표나 시연 전날 다시 로그인한다.
+
+**12-28 에 권한이 둘에서 셋으로 늘었다.** 전에 받은 토큰에는 Drive 권한이 없어 봇이 "구글 권한이 모자람" 으로 멈춘다. 2-1 의 2번과 5번을 한 뒤 다시 로그인한다.
 
 ### 2-3. 캘린더 공유 (손으로)
 
 봇은 필요할 때 캘린더를 만든다: 공통 캘린더 `회의록 · 공통` 하나와, 기한 있는 일을 처음 받은 사람마다 `할 일 · 이름` 하나. 봇에게는 공유할 권한이 없다. 구글 캘린더의 설정 → **특정 사용자와 공유** 에서 사람이 한 번씩 공유한다. 공유하기 전에는 로그인한 계정에만 보인다.
 
 캘린더의 설명에 있는 `회의록 봇이 만든 캘린더입니다.` 는 봇이 자기 것을 알아보는 표시다. 지우면 DB 를 새로 만들었을 때 같은 이름의 캘린더가 하나 더 생길 수 있다.
+
+### 2-4. 원본 보관 폴더
+
+[접수] 를 누르면 봇이 내 드라이브에 `회의록 보관` 폴더를 만들고 올린 파일의 원본을 넣는다. 이름은 `회의한 날 제목.확장자` 다.
+
+- 로그인한 계정에만 보인다. 다른 사람이 봐야 하면 폴더를 손으로 공유한다. 회의 원문이므로 볼 사람만 넣는다
+- 폴더의 이름을 바꾸거나 옮겨도 봇은 표시로 알아본다. 휴지통에 넣으면 다음 접수 때 새로 만든다
+- 봇은 지우지 않는다. 거절한 회의의 원본도 남으므로 필요 없으면 사람이 지운다
 
 ## 3. 켜기
 
@@ -116,7 +127,7 @@ uv run --project members/youngmin python -m meeting_note_agent.google_login
    uv run --project members/youngmin python -m meeting_note_agent.slack_door --dry    # 연습. 승인해도 밖에 쓰지 않는다
    ```
 
-켤 때 세 곳을 **읽기만 해서** 확인한다. 준비가 덜 됐으면 까닭을 말하고 꺼진다. 연습과 실제는 저장소가 다르다 (`data/dry.db` · `data/runs.db`). 연습한 파일도 실제로 등록할 수 있다.
+켤 때 네 곳(Notion · Calendar · Slack · Drive)을 **읽기만 해서** 확인한다. 준비가 덜 됐으면 까닭을 말하고 꺼진다. 연습과 실제는 저장소가 다르다 (`data/dry.db` · `data/runs.db`). 연습한 파일도 실제로 등록할 수 있다.
 
 ## 4. 실제로 확인할 것
 
@@ -133,13 +144,16 @@ uv run --project members/youngmin python -m meeting_note_agent.google_login
 | 7 | 회의록 페이지의 결정 · 할 일 · 근거 · 미결, 할 일의 `회의` 연결 | 승인한 내용과 같다 | |
 | 8 | 등록 도중 터미널에서 Ctrl+C → 다시 켠다 | 이어서 끝나고 같은 줄이 둘이 되지 않는다. DM 을 보내던 중이었으면 "직접 전해 주세요" 로 끝날 수 있다 | |
 | 9 | 7일 뒤에 켠다 | "구글 로그인이 끝났습니다" 로 멈춘다 | |
+| 10 | 회의 하나를 올려 [접수] 를 누르고 Drive 를 본다 | `회의록 보관` 폴더에 파일이 하나 있고, 열면 올린 글과 같다 (한글이 깨지지 않는다) | 터미널의 오류 줄을 AI 에게 준다 |
+| 11 | 10번의 회의를 거절한다 | "보관본은 Drive 에 남아 있습니다" 라고 하고, 파일이 남아 있다 | |
+| 12 | 11번의 파일을 다시 올려 [접수] 를 누른다 | Drive 의 파일이 하나 그대로다 | 둘이면 Drive 의 찾기가 늦은 것일 수 있다. AI 에게 알린다 |
 
 **2026-12-28 에 확인한 것** (테스트 계정, P2 1건)
 
 - 1 · 2번: 회의록 1 · 할 일 5 · 공통 일정 1 · 사람별 일정 3 · 직접 전달 DM 1통이 대장과 맞았고 "등록했습니다" 로 끝났다. Notion 줄은 모두 다시 찾아졌다. 쓰고 몇 초 뒤에 찾은 것이라 쓴 직후에도 보이는지는 모른다
 - 3번의 절반: 외부 인원과 셋째 칸을 비운 사람의 일이 승인자의 DM 한 통으로 왔다. **멤버 ID 를 적은 본인에게 가는 DM 은 아직이다.** 이 확인 뒤에 두 DM 의 모양을 바꿨으므로(D-048) 새 모양도 아직 보지 못했다
 - 6번: 처음 나온 이름이 든 줄이 거절되지 않고 만들어졌다
-- 남은 것: 3번의 나머지, 4 · 5 · 7 · 8 · 9번
+- 남은 것: 3번의 나머지, 4 · 5 · 7 ~ 12번
 
 잘못 만든 것은 사람이 지운다. 되돌리기는 5단계에서 만든다.
 
@@ -154,9 +168,11 @@ uv run --project members/youngmin python -m meeting_note_agent.google_login
 | `없거나 종류가 다른 속성: 기한(date)` | 적힌 속성의 이름이나 종류가 1-1 과 다르다. 괄호 안이 있어야 할 종류다 |
 | `` 할 일 DB 의 `회의` 가 회의록 DB 를 가리키지 않음 `` | 관계형 속성이 다른 표에 연결돼 있다 |
 | `구글 로그인이 끝났습니다` | 7일이 지났다. 2-2 를 다시 한다 |
-| `구글 권한이 모자람` | 로그인할 때 하나만 허용했다. 2-2 를 다시 한다 |
+| `구글 권한이 모자람` | 로그인할 때 일부만 허용했거나, Drive 권한이 생기기 전에 받은 토큰이다. 2-2 를 다시 한다 |
 | 구글이 "액세스 차단" 을 보인다 | Test users 에 그 계정이 없다 (2-1 의 4번) |
 | `calendar 을 쓸 수 없습니다: 403 …` | Google Calendar API 를 켜지 않았다 (2-1 의 2번) |
+| `drive 을 쓸 수 없습니다: 403 …` | Google Drive API 를 켜지 않았다 (2-1 의 2번). 방금 켰으면 몇 분 기다린다 |
+| Slack 에 `Drive 에 원본을 보관하지 못함 (…)` | 괄호 안이 까닭이다. 초안은 만들지 않았고 비용도 쓰지 않았다. 고친 뒤 같은 파일을 다시 올린다 |
 
 ## 확인한 문서 (2026-12-28)
 
@@ -164,4 +180,7 @@ uv run --project members/youngmin python -m meeting_note_agent.google_login
 - Notion data source: https://developers.notion.com/reference/retrieve-a-data-source
 - 구글 로그인과 7일 만료: https://developers.google.com/identity/protocols/oauth2
 - 구글 캘린더 권한: https://developers.google.com/workspace/calendar/api/auth
+- Drive 올리기: https://developers.google.com/workspace/drive/api/guides/manage-uploads
+- Drive 권한: https://developers.google.com/workspace/drive/api/guides/api-specific-auth
+- Drive 의 앱 전용 표시와 찾기: https://developers.google.com/workspace/drive/api/guides/properties · https://developers.google.com/workspace/drive/api/guides/search-files
 - Slack 매니페스트: https://docs.slack.dev/reference/app-manifest

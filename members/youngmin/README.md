@@ -55,7 +55,7 @@ bash members/youngmin/scripts/verify.sh                                         
 | 언어 · 환경 | Python 3.12, uv |
 | 그래프 | LangGraph 1.3 (`StateGraph`, `interrupt()`) |
 | Slack | Slack Bolt 1.31 (Socket Mode, 공개 주소 필요 없음). 봇 권한은 `files:read` · `chat:write` · `channels:read` · `groups:read` 넷 |
-| 등록 | Notion API (`2026-12-01`) · Google Calendar API v3 를 `httpx` 로 직접 호출. 구글 권한은 `calendar.app.created` · `calendar.calendarlist.readonly` 둘. 알림은 봇이 보내는 Slack DM |
+| 등록 | Notion API (`2026-12-01`) · Google Calendar API v3 · Google Drive API v3 (원본 보관) 를 `httpx` 로 직접 호출. 구글 권한은 `calendar.app.created` · `calendar.calendarlist.readonly` · `drive.file` 셋. 알림은 봇이 보내는 Slack DM |
 | 저장소 | SQLite 한 파일. 실행 상태는 표준 라이브러리 `sqlite3`, 체크포인트는 `langgraph-checkpoint-sqlite` 3.2 |
 | LLM | OpenAI `gpt-6-luna`, reasoning effort `medium`, Responses API + Structured Outputs (strict) |
 | 검증 | pydantic 2 (LLM 출력 스키마, 팀 결과 스키마) |
@@ -75,7 +75,9 @@ bash members/youngmin/scripts/verify.sh                                         
 
 ```mermaid
 flowchart TB
-  S["Slack: 전사본 올림 → 접수 창"] --> A["회의 정보 + 전사본"]
+  S["Slack: 전사본 올림 → 접수 창"] --> AR["Drive: 원본 보관"]
+  AR --> A["회의 정보 + 전사본"]
+  AR -->|"보관 못 함"| F
   A --> B["validate: 입력 확인"]
   B --> C["extract: LLM 추출 (스키마 검증, 재시도 2회)"]
   C --> D["check_rules: 근거 · 담당자 · 기한 요일 · 결정권자 대조"]
@@ -94,8 +96,10 @@ flowchart TB
   B -->|"입력이 틀림"| F["FAILED"]
   C -->|"세 번 모두 실패"| F
 ```
-*쓰기는 사람이 승인한 뒤에만 시작하고, 성공은 밖에서 다시 찾아진 것만 센다.*
+*등록은 사람이 승인한 뒤에만 시작하고, 성공은 밖에서 다시 찾아진 것만 센다.*
 
+- [접수] 를 누르면 올린 파일의 원본을 Drive 의 `회의록 보관` 폴더에 넣은 뒤에 초안을 만듭니다. 보관하지 못하면 LLM 을 부르지 않고 `FAILED` 로 끝냅니다. 거절해도 보관본은 남고, 같은 파일을 다시 올리면 있던 보관본을 씁니다.
+- 접수 창에 불참 수신자를 적은 회의에만 "분명히 맡긴 일은 `확정`" 이라는 기준이 LLM 입력에 붙습니다. 평가 실행의 입력은 그대로입니다 (D-034).
 - LLM 은 근거를 줄 번호로 내고, 코드가 전사본 원문을 그대로 복사합니다.
 - 규칙 검사는 할 일을 지우지 않습니다. 명단에 없는 담당자와 요일이 맞지 않는 기한은 값만 비웁니다.
 - 전사본은 `이름: 발언` 한 줄 모양으로 읽습니다. 읽지 못한 줄은 버리되 몇 줄인지 접수 메시지와 승인 메시지에 적습니다.
@@ -112,12 +116,12 @@ flowchart TB
 
 ## 4. 아직 안 되는 것
 
-- 실제 계정에서 아직 확인하지 못한 것: 담당자 본인에게 가는 DM, 등록 도중 꺼졌다 켜기, 만들어 둔 캘린더 다시 쓰기 ([docs/ACCOUNTS.md](docs/ACCOUNTS.md) 4절)
-- Drive 보관
+- 실제 계정에서 아직 확인하지 못한 것: Drive 보관, 담당자 본인에게 가는 DM, 등록 도중 꺼졌다 켜기, 만들어 둔 캘린더 다시 쓰기 ([docs/ACCOUNTS.md](docs/ACCOUNTS.md) 4절)
+- 전사본을 Drive `전사본/` 에 저장하는 것. 녹음으로 들어온 회의에만 필요하고, 녹음 방식이 아직 없습니다 (D-010)
+- 보관본의 공유와 삭제. 사람이 손으로 합니다 (D-051)
 - 사람별 캘린더의 공유. 사람이 손으로 합니다 (D-045)
 - 결정 · 할 일 · 미결을 합쳐 90건 남짓을 넘는 회의의 등록. 쓰기 전에 거절합니다
 - 되돌리기. 일부만 쓰고 막히면 쓴 것을 그대로 두고 `MANUAL_REQUIRED` 로 끝냅니다
-- 불참자에게 분명히 맡긴 일을 `확정` 으로 내도록 LLM 입력에 기준을 붙이는 것 (D-034, 설계만 있음)
 - 담당자가 DM 에서 체크하고 캔버스로 전체 현황을 보는 것 (D-042, 설계만 있음)
 - 실제 Slack 에서 아직 확인하지 못한 것 (봇을 끈 동안 올린 파일, 채널에 있는 사람의 `@` 등): [docs/SLACK.md](docs/SLACK.md) 4절
 - 승인 화면에서 빠진 할 일을 두 건 이상 더하거나, 규칙 검사가 뺀 결정을 되살리는 것
@@ -127,5 +131,5 @@ flowchart TB
 
 ## 코드 읽는 순서
 
-`src/meeting_note_agent/` 는 이 순서로 읽습니다: `config` → `transcript` → `schemas` → `prompt` → `usage` → `llm` → `rules` → `graph` → `eval_run`, 이어서 `store` → `approval` → `approval_run`, 그다음 `slack_view` → `slack_door`, 그리고 `registration` (이어서 `store` 의 맨 아래와 `graph` 의 등록 노드), 마지막으로 `web` → `notion` → `gcal` → `slack_notice` → `google_login`.
+`src/meeting_note_agent/` 는 이 순서로 읽습니다: `config` → `transcript` → `schemas` → `prompt` → `usage` → `llm` → `rules` → `graph` → `eval_run`, 이어서 `store` → `approval` → `approval_run`, 그다음 `slack_view` → `slack_door`, 그리고 `registration` (이어서 `store` 의 맨 아래와 `graph` 의 등록 노드), 마지막으로 `web` → `notion` → `gcal` → `gdrive` → `slack_notice` → `google_login`.
 `#:` 로 시작하는 줄은 읽고 지우는 학습 주석입니다.
