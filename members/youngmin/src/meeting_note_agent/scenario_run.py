@@ -388,6 +388,7 @@ def main() -> None:
         return save(bad_inputs(path), attempt)
 
     slack_door.require_env()
+    lock = slack_door.alone()
     tools, drive = slack_door.real_tools(Store(path))
     slack_door.check_tools({**tools, "drive": drive})
     stage = build(name, path, tools, drive, slack_door.door_client(config.SLACK_BOT_TOKEN), config.SLACK_CHANNEL_ID, config.SLACK_APPROVERS)
