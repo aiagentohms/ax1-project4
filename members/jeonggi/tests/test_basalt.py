@@ -116,6 +116,22 @@ class BasaltTests(unittest.TestCase):
             adapter.complete(adapter.resolve(), _MESSAGES, Draft.model_json_schema())
         self.assertEqual(len(self.posts), 1)
 
+    def test_context_refusal_is_distinguished_without_preserving_error_body(self) -> None:
+        adapter = create_backend(self.profile)
+        self.completion_status = 400
+        self.reply = {"error": {"type": "invalid_request_error", "message": (
+            "request exceeds the context window: prompt (28000 tokens) + max tokens (8192) "
+            "exceeds the context (32768); requests are never truncated. 가상 원문을 로그에 남기면 안 됩니다."
+        )}}
+        with self.assertRaises(ExtractionError) as refusal:
+            adapter.complete(adapter.resolve(), _MESSAGES, Draft.model_json_schema())
+        self.assertEqual(str(refusal.exception), "basalt_context_exceeded")
+        self.reply["error"]["message"] = "가상 원문: 다른 400"
+        with self.assertRaises(ExtractionError) as other:
+            adapter.complete(adapter.resolve(), _MESSAGES, Draft.model_json_schema())
+        self.assertEqual(str(other.exception), "basalt_http_error")
+        self.assertEqual(len(self.posts), 2)
+
     def test_remote_addresses_are_refused_before_resolution(self) -> None:
         with self.assertRaisesRegex(ExtractionError, "basalt_loopback_required"):
             create_backend(self.profile.model_copy(update={"base_url": "https://model.invalid"}))

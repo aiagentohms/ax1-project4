@@ -50,6 +50,12 @@
     <button id="refresh" type="button">새로고침</button>
   </section>
   <p id="notice" class="notice" role="status" aria-live="polite">전사 완료 목록을 읽는 중입니다.</p>
+  <section id="extraction-diagnostics" class="panel" aria-labelledby="diagnostics-heading" hidden>
+    <h2 id="diagnostics-heading">근거 ID 검사</h2>
+    <p id="diagnostics-summary"></p>
+    <ul id="diagnostics-items" class="muted"></ul>
+    <p id="diagnostics-note" class="muted"></p>
+  </section>
   <form id="review" hidden>
     <section class="panel">
       <h2>회의 정보</h2>
@@ -161,6 +167,27 @@ function showSpeakers(state) {
   }
   refreshNames();
 }
+function showEvidenceDiagnostics(errorCode, details) {
+  const panel = el('extraction-diagnostics');
+  panel.hidden = errorCode !== 'extract_invalid_evidence';
+  el('diagnostics-items').replaceChildren();
+  el('diagnostics-note').textContent = '';
+  if (panel.hidden) return;
+  if (!details) {
+    el('diagnostics-summary').textContent = '이 시도의 세부 원인은 기록되지 않았습니다.';
+    return;
+  }
+  const groups = {action_items: '할 일', decisions: '결정', open_items: '미결 사항'};
+  el('diagnostics-summary').textContent = `문제 항목 ${details.invalid_items}개 · 중복 ID ${details.duplicate_refs}회 · 전사본에 없는 ID ${details.unknown_refs}회`;
+  for (const item of details.items) {
+    const reasons = [];
+    if (item.duplicate_positions.length) reasons.push(`중복 ${item.duplicate_positions.join(', ')}번째`);
+    if (item.unknown_positions.length) reasons.push(`미존재 ${item.unknown_positions.join(', ')}번째`);
+    el('diagnostics-items').append(node('li', `${groups[item.group]} ${item.item_number}번 · 근거 목록 ${reasons.join(' / ')}`));
+  }
+  const remaining = details.invalid_items - details.items.length;
+  el('diagnostics-note').textContent = remaining > 0 ? `나머지 ${remaining}개는 합계에만 포함됩니다.` : '';
+}
 async function openRun(id) {
   clearTimeout(poll);
   const version = ++sequence;
@@ -170,14 +197,19 @@ async function openRun(id) {
   form.reset();
   form.hidden = true;
   el('speakers').replaceChildren();
+  showEvidenceDiagnostics(null, null);
   if (!id) { say('전사가 완료된 실행을 선택하세요. 없으면 잠시 뒤 새로고침하세요.'); return; }
   try {
     const state = await request(`/api/runs/${id}`);
     if (version !== sequence) return;
     current = state;
     const status = statuses[state.status] || state.status;
-    say(`${status} · 프로필 ${state.profile}${state.draft ? ` · .runtime/${state.draft}` : ''}${state.error_code ? ` (${state.error_code})` : ''}`,
+    const failure = state.latest_attempt_failure;
+    const errorCode = failure?.error_code || state.error_code;
+    const attempt = failure ? ` · ${failure.trial}차 시도` : '';
+    say(`${status} · 프로필 ${state.profile}${attempt}${state.draft ? ` · .runtime/${state.draft}` : ''}${errorCode ? ` (${errorCode})` : ''}`,
         state.status === 'FAILED');
+    showEvidenceDiagnostics(errorCode, failure?.evidence_diagnostics);
     if (state.status === 'WAITING') { showSpeakers(state); form.hidden = false; }
     if (state.status === 'QUEUED' || state.status === 'RUNNING') poll = setTimeout(() => openRun(id), 1200);
   } catch (error) { if (version === sequence) say(error.message, true); }

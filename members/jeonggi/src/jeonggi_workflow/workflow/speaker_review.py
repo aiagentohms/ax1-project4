@@ -1,6 +1,7 @@
 """화자 확인을 검증하고 같은 실행의 로컬 초안만 생성한다."""
 from collections.abc import Callable
 from contextlib import AbstractContextManager
+from dataclasses import dataclass
 import json
 import logging
 import re
@@ -23,6 +24,7 @@ from .speech import SpeechError, SpeechRun, valid_span
 _LOG = logging.getLogger(__name__)
 _SAMPLE_DIRECTORY = "speaker-samples"
 _RUN_ID = re.compile(r"[0-9a-f]{32}")
+RETRYABLE_BASALT_ERRORS = frozenset({"basalt_http_error", "basalt_context_exceeded"})
 
 
 class _Form(BaseModel):
@@ -98,19 +100,32 @@ def prepare_speaker_review(directory: Path, run: SpeechRun) -> tuple[str, str]:
     return revision, _Manifest(labels=labels, samples=refs).model_dump_json()
 
 
+@dataclass(frozen=True, slots=True)
+class ReviewModel:
+    profile: ModelProfile
+    backend: ExtractionBackend
+    model_session: Callable[[], AbstractContextManager[None]] | None = None
+
+    @property
+    def key(self) -> str:
+        settings = [self.profile.model_dump(mode="json"), PROMPT_VERSION, SCHEMA_VERSION, "reviewed-audio-v1"]
+        return sha256(json.dumps(settings, sort_keys=True).encode("utf-8")).hexdigest()
+
+
 class SpeakerReview:
     def __init__(
         self, store: SpeakerReviewStore, runtime_dir: Path, profile: ModelProfile, backend: ExtractionBackend,
         *, model_session: Callable[[], AbstractContextManager[None]] | None = None,
+        previous_models: tuple[ReviewModel, ...] = (),
     ) -> None:
         self._store = store
         self._runtime = runtime_dir.resolve()
         self._profile = profile
-        self._backend = backend
-        self._model_session = model_session
         self._audit = ExtractionAudit(store.path)
-        settings = [profile.model_dump(mode="json"), PROMPT_VERSION, SCHEMA_VERSION, "reviewed-audio-v1"]
-        self._profile_key = sha256(json.dumps(settings, sort_keys=True).encode("utf-8")).hexdigest()
+        model = ReviewModel(profile, backend, model_session)
+        self._profile_key = model.key
+        # 기존 확인은 저장 당시의 프로필로만 처리한다. 다른 프로필로 재실행하지 않는다.
+        self._models = {binding.key: binding for binding in (*previous_models, model)}
 
     def list_runs(self) -> list[dict[str, str]]:
         return self._store.list_reviews()
@@ -149,8 +164,12 @@ class SpeakerReview:
 
     def detail(self, run_id: str) -> dict[str, object]:
         job = self._get(run_id)
-        result = {"run_id": run_id, "status": job.status, "revision": job.revision, "error_code": job.error_code,
-                  "draft": job.draft, "profile": self._profile.alias}
+        saved_model = self._models.get(job.profile_key or "")
+        model = saved_model or self._models[self._profile_key]
+        result: dict[str, object] = {"run_id": run_id, "status": job.status, "revision": job.revision,
+                                     "error_code": job.error_code, "draft": job.draft, "profile": model.profile.alias}
+        if job.status == "FAILED" and saved_model is not None:
+            result["latest_attempt_failure"] = self._audit.latest_failed_attempt(run_id, saved_model.profile.alias)
         if job.status != "WAITING":
             return result
         transcript = self._source(job)
@@ -164,6 +183,19 @@ class SpeakerReview:
             by_label[sample.speaker]["samples"].append({"id": sample.id, "start_ms": sample.start_ms,
                                                        "end_ms": sample.end_ms, "text": text})
         return {**result, "speakers": list(by_label.values())}
+
+    def layout(self, run_id: str) -> tuple[str, tuple[tuple[str, tuple[int, ...]], ...]]:
+        # Slack에는 전사문 대신 익명 라벨과 검증할 샘플 번호만 넘긴다.
+        job = self._get(run_id)
+        if job.status != "WAITING":
+            raise ExtractionError("speaker_review_stale")
+        manifest = self._manifest(job)
+        clips: dict[str, list[int]] = {label: [] for label in manifest.labels}
+        for sample in manifest.samples:
+            if sample.speaker not in clips:
+                raise ExtractionError("speaker_review_invalid_sample")
+            clips[sample.speaker].append(sample.id)
+        return job.revision, tuple((label, tuple(ids)) for label, ids in clips.items())
 
     def sample(self, run_id: str, index: int) -> bytes:
         job = self._get(run_id)
@@ -200,7 +232,10 @@ class SpeakerReview:
             raise ExtractionError("speaker_review_invalid_form") from error
         self._request(job, form)
         snapshot = json.dumps(form.model_dump(mode="json"), sort_keys=True, ensure_ascii=False, separators=(",", ":"))
-        if not self._store.confirm_review(run_id, job.revision, snapshot, self._profile_key):
+        key = self._profile_key
+        if job.profile_key and job.profile_key in self._models and job.confirmation == snapshot:
+            key = job.profile_key
+        if not self._store.confirm_review(run_id, job.revision, snapshot, key):
             raise ExtractionError("speaker_review_stale")
         return self._get(run_id)
 
@@ -210,13 +245,14 @@ class SpeakerReview:
             return False
         draft, code = None, None
         try:
-            if job.confirmation is None or self._profile_key != job.profile_key:
+            model = self._models.get(job.profile_key or "")
+            if job.confirmation is None or model is None:
                 raise ExtractionError("speaker_review_profile_changed")
             form = _Form.model_validate_json(job.confirmation)
             request = self._request(job, form)
-            product = run_extraction(request, self._profile, self._backend, audit=self._audit,
+            product = run_extraction(request, model.profile, model.backend, audit=self._audit,
                                      output_dir=self._runtime / "drafts", trial=1, run_id=job.run_id,
-                                     model_session=self._model_session)
+                                     model_session=model.model_session)
             draft = product.relative_to(self._runtime).as_posix()
         except ExtractionError as error:
             code = error.code
@@ -226,3 +262,39 @@ class SpeakerReview:
         if code:
             _LOG.warning("로컬 초안을 완료하지 못했습니다. SQLite 상태를 확인하세요.")
         return True
+
+    def retry_failed(
+        self, run_id: str, profile: ModelProfile, backend: ExtractionBackend, *,
+        model_session: Callable[[], AbstractContextManager[None]] | None = None,
+    ) -> Path:
+        """별도 운영자가 요청한 복구만 처리한다. 콜백·자동 워커에서는 호출하지 않는다."""
+        job = self._get(run_id)
+        if job.status != "FAILED" or job.profile_key != self._profile_key or job.confirmation is None:
+            raise ExtractionError("speaker_review_retry_not_allowed")
+        original = self._profile
+        if job.error_code == "extract_invalid_owner":
+            if original.runtime != "basalt" or profile != original:
+                raise ExtractionError("speaker_review_retry_profile_invalid")
+        else:
+            if job.error_code not in RETRYABLE_BASALT_ERRORS:
+                raise ExtractionError("speaker_review_retry_not_allowed")
+            budgets = {"context_tokens", "timeout_seconds"}
+            if (original.runtime != "basalt" or profile.context_tokens <= original.context_tokens
+                    or original.model_dump(exclude=budgets) != profile.model_dump(exclude=budgets)):
+                raise ExtractionError("speaker_review_retry_profile_invalid")
+        try:
+            form = _Form.model_validate_json(job.confirmation)
+        except ValidationError:
+            raise ExtractionError("speaker_review_invalid_form") from None
+        request = self._request(job, form)
+        if not self._store.failed_attempt_matches(job, alias=profile.alias, model=profile.model_id,
+                input_digest=request.input_sha256, prompt_version=PROMPT_VERSION, schema_version=SCHEMA_VERSION):
+            raise ExtractionError("speaker_review_retry_not_allowed")
+        product = run_extraction(request, profile, backend, audit=self._audit, output_dir=self._runtime / "drafts",
+                                 trial=2, run_id=job.run_id, model_session=model_session)
+        draft = product.relative_to(self._runtime).as_posix()
+        if not self._store.finish_retry(job, alias=profile.alias, input_digest=request.input_sha256, draft=draft):
+            current = self._get(job.run_id)
+            if current.status != "SUCCEEDED" or current.draft != draft:
+                raise ExtractionError("speaker_review_retry_state_changed")
+        return product

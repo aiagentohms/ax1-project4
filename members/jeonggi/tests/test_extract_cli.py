@@ -174,6 +174,33 @@ class ExtractCliTest(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT status, input_tokens, error_code FROM extraction_attempts").fetchall(),
                                  [("FAILED", 100, "extract_invalid_evidence")])
 
+    def test_failed_attempt_records_evidence_locations_without_model_content(self) -> None:
+        with _ollama() as (url, calls, response, _):
+            self.configure(url)
+            unsupported = "U997654321000"
+            secret_marker = "응답본문은 보존하지 않음"
+            response["content"] = json.dumps({
+                "action_items": [{**_ACTION, "task": secret_marker, "evidence_ids": ["U06", "U06"]}],
+                "decisions": [{"text": secret_marker, "evidence_ids": ["U06", unsupported]}],
+                "open_items": [{"text": secret_marker, "evidence_ids": [unsupported, unsupported]}],
+            }, ensure_ascii=False)
+            self.assertIn("extract_invalid_evidence", self.run_cli()[2])
+            self.assertIn("extract_slot_failed", self.run_cli()[2])
+            self.assertEqual(len(calls), 1)
+            self.assertFalse(list(self.output.rglob("*.json")))
+        with closing(sqlite3.connect(self.db)) as db:
+            (details,) = db.execute("""SELECT d.details FROM extraction_evidence_diagnostics d
+                                        JOIN extraction_attempts a USING (attempt_id)
+                                        WHERE a.trial=1 AND a.status='FAILED'""").fetchone()
+        self.assertNotIn(secret_marker, details)
+        self.assertNotIn(unsupported, details)
+        self.assertNotIn('"U06"', details)
+        self.assertEqual(json.loads(details), {"duplicate_refs": 2, "unknown_refs": 3, "invalid_items": 3, "items": [
+            {"group": "action_items", "item_number": 1, "duplicate_positions": [2], "unknown_positions": []},
+            {"group": "decisions", "item_number": 1, "duplicate_positions": [], "unknown_positions": [2]},
+            {"group": "open_items", "item_number": 1, "duplicate_positions": [2], "unknown_positions": [1, 2]},
+        ]})
+
     def test_corrupted_result_does_not_restart_inference(self) -> None:
         with _ollama() as (url, calls, _, _):
             self.configure(url)

@@ -10,6 +10,23 @@ from ...workflow.extract_contract import Completion, ExtractionError, Message, M
 
 _LOCAL_URL = re.compile(r"http://(?:127\.0\.0\.1|\[::1\]):([0-9]{1,5})/?")
 _MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+_CONTEXT_ERROR = re.compile(
+    r"request exceeds the context window: prompt \([0-9]+ tokens\) "
+    r"(?:\+ max tokens \([0-9]+\) exceeds the context|leaves no room to answer in the context) "
+    r"\([0-9]+\); requests are never truncated"
+)
+
+
+def _context_refusal(body: bytes) -> bool:
+    # Basalt v0.11의 알려진 거절 형식만 구분하고 응답 본문은 로그나 예외에 넣지 않는다.
+    # https://github.com/jesdga95/basalt/blob/v0.11.0/serve/prompt.py
+    try:
+        payload = json.loads(body)
+    except (ValueError, RecursionError):
+        return False
+    error = payload.get("error") if isinstance(payload, dict) else None
+    message = error.get("message") if isinstance(error, dict) else None
+    return isinstance(message, str) and _CONTEXT_ERROR.match(message) is not None
 
 
 class BasaltBackend:
@@ -33,6 +50,9 @@ class BasaltBackend:
             with connection.getresponse() as response:
                 checking_start = path == "/health" and data is None and response.status == HTTPStatus.SERVICE_UNAVAILABLE
                 if response.status != HTTPStatus.OK and not checking_start:
+                    if (path == "/v1/chat/completions" and response.status == HTTPStatus.BAD_REQUEST
+                            and _context_refusal(response.read(4096))):
+                        raise ExtractionError("basalt_context_exceeded")
                     raise ExtractionError("basalt_http_error")
                 body = response.read(_MAX_RESPONSE_BYTES + 1)
             if len(body) > _MAX_RESPONSE_BYTES:

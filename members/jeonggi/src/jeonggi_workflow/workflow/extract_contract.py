@@ -2,15 +2,56 @@
 from pathlib import Path
 import tomllib
 from dataclasses import dataclass
-from typing import Literal, Protocol, TypedDict
+from typing import Annotated, Literal, Protocol, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr, ValidationError, model_validator
 
 
+EvidenceGroup = Literal["action_items", "decisions", "open_items"]
+EVIDENCE_DIAGNOSTIC_ITEM_LIMIT = 12
+_EvidencePosition = Annotated[int, Field(ge=1, le=10)]
+
+
+class EvidenceIdIssue(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    group: EvidenceGroup
+    item_number: int = Field(ge=1, le=250)
+    duplicate_positions: list[_EvidencePosition] = Field(max_length=10)
+    unknown_positions: list[_EvidencePosition] = Field(max_length=10)
+
+
+class EvidenceDiagnostics(BaseModel):
+    """입력·응답 값 없이 제한된 위치와 개수만 남긴다."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    duplicate_refs: int = Field(ge=0, le=7500)
+    unknown_refs: int = Field(ge=0, le=7500)
+    invalid_items: int = Field(ge=1, le=750)
+    items: list[EvidenceIdIssue] = Field(min_length=1, max_length=EVIDENCE_DIAGNOSTIC_ITEM_LIMIT)
+
+
+class EvidenceIdCorrection(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    group: EvidenceGroup
+    item_number: int = Field(ge=1, le=250)
+    positions: list[_EvidencePosition] = Field(min_length=1, max_length=10)
+
+
+class EvidenceNormalization(BaseModel):
+    """보정한 ID 값 대신 모델 응답 배열의 위치와 전체 개수만 남긴다."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    rule: Literal["leading-zero-v1"] = "leading-zero-v1"
+    normalized_refs: int = Field(ge=1, le=7500)
+    normalized_items: int = Field(ge=1, le=750)
+    items: list[EvidenceIdCorrection] = Field(min_length=1, max_length=EVIDENCE_DIAGNOSTIC_ITEM_LIMIT)
+
+
 class ExtractionError(RuntimeError):
-    def __init__(self, code: str) -> None:
+    def __init__(self, code: str, *, evidence_diagnostics: EvidenceDiagnostics | None = None) -> None:
         super().__init__(code)
         self.code = code
+        self.evidence_diagnostics = evidence_diagnostics
 
 
 class ModelProfile(BaseModel):

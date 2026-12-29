@@ -106,3 +106,38 @@ class SpeakerReviewStore(DriveStore):
             """, (status, draft, error_code, self.folder_id, run_id)).rowcount
             if changed:
                 self._event(db, run_id, f"DRAFT_EXTRACTION_{status}", time())
+
+    def failed_attempt_matches(self, job: ReviewJob, *, alias: str, model: str, input_digest: str,
+                               prompt_version: str, schema_version: str) -> bool:
+        with self._connect() as db:
+            return db.execute("""
+                SELECT 1 FROM extraction_attempts a
+                JOIN drive_transcription_jobs t ON t.run_id = a.run_id
+                JOIN drive_copy_jobs c ON c.run_id = a.run_id
+                JOIN slack_intake_runs r ON r.run_id = a.run_id
+                WHERE a.run_id = ? AND a.source_run_id = a.run_id AND a.profile = ? AND a.trial = 1
+                  AND a.status = 'FAILED' AND a.error_code = ? AND a.runtime = 'basalt'
+                  AND a.provider = 'basalt-local' AND a.requested_model = ? AND a.resolved_model = a.requested_model
+                  AND a.input_sha256 = ? AND a.transcript_sha256 = ?
+                  AND a.prompt_version = ? AND a.schema_version = ?
+                  AND t.status = 'SUCCEEDED' AND c.folder_id = ? AND c.status = 'CONFIRMED'
+                  AND r.status = 'APPROVED' AND r.policy_version = ?
+            """, (job.run_id, alias, job.error_code, model, input_digest, job.revision, prompt_version, schema_version,
+                  self.folder_id, drive_policy(self.folder_id, transcribe=True, speaker_review=True))).fetchone() is not None
+
+    def finish_retry(self, job: ReviewJob, *, alias: str, input_digest: str, draft: str) -> bool:
+        # 기존 실패 시도는 그대로 둔다. 검증된 두 번째 시도만 같은 화면에 연결한다.
+        with self._connect() as db:
+            changed = db.execute("""
+                UPDATE speaker_review_jobs SET status = 'SUCCEEDED', draft = ?, error_code = NULL
+                WHERE folder_id = ? AND run_id = ? AND status = 'FAILED' AND draft IS NULL
+                  AND revision = ? AND profile_key = ? AND confirmation = ? AND error_code = ?
+                  AND EXISTS (SELECT 1 FROM extraction_attempts a WHERE a.run_id = speaker_review_jobs.run_id
+                      AND a.profile = ? AND a.trial = 2 AND a.status = 'SUCCEEDED'
+                      AND a.input_sha256 = ? AND a.transcript_sha256 = speaker_review_jobs.revision
+                      AND a.result_sha256 IS NOT NULL AND a.evidence_sha256 IS NOT NULL)
+            """, (draft, self.folder_id, job.run_id, job.revision, job.profile_key, job.confirmation,
+                  job.error_code, alias, input_digest)).rowcount
+            if changed:
+                self._event(db, job.run_id, "DRAFT_EXTRACTION_RETRY_SUCCEEDED", time())
+            return changed == 1

@@ -51,6 +51,7 @@ class FixtureLLM:
         self.payloads: list[dict] = []
         self.failure = False
         self.owner: str | None = _NAME
+        self.first_evidence_ids = ["U0001"]
 
     def resolve(self) -> ModelIdentity:
         return ModelIdentity("local", "fixture")
@@ -60,10 +61,23 @@ class FixtureLLM:
         if self.failure:
             return Completion('{"action_items": []}')
         actions = [{"task": "자료 정리", "owner": self.owner, "due": None,
-                    "status": "확정" if self.owner else "확인 필요", "evidence_ids": ["U0001"]},
+                    "status": "확정" if self.owner else "확인 필요", "evidence_ids": self.first_evidence_ids},
                    {"task": "표 작성", "owner": self.owner, "due": None,
                     "status": "확정" if self.owner else "확인 필요", "evidence_ids": ["U0002"]}]
         return Completion(json.dumps({"action_items": actions, "decisions": [], "open_items": []}))
+
+
+class RetryFixtureLLM(FixtureLLM):
+    error_code: str | None = "basalt_http_error"
+
+    def resolve(self) -> ModelIdentity:
+        return ModelIdentity("basalt-local", "test-gemma")
+
+    def complete(self, identity: ModelIdentity, messages: list[Message], schema: dict) -> Completion:
+        result = super().complete(identity, messages, schema)
+        if self.error_code:
+            raise ExtractionError(self.error_code)
+        return result
 
 
 class SpeakerReviewTests(DriveIntakeCase):
@@ -173,6 +187,7 @@ class SpeakerReviewTests(DriveIntakeCase):
         self.assertEqual(self.request(port, "POST", f"{path}/confirm", data=self.encode(form), headers=post_headers)[0], 200)
         self.assertEqual(self.request(port, "POST", f"{path}/confirm", data=self.encode(form), headers=post_headers)[0], 200)
         self.assertEqual(self.model.payloads, [])
+        self.model.first_evidence_ids = ["U1"]
         with ThreadPoolExecutor(2) as pool:
             successes = list(pool.map(lambda _: self.review.extract_one(), range(2)))
         self.assertEqual(sorted(successes), [False, True])
@@ -186,6 +201,24 @@ class SpeakerReviewTests(DriveIntakeCase):
         first_item, second_item = result["action_items"]
         self.assertEqual((first_item["owner"], first_item["status"]), (_NAME, "확정"))
         self.assertEqual((second_item["owner"], second_item["status"]), (None, "확인 필요"))
+        proof = json.loads(draft_file.with_name("evidence.json").read_text(encoding="utf-8"))
+        self.assertEqual(proof["postprocess_version"], "draft-postprocess-v4")
+        expected_normalization = {
+            "rule": "leading-zero-v1", "normalized_refs": 1, "normalized_items": 1,
+            "items": [{"group": "action_items", "item_number": 1, "positions": [1]}],
+        }
+        self.assertEqual(proof["evidence_id_normalization"], expected_normalization)
+        with closing(sqlite3.connect(self.review_store.path)) as db:
+            rows = db.execute("""SELECT a.attempt_id, a.status, n.details
+                                 FROM extraction_evidence_normalizations n JOIN extraction_attempts a USING (attempt_id)
+                                 WHERE a.run_id=?""", (run_id,)).fetchall()
+        (attempt_id, attempt_status, normalization), = rows
+        self.assertEqual((attempt_id, attempt_status), (proof["attempt_id"], "SUCCEEDED"))
+        self.assertEqual(json.loads(normalization), expected_normalization)
+        self.assertEqual(proof["items"][0]["primary_turn_id"], "U0001")
+        cited_turn, = proof["items"][0]["turns"]
+        self.assertEqual((cited_turn["text"], cited_turn["start_ms"], cited_turn["end_ms"]),
+                         (first_item["evidence"], 0, 4000))
         raw = json.loads((self.settings.runtime_dir / "transcripts" / run_id / "transcript.json").read_text(encoding="utf-8"))
         self.assertEqual([item["speaker"] for item in raw["segments"]], ["Speaker 1", "Speaker 2"])
         self.assertEqual(self.events(run_id)[-4:], ["SPEAKER_REVIEW_WAITING", "SPEAKER_REVIEW_CONFIRMED",
@@ -223,6 +256,161 @@ class SpeakerReviewTests(DriveIntakeCase):
         self.assertEqual((row.status, row.error_code), ("FAILED", "speaker_review_source_changed"))
         self.assertEqual(self.model.payloads, [])
         self.assertFalse(self.review.extract_one())
+
+    def failed_basalt_run(self, *, error_code: str = "basalt_http_error") -> tuple[str, ModelProfile, RetryFixtureLLM]:
+        run_id = self.ready_run()
+        initial = ModelProfile(alias="gemma31", runtime="basalt", model_id="test-gemma", think=False,
+                               base_url="http://127.0.0.1:59295", context_tokens=16384, output_tokens=8192)
+        model = RetryFixtureLLM()
+        model.error_code = error_code
+        self.review = SpeakerReview(self.review_store, self.settings.runtime_dir, initial, model)
+        self.review.confirm(run_id, self.encode(self.form(run_id)))
+        self.assertTrue(self.review.extract_one())
+        self.assertEqual(self.review.detail(run_id)["error_code"], error_code)
+        return run_id, initial, model
+
+    def attempt_statuses(self, run_id: str) -> list[tuple]:
+        with closing(sqlite3.connect(self.review_store.path)) as db:
+            return db.execute("""SELECT trial, status, error_code FROM extraction_attempts
+                                 WHERE run_id = ? ORDER BY trial""", (run_id,)).fetchall()
+
+    def test_profile_change_keeps_previous_confirmation_and_original_profile(self) -> None:
+        from jeonggi_workflow.workflow.speaker_review import ReviewModel
+
+        run_id = self.ready_run()
+        form = self.encode(self.form(run_id))
+        queued = self.review.confirm(run_id, form)
+        new_profile = self.profile.model_copy(update={"alias": "gemma31-long", "context_tokens": 49152})
+        new_backend = FixtureLLM()
+        review = SpeakerReview(self.review_store, self.settings.runtime_dir, new_profile, new_backend,
+                               previous_models=(ReviewModel(self.profile, self.model),))
+        replayed = review.confirm(run_id, form)
+        self.assertEqual(replayed, queued)
+        self.assertTrue(review.extract_one())
+        self.assertFalse(review.extract_one())
+        self.assertEqual((len(self.model.payloads), len(new_backend.payloads)), (1, 0))
+        self.assertEqual(self.attempt_statuses(run_id), [(1, "SUCCEEDED", None)])
+        status = review.detail(run_id)
+        self.assertEqual(status["profile"], self.profile.alias)
+        self.assertIn("/fixture/r1/", str(status["draft"]))
+
+    def test_new_confirmation_uses_long_profile_on_first_and_only_call(self) -> None:
+        from jeonggi_workflow.workflow.speaker_review import ReviewModel
+
+        run_id = self.ready_run()
+        long_profile = self.profile.model_copy(update={"alias": "gemma31-long", "context_tokens": 49152})
+        long_backend = FixtureLLM()
+        review = SpeakerReview(self.review_store, self.settings.runtime_dir, long_profile, long_backend,
+                               previous_models=(ReviewModel(self.profile, self.model),))
+        form = self.encode(self.form(run_id))
+        review.confirm(run_id, form)
+        review.confirm(run_id, form)
+        self.assertTrue(review.extract_one())
+        self.assertFalse(review.extract_one())
+        self.assertEqual((len(self.model.payloads), len(long_backend.payloads)), (0, 1))
+        self.assertEqual(self.attempt_statuses(run_id), [(1, "SUCCEEDED", None)])
+        with closing(sqlite3.connect(self.review_store.path)) as db:
+            (settings,) = db.execute("SELECT requested_settings FROM extraction_attempts WHERE run_id = ?",
+                                     (run_id,)).fetchone()
+        self.assertEqual(json.loads(settings)["context_tokens"], 49152)
+        self.assertIn("/gemma31-long/r1/", str(review.detail(run_id)["draft"]))
+
+    def test_explicit_basalt_retry_reuses_confirmed_source_and_preserves_failed_attempt(self) -> None:
+        run_id, initial, model = self.failed_basalt_run()
+        longer = initial.model_copy(update={"context_tokens": 32768, "timeout_seconds": 240.0})
+        model.error_code = None
+        result = self.review.retry_failed(run_id, longer, model)
+        self.assertEqual(self.review.detail(run_id)["status"], "SUCCEEDED")
+        self.assertTrue(result.is_file())
+        self.assertEqual(result.parent.name, "r2")
+        self.assertTrue(result.with_name("evidence.json").is_file())
+        self.assertEqual(model.payloads[0], model.payloads[1])
+        self.assertEqual(len(self.drive.uploads), 1)
+        self.assertFalse(self.worker.run_one())
+        self.assertEqual(self.attempt_statuses(run_id), [(1, "FAILED", "basalt_http_error"), (2, "SUCCEEDED", None)])
+        self.assertEqual(self.events(run_id)[-1], "DRAFT_EXTRACTION_RETRY_SUCCEEDED")
+        with self.assertRaisesRegex(ExtractionError, "speaker_review_retry_not_allowed"):
+            self.review.retry_failed(run_id, longer, model)
+        self.assertEqual(len(model.payloads), 2)
+
+    def test_retry_rejects_changed_source_or_model_before_another_call(self) -> None:
+        run_id, initial, model = self.failed_basalt_run()
+        longer = initial.model_copy(update={"context_tokens": 32768})
+        with self.assertRaisesRegex(ExtractionError, "speaker_review_retry_profile_invalid"):
+            self.review.retry_failed(run_id, longer.model_copy(update={"model_id": "other"}), model)
+        with (self.settings.runtime_dir / "transcripts" / run_id / "transcript.json").open("ab") as out:
+            out.write(b"\n")
+        with self.assertRaisesRegex(ExtractionError, "speaker_review_source_changed"):
+            self.review.retry_failed(run_id, longer, model)
+        self.assertEqual(len(model.payloads), 1)
+        self.assertEqual(self.attempt_statuses(run_id), [(1, "FAILED", "basalt_http_error")])
+
+    def test_explicit_owner_review_retry_reuses_exact_profile_and_saved_confirmation(self) -> None:
+        run_id, profile, model = self.failed_basalt_run(error_code="extract_invalid_owner")
+        self.assertFalse(self.review.extract_one())
+        model.error_code = None
+        with self.assertRaisesRegex(ExtractionError, "speaker_review_retry_profile_invalid"):
+            self.review.retry_failed(run_id, profile.model_copy(update={"context_tokens": 32768}), model)
+        draft = self.review.retry_failed(run_id, profile, model)
+        self.assertTrue(draft.is_file())
+        self.assertEqual(model.payloads[0], model.payloads[1])
+        self.assertEqual(self.attempt_statuses(run_id), [(1, "FAILED", "extract_invalid_owner"), (2, "SUCCEEDED", None)])
+        self.assertEqual(len(self.drive.uploads), 1)
+        self.assertEqual(self.events(run_id).count("SPEAKER_REVIEW_CONFIRMED"), 1)
+        with self.assertRaisesRegex(ExtractionError, "speaker_review_retry_not_allowed"):
+            self.review.retry_failed(run_id, profile, model)
+        self.assertEqual(len(model.payloads), 2)
+
+    def test_failed_retry_has_its_own_sanitized_diagnostic_on_local_review(self) -> None:
+        run_id, profile, model = self.failed_basalt_run(error_code="extract_invalid_owner")
+        port = self.review_http()
+        path = f"/api/runs/{run_id}"
+        first = json.loads(self.request(port, "GET", path)[2])
+        self.assertEqual(first["latest_attempt_failure"], {
+            "trial": 1, "error_code": "extract_invalid_owner", "evidence_diagnostics": None})
+        model.error_code = None
+        model.first_evidence_ids = ["U1", "U0001", "U98765432100"]
+        with self.assertRaisesRegex(ExtractionError, "extract_invalid_evidence"):
+            self.review.retry_failed(run_id, profile, model)
+        status, headers, body = self.request(port, "GET", path)
+        state = json.loads(body)
+        self.assertEqual((status, headers["Cache-Control"], state["status"], state["draft"]), (200, "no-store", "FAILED", None))
+        self.assertEqual(state["error_code"], "extract_invalid_owner")
+        self.assertEqual(state["latest_attempt_failure"], {
+            "trial": 2, "error_code": "extract_invalid_evidence", "evidence_diagnostics": {
+                "duplicate_refs": 1, "unknown_refs": 1, "invalid_items": 1, "items": [
+                    {"group": "action_items", "item_number": 1, "duplicate_positions": [2], "unknown_positions": [3]},
+                ],
+            },
+        })
+        self.assertNotIn(b"U98765432100", body)
+        self.assertNotIn("자료 정리".encode(), body)
+        self.assertEqual(self.attempt_statuses(run_id), [(1, "FAILED", "extract_invalid_owner"),
+                                                        (2, "FAILED", "extract_invalid_evidence")])
+        with closing(sqlite3.connect(self.review_store.path)) as db:
+            rows = db.execute("""SELECT a.trial, n.details FROM extraction_attempts a
+                                 JOIN extraction_evidence_normalizations n USING (attempt_id)
+                                 WHERE a.run_id=?""", (run_id,)).fetchall()
+        (trial, details), = rows
+        self.assertEqual(trial, 2)
+        self.assertEqual(json.loads(details), {
+            "rule": "leading-zero-v1", "normalized_refs": 1, "normalized_items": 1,
+            "items": [{"group": "action_items", "item_number": 1, "positions": [1]}],
+        })
+        self.assertEqual(len(model.payloads), 2)
+
+    def test_failed_retry_does_not_open_a_third_attempt_or_publish_a_draft(self) -> None:
+        run_id, initial, model = self.failed_basalt_run()
+        longer = initial.model_copy(update={"context_tokens": 32768})
+        model.error_code = "basalt_context_exceeded"
+        with self.assertRaisesRegex(ExtractionError, "basalt_context_exceeded"):
+            self.review.retry_failed(run_id, longer, model)
+        with self.assertRaisesRegex(ExtractionError, "extract_slot_failed"):
+            self.review.retry_failed(run_id, longer, model)
+        self.assertEqual(len(model.payloads), 2)
+        self.assertEqual(self.attempt_statuses(run_id), [(1, "FAILED", "basalt_http_error"),
+                                                        (2, "FAILED", "basalt_context_exceeded")])
+        self.assertIsNone(self.review.detail(run_id)["draft"])
 
     def test_model_lifetime_is_part_of_the_confirmed_extraction(self) -> None:
         run_id = self.ready_run()

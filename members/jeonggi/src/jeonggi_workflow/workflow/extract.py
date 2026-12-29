@@ -14,9 +14,9 @@ from uuid import uuid4
 from shared.schemas.result import Metrics, ModelUse, ResultFile, RunInfo
 
 from ..storage.extract_audit import Attempt, ExtractionAudit
-from .extract_contract import Completion, ExtractionBackend, ExtractionError, ModelProfile
+from .extract_contract import Completion, EvidenceNormalization, ExtractionBackend, ExtractionError, ModelProfile
 from .extract_input import ExtractionInput
-from .extract_validation import Draft, PROMPT_VERSION, SCHEMA_VERSION, messages_for, validate_draft
+from .extract_validation import Draft, POSTPROCESS_VERSION, PROMPT_VERSION, SCHEMA_VERSION, messages_for, validate_draft
 
 
 def _hash(path: Path) -> str:
@@ -90,6 +90,12 @@ def run_extraction(
     start_ns = perf_counter_ns()
     model_elapsed_ms = None
     completion: Completion | None = None
+    evidence_normalization: EvidenceNormalization | None = None
+
+    def record_normalization(details: EvidenceNormalization) -> None:
+        nonlocal evidence_normalization
+        evidence_normalization = details
+
     try:
         if folder.exists() or folder.is_symlink():
             raise ExtractionError("extract_output_exists")
@@ -107,7 +113,9 @@ def run_extraction(
                 model_elapsed_ms = (perf_counter_ns() - model_start_ns) // 1_000_000
         if completion is None:
             raise ExtractionError("extract_missing_completion")
-        actions, decisions, open_items, references = validate_draft(completion.content, request)
+        actions, decisions, open_items, references = validate_draft(
+            completion.content, request, on_evidence_normalized=record_normalization,
+        )
         result = ResultFile(
             meeting_id=request.meeting.meeting_id, input_mode=request.input_mode, action_items=actions,
             decisions=decisions, open_items=open_items,
@@ -118,14 +126,19 @@ def run_extraction(
                         metrics=Metrics(total_seconds=(perf_counter_ns() - start_ns) / 1_000_000_000, llm_calls=1,
                                         input_tokens=completion.input_tokens, output_tokens=completion.output_tokens)),
         )
-        evidence = {"run_id": run_id, "attempt_id": attempt.attempt_id, "source_run_id": request.source_run_id,
-                    "transcript_sha256": request.transcript_sha256, "profile": profile.alias, "trial": trial,
-                    "items": references}
+        evidence: dict[str, object] = {
+            "run_id": run_id, "attempt_id": attempt.attempt_id, "source_run_id": request.source_run_id,
+            "transcript_sha256": request.transcript_sha256, "profile": profile.alias, "trial": trial,
+            "postprocess_version": POSTPROCESS_VERSION, "items": references,
+        }
+        if evidence_normalization is not None:
+            evidence["evidence_id_normalization"] = evidence_normalization.model_dump(mode="json")
         artifacts = _write_group(target, result, evidence, output_root=output_root)
     except ExtractionError as error:
         audit.finish(attempt.attempt_id, (perf_counter_ns() - start_ns) // 1_000_000, model_elapsed_ms, completion,
-                     error_code=error.code)
+                     error_code=error.code, evidence_diagnostics=error.evidence_diagnostics,
+                     evidence_normalization=evidence_normalization)
         raise
     audit.finish(attempt.attempt_id, (perf_counter_ns() - start_ns) // 1_000_000, model_elapsed_ms, completion,
-                 artifacts=artifacts)
+                 artifacts=artifacts, evidence_normalization=evidence_normalization)
     return target

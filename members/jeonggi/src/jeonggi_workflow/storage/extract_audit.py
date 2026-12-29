@@ -6,7 +6,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 import sqlite3
 
-from ..workflow.extract_contract import Completion, ModelIdentity, ModelProfile
+from pydantic import ValidationError
+
+from ..workflow.extract_contract import Completion, EvidenceDiagnostics, EvidenceNormalization, ModelIdentity, ModelProfile
 from ..workflow.extract_input import ExtractionInput
 
 
@@ -43,6 +45,18 @@ class ExtractionAudit:
                     input_tokens INTEGER, output_tokens INTEGER, effective_effort TEXT,
                     result_sha256 TEXT, evidence_sha256 TEXT, error_code TEXT,
                     PRIMARY KEY(run_id, profile, trial)
+                )
+            """)
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS extraction_evidence_diagnostics (
+                    attempt_id TEXT PRIMARY KEY NOT NULL REFERENCES extraction_attempts(attempt_id),
+                    details TEXT NOT NULL
+                )
+            """)
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS extraction_evidence_normalizations (
+                    attempt_id TEXT PRIMARY KEY NOT NULL REFERENCES extraction_attempts(attempt_id),
+                    details TEXT NOT NULL
                 )
             """)
 
@@ -92,8 +106,29 @@ class ExtractionAudit:
             if updated != 1:
                 raise sqlite3.IntegrityError("선점된 추출 시도가 없습니다.")
 
+    def latest_failed_attempt(self, run_id: str, profile: str) -> dict[str, object] | None:
+        with self._db() as db:
+            row = db.execute("""
+                SELECT a.trial, a.error_code, d.details
+                FROM extraction_attempts a LEFT JOIN extraction_evidence_diagnostics d USING (attempt_id)
+                WHERE a.run_id = ? AND a.source_run_id = a.run_id AND a.profile = ? AND a.status = 'FAILED'
+                ORDER BY a.trial DESC LIMIT 1
+            """, (run_id, profile)).fetchone()
+        if row is None:
+            return None
+        diagnostic = None
+        if row["details"] is not None and row["error_code"] == "extract_invalid_evidence":
+            try:
+                diagnostic = EvidenceDiagnostics.model_validate_json(row["details"]).model_dump(mode="json")
+            except ValidationError:
+                # 진단 행이 손상돼도 원문이나 임의 데이터를 반환하지 않는다.
+                pass
+        return {"trial": row["trial"], "error_code": row["error_code"], "evidence_diagnostics": diagnostic}
+
     def finish(self, attempt_id: str, elapsed_ms: int, model_elapsed_ms: int | None, completion: Completion | None,
-               *, artifacts: tuple[str, str | None] | None = None, error_code: str | None = None) -> None:
+               *, artifacts: tuple[str, str | None] | None = None, error_code: str | None = None,
+               evidence_diagnostics: EvidenceDiagnostics | None = None,
+               evidence_normalization: EvidenceNormalization | None = None) -> None:
         result_sha, evidence_sha = artifacts if artifacts is not None else (None, None)
         with self._db() as db:
             updated = db.execute("""
@@ -107,3 +142,9 @@ class ExtractionAudit:
                       result_sha, evidence_sha, error_code, attempt_id)).rowcount
             if updated != 1:
                 raise sqlite3.IntegrityError("추출 완료를 같은 시도에 기록하지 못했습니다.")
+            if artifacts is None and error_code == "extract_invalid_evidence" and evidence_diagnostics is not None:
+                db.execute("INSERT INTO extraction_evidence_diagnostics (attempt_id, details) VALUES (?, ?)",
+                           (attempt_id, evidence_diagnostics.model_dump_json()))
+            if evidence_normalization is not None:
+                db.execute("INSERT INTO extraction_evidence_normalizations (attempt_id, details) VALUES (?, ?)",
+                           (attempt_id, evidence_normalization.model_dump_json()))
