@@ -72,7 +72,8 @@ def build_plan(run_id: str, state: dict) -> list[Step]:
         tool, action, _ = _KINDS[kind]
         return Step(f"{run_id}:{kind}:{n}", tool, kind, action, {"meeting": meeting, **data})
 
-    items = list(enumerate(draft["action_items"], 1))
+    #: key 는 이 할 일의 항목 키다. DM 의 체크박스가 이 값을 싣고 다녀서, 눌렀을 때 어느 할 일인지 안다 (6단계).
+    items = [(n, {**item, "key": f"{run_id}:task:{n}"}) for n, item in enumerate(draft["action_items"], 1)]
     people = [
         {"name": o, "contact": contacts.get(o), "absent": o not in present, "items": [i for _, i in items if i["owner"] == o]}
         for o in dict.fromkeys(i["owner"] for _, i in items if i["owner"])
@@ -95,6 +96,12 @@ def build_plan(run_id: str, state: dict) -> list[Step]:
 def minutes_key(step: Step) -> str:
     """이 쓰기와 같은 실행의 회의록 항목 키. ids 에서 회의록 ID 를 꺼낼 때 쓴다."""
     return step.key.split(":")[0] + ":minutes:1"
+
+
+def assigned(step: Step) -> list[dict]:
+    """이 DM 에 실린 할 일 전부."""
+    people = step.data["people"] + step.data.get("mine", [])
+    return [i for p in people for i in p["items"]] + step.data.get("unowned", [])
 
 
 def count(steps: list[Step]) -> dict[str, int]:

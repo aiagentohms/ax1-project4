@@ -10,6 +10,9 @@ MAX_MODAL_BLOCKS = 100
 MAX_OPTIONS = 10
 MAX_PEOPLE_BLOCKS = 20
 MAX_CHECKS = 15
+MAX_MESSAGE_BLOCKS = 50
+MAX_ELEMENTS = 25
+MAX_OPTION_TEXT = 75
 
 _NOBODY = "-"
 ADDED = "승인자가 추가"
@@ -425,36 +428,110 @@ def _foot(text: str) -> dict:
     return {"type": "context", "elements": [{"type": "mrkdwn", "text": text}]}
 
 
-def notice_message(data: dict, link: str) -> tuple[str, list[dict]]:
-    """담당자에게 가는 DM: 내 할 일. (알림 창에 뜨는 글, 블록) 을 돌려준다."""
+def _short(text: str) -> str:
+    """체크박스 한 칸에 들어갈 길이로."""
+    text = " ".join(text.split())
+    return text if len(text) <= MAX_OPTION_TEXT else text[:MAX_OPTION_TEXT - 1] + "…"
+
+
+def _is_done(item: dict, checks: dict[str, dict]) -> bool:
+    return bool(checks.get(item["key"], {}).get("done"))
+
+
+def _box(item: dict, checks: dict[str, dict]) -> dict:
+    """할 일 하나의 체크박스. 끝난 일은 켜진 채로, 언제 끝났는지와 함께 보인다."""
+    parts = [item["whose"]] if "whose" in item else []
+    parts.append(f"기한 {_day(item['due'])}")
+    if item["status"] == "확인 필요":
+        parts.append("확인 필요")
+    done = _is_done(item, checks)
+    if done:
+        parts.insert(0, f"✅ {checks[item['key']]['checked_at'][5:10]} 완료")
+    #: 글자 모양(mrkdwn)이 아니라 plain_text 로 싣는다. 할 일의 글에 `<!channel>` 이 있어도 아무도 부르지 않는다.
+    option = {"text": _plain(_short(item["task"])), "description": _plain(_short(" · ".join(parts))), "value": item["key"]}
+    #: action_id 에 항목 키를 싣는다. 체크를 끈 요청에는 선택된 칸이 하나도 없어서 value 만으로는 무엇을 껐는지 알 수 없다.
+    return {"type": "checkboxes", "action_id": f"done:{item['key']}", "options": [option], **({"initial_options": [option]} if done else {})}
+
+
+def _boxes(items: list[dict], checks: dict[str, dict], full: bool) -> list[dict]:
+    """할 일마다 체크박스 한 칸과 근거 발화. full 이 아니면 근거를 빼고 한 블록에 여럿 담는다."""
+    blocks = []
+    #: 메시지를 고칠 때는 block_id 를 새로 써야 한다 (docs.slack.dev/reference/block-kit/blocks/actions-block).
+    #: 그대로 두면 화면에 남은 옛 체크가 계속 보일 수 있다. 그래서 이 회의에서 마지막으로 누른 체크의 번호를 붙인다.
+    last = max((c["check_id"] for c in checks.values()), default=0)
+    for pack in _chunks(items, 1 if full else MAX_ELEMENTS):
+        blocks.append({"type": "actions", "block_id": f"done:{pack[0]['key']}:{last}", "elements": [_box(i, checks) for i in pack]})
+        if full:
+            [item] = pack
+            whole = [_line(_t(item["task"], bold=True))] if _short(item["task"]).endswith("…") else []
+            quote = [{"type": "rich_text_preformatted", "elements": [_t(item["evidence"][:200])]}] if item["evidence"] and not _is_done(item, checks) else []
+            if whole or quote:
+                blocks.append(_rich(*whole, *quote))
+    return blocks
+
+
+def _chunks(rows: list, size: int) -> list[list]:
+    return [rows[i:i + size] for i in range(0, len(rows), size)]
+
+
+def _fit(draw: Callable[[bool], list[dict]]) -> list[dict]:
+    """근거까지 그려 보고, 메시지 하나에 담기지 않으면 근거를 뺀다."""
+    blocks = draw(True)
+    return blocks if len(blocks) <= MAX_MESSAGE_BLOCKS else draw(False)
+
+
+def _so_far(items: list[dict], checks: dict[str, dict]) -> str:
+    done = sum(_is_done(i, checks) for i in items)
+    return f"\n{len(items)}건 가운데 {done}건 완료" if done else ""
+
+
+_HOW = "끝난 일은 체크해 주세요. 잘못 눌렀으면 체크를 끄면 됩니다."
+
+
+def notice_message(data: dict, link: str, checks: dict[str, dict]) -> tuple[str, list[dict]]:
+    """담당자에게 가는 DM: 내 할 일. (알림 창에 뜨는 글, 블록) 을 돌려준다. checks 는 할 일마다 마지막 체크다 (store.checks)."""
     [person] = data["people"]
     items = _by_due(person["items"])
+    left = [i for i in items if not _is_done(i, checks)]
     text = f"{esc(data['meeting']['title'])}: 맡은 일이 {len(items)}건 있습니다."
-    summary = f"*가장 빠른 기한*: {_day(items[0]['due'])}" + ("\n회의에 참석하지 않았지만 배정된 일입니다." if person["absent"] else "")
-    foot = _foot(f"<@{data['approver']}> 님이 승인했습니다. 틀린 것이 있으면 알려 주세요. 이 DM 의 답장은 봇이 읽지 않습니다.")
-    return text, [*_dm_top(f"내 할 일 {len(items)}건", data, link, summary), _rich(*_task_lines(items)), foot]
+    summary = f"*가장 빠른 기한*: {_day(left[0]['due'])}" if left else "*모두 끝냈습니다.*"
+    summary += _so_far(items, checks) + ("\n회의에 참석하지 않았지만 배정된 일입니다." if person["absent"] else "")
+    top = _dm_top(f"내 할 일 {len(items)}건", data, link, summary)
+    foot = _foot(f"{_HOW}\n<@{data['approver']}> 님이 승인했습니다. 틀린 것이 있으면 알려 주세요. 이 DM 의 답장은 봇이 읽지 않습니다.")
+    return text, _fit(lambda full: [*top, *_boxes(items, checks, full), foot])
 
 
-def handover_message(data: dict, link: str) -> tuple[str, list[dict]]:
+def handover_message(data: dict, link: str, checks: dict[str, dict]) -> tuple[str, list[dict]]:
     """승인자에게 가는 DM: 승인한 뒤에 할 일. 내가 맡은 일 → 직접 전할 사람 → 담당자를 정할 일. 없는 칸은 적지 않는다."""
     mine, unowned = _by_due([i for p in data["mine"] for i in p["items"]]), _by_due(data["unowned"])
     #: 급한 사람부터 전하도록 가장 빠른 기한의 순서로 놓는다.
     people = sorted(data["people"], key=lambda p: _by_due(p["items"])[0]["due"] or "9999")
-    parts = [(f"📌 내가 맡은 일 {len(mine)}건", "", [_rich(*_task_lines(mine))])] if mine else []
+    everything = [*mine, *(i for p in people for i in p["items"]), *unowned]
+
+    def why(p: dict) -> str:
+        return ("외부" if p["contact"] == OUTSIDE else "Slack 을 쓰지 않음") + (" · 회의에 없었음" if p["absent"] else "")
+
+    def told(full: bool) -> list[dict]:
+        if not full:
+            #: 사람마다 머리 줄을 두면 한 메시지에 담기지 않는다. 누구의 일인지를 체크박스 아래 작은 글씨로 옮긴다.
+            return _boxes([{**i, "whose": f"{p['name']} · {why(p)}"} for p in people for i in _by_due(p["items"])], checks, full)
+        heads = [_rich(_line(_t(p["name"], code=True), _t(f" · {why(p)} · 할 일 {len(p['items'])}건"))) for p in people]
+        return [b for head, p in zip(heads, people) for b in (head, *_boxes(_by_due(p["items"]), checks, full))]
+
+    parts = [(f"📌 내가 맡은 일 {len(mine)}건", "", lambda full: _boxes(mine, checks, full))] if mine else []
     if people:
-        packs = []
-        for p in people:
-            why = "외부" if p["contact"] == OUTSIDE else "Slack 을 쓰지 않음"
-            head = _line(_t(p["name"], code=True), _t(f" · {why}{' · 회의에 없었음' if p['absent'] else ''} · 할 일 {len(p['items'])}건"))
-            packs.append([head, *_task_lines(_by_due(p["items"]))])
-        blocks = [_rich(*(line for lines in pack for line in lines)) for pack in _packs(packs, MAX_PEOPLE_BLOCKS)]
-        parts.append((f"📣 직접 전해 주세요 {len(people)}명", "\n시스템이 알리지 않는 사람들입니다.", blocks))
+        parts.append((f"📣 직접 전해 주세요 {len(people)}명", "\n시스템이 알리지 않는 사람들입니다. 전한 뒤 진행을 확인하고, 끝나면 대신 체크해 주세요.", told))
     if unowned:
-        parts.append((f"🙋 담당자를 정해 주세요 {len(unowned)}건", "\n맡은 사람이 없어 아무에게도 알리지 않았습니다.", [_rich(*_task_lines(unowned))]))
+        parts.append((f"🙋 담당자를 정해 주세요 {len(unowned)}건", "\n맡은 사람이 없어 아무에게도 알리지 않았습니다.", lambda full: _boxes(unowned, checks, full)))
     text = f"{esc(data['meeting']['title'])}: 승인한 뒤 할 일이 있습니다."
-    blocks = [b for title, note, body in parts for b in (_section(f"*{title}*{note}"), *body, {"type": "divider"})]
-    top = _dm_top("승인한 뒤 할 일", data, link, " · ".join(title for title, _, _ in parts))
-    return text, [*top, *blocks[:-1], _foot("이 메시지는 승인자에게만 갑니다.")]
+    top = _dm_top("승인한 뒤 할 일", data, link, " · ".join(title for title, _, _ in parts) + _so_far(everything, checks))
+    foot = _foot(f"{_HOW} 이 메시지는 승인자에게만 갑니다.")
+
+    def draw(full: bool) -> list[dict]:
+        blocks = [b for title, note, body in parts for b in (_section(f"*{title}*{note}"), *body(full), {"type": "divider"})]
+        return [*top, *blocks[:-1], foot]
+
+    return text, _fit(draw)
 
 
 def _remains(remains: list[tuple[str, str | None]], link_of: Callable[[str], str | None]) -> str:

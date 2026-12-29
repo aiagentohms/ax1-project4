@@ -30,10 +30,19 @@ class SlackNotice:
         raise Unclear("보낸 알림은 찾아볼 수 없음")
 
     def create(self, step: Step, ids: dict[str, str]) -> str:
-        draw = view.notice_message if step.kind == "notice" else view.handover_message
-        text, blocks = draw(step.data, self.link(ids[minutes_key(step)]))
-        sent = self._call(self.client.chat_postMessage, channel=step.data["to"], text=text, blocks=blocks, unfurl_links=False)
+        sent = self._call(self.client.chat_postMessage, channel=step.data["to"], unfurl_links=False, **self._drawn(step, ids, {}))
         return f"{sent['channel']}/{sent['ts']}"
+
+    def redraw(self, step: Step, external_id: str, ids: dict[str, str], checks: dict[str, dict]) -> None:
+        """보낸 DM 을 지금의 체크 상태로 다시 그린다. 새 알림은 가지 않는다."""
+        #: https://docs.slack.dev/reference/methods/chat.update — DM 은 사람의 ID(U…)가 아니라 보낼 때 받은 대화 ID(D…)로 고친다.
+        channel, ts = external_id.split("/")
+        self._call(self.client.chat_update, channel=channel, ts=ts, **self._drawn(step, ids, checks))
+
+    def _drawn(self, step: Step, ids: dict[str, str], checks: dict[str, dict]) -> dict:
+        draw = view.notice_message if step.kind == "notice" else view.handover_message
+        text, blocks = draw(step.data, self.link(ids[minutes_key(step)]), checks)
+        return {"text": text, "blocks": blocks}
 
     @staticmethod
     def _call(method: Callable, **args):

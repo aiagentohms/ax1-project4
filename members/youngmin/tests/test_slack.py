@@ -1,12 +1,11 @@
 """Slack 문 시험: 진짜 Bolt 에 Slack 이 보내는 모양의 요청을 넣고, 가짜 Slack 에 무엇이 나갔는지 본다. (네트워크 없음)"""
-#: 가짜로 바꾼 것은 셋이다: Slack 서버(FakeSlack), LLM(fake_ok), 등록(FakeTool).
-#: 버튼 이름과 처리 함수의 짝, 응답(ack), 저장소, 그래프는 모두 실제로 쓰는 것이 돈다.
 import json
 import threading
 import time
 from concurrent.futures import Executor, Future, ThreadPoolExecutor
 from datetime import date
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from itertools import count
 from types import SimpleNamespace
 
 import pytest
@@ -660,24 +659,31 @@ def test_closing_says_only_what_is_known():
 
 def test_notices_fit_and_cannot_mention_everyone():
     item = {"task": "<!channel> 일" * 50, "owner": "가", "due": "2027-01-04", "status": "확인 필요", "evidence": "가" * 1000}
+    #: 항목 키가 겹치면 Slack 이 메시지를 받지 않는다. 실제처럼 하나씩 다른 키를 준다.
+    keys = count(1)
+    many = lambda n: [{**item, "key": f"r_x:task:{next(keys)}"} for _ in range(n)]
     meeting = {"title": "<!here> 점검", "date": "2026-12-28"}
-    people = [{"name": f"사람{n}", "contact": "외부" if n else None, "absent": n == 1, "items": [item] * 5} for n in range(60)]
+    people = [{"name": f"사람{n}", "contact": "외부" if n else None, "absent": n == 1, "items": many(5)} for n in range(60)]
+    mine = [{**people[0], "items": many(5)}]
     for text, blocks in (
-        view.notice_message({"meeting": meeting, "people": [{**people[1], "contact": MEMBER}], "approver": BOSS}, "https://notion.example/x"),
-        view.handover_message({"meeting": meeting, "people": people, "mine": people[:1], "unowned": [item] * 40}, "https://notion.example/x"),
+        view.notice_message({"meeting": meeting, "people": [{**people[1], "contact": MEMBER}], "approver": BOSS}, "https://notion.example/x", {}),
+        view.handover_message({"meeting": meeting, "people": people, "mine": mine, "unowned": many(40)}, "https://notion.example/x", {}),
     ):
         for block in Block.parse_all(blocks):
             block.validate_json()
         assert len(blocks) <= 50 and "&lt;!here&gt;" in text
         assert not any("<!" in b["text"]["text"] for b in blocks if b["type"] == "section")
+        boxes = [e for b in blocks if b["type"] == "actions" for e in b["elements"]]
+        assert {o["text"]["type"] for e in boxes for o in e["options"]} == {"plain_text"}
+        assert len({e["action_id"] for e in boxes}) == len(boxes) == (5 if "맡은 일이" in text else 345) and len({b["block_id"] for b in blocks if "block_id" in b}) == sum("block_id" in b for b in blocks)
         assert "참석하지 않았지만" in str(blocks) or "Slack 을 쓰지 않음" in str(blocks) and " · 외부 · 회의에 없었음" in str(blocks)
 
 
 def test_direct_messages_show_what_to_do_first():
-    late, soon, never = ({"task": t, "due": d, "status": "확정", "evidence": ""} for t, d in (("늦은 일", "2027-03-04"), ("급한 일", "2027-03-02"), ("언젠가", None)))
+    late, soon, never = ({"key": t, "task": t, "due": d, "status": "확정", "evidence": ""} for t, d in (("늦은 일", "2027-03-04"), ("급한 일", "2027-03-02"), ("언젠가", None)))
     meeting, link = {"title": "점검", "date": "2027-02-23"}, "https://notion.example/x"
     person = {"name": "한지우", "contact": MEMBER, "absent": False, "items": [never, late, soon]}
-    _, blocks = view.notice_message({"meeting": meeting, "people": [person], "approver": BOSS}, link)
+    _, blocks = view.notice_message({"meeting": meeting, "people": [person], "approver": BOSS}, link, {})
     seen = json.dumps(blocks, ensure_ascii=False)
     #: 승인 화면의 "승인하면 만들 것" 에도 담당자를 정할 일이 보인다.
     assert view._made({"handover": 2, "unowned": 1}) == "직접 전달 2명 · 담당자 정할 일 1건"
@@ -685,11 +691,11 @@ def test_direct_messages_show_what_to_do_first():
     assert seen.index("급한 일") < seen.index("늦은 일") < seen.index("언젠가")
     #: 승인자는 맡은 일 → 전할 사람(급한 순서) → 담당자를 정할 일을 한 통에서 본다. 비어 있는 칸은 나오지 않는다.
     others = [{"name": n, "contact": "외부", "absent": False, "items": [i]} for n, i in (("나중", late), ("먼저", soon))]
-    seen = json.dumps(view.handover_message({"meeting": meeting, "people": others, "mine": [person], "unowned": [never]}, link)[1], ensure_ascii=False)
+    seen = json.dumps(view.handover_message({"meeting": meeting, "people": others, "mine": [person], "unowned": [{**never, "key": "x"}]}, link, {})[1], ensure_ascii=False)
     assert "📌 내가 맡은 일 3건 · 📣 직접 전해 주세요 2명 · 🙋 담당자를 정해 주세요 1건" in seen
     assert seen.index('"먼저"') < seen.index('"나중"') < seen.rindex("담당자를 정해 주세요")
-    _, blocks = view.handover_message({"meeting": meeting, "people": [], "mine": [], "unowned": [never]}, link)
-    assert "직접 전해" not in str(blocks) and "내가 맡은 일" not in str(blocks) and [b["type"] for b in blocks][-2:] == ["rich_text", "context"]
+    _, blocks = view.handover_message({"meeting": meeting, "people": [], "mine": [], "unowned": [never]}, link, {})
+    assert "직접 전해" not in str(blocks) and "내가 맡은 일" not in str(blocks) and [b["type"] for b in blocks][-2:] == ["actions", "context"]
 
 
 def test_turning_on_needs_keys_and_working_tools(monkeypatch):
