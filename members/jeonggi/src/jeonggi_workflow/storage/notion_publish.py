@@ -76,6 +76,12 @@ class NotionPublishStore:
                 requested_at TEXT NOT NULL, actor TEXT, decided_at TEXT, finished_at TEXT,
                 meeting_page_id TEXT, meeting_url TEXT, error_code TEXT
             )""")
+            db.execute("""CREATE TABLE IF NOT EXISTS publication_feedback (
+                run_id TEXT NOT NULL REFERENCES notion_publications(run_id), approval_revision TEXT NOT NULL,
+                action TEXT NOT NULL CHECK(action IN ('revise','reject')), reason TEXT NOT NULL,
+                actor TEXT NOT NULL, at TEXT NOT NULL, edit_version INTEGER NOT NULL, resolved_version INTEGER,
+                PRIMARY KEY(run_id, approval_revision)
+            )""")
             db.execute("""CREATE TABLE IF NOT EXISTS notion_publish_events (
                 seq INTEGER PRIMARY KEY, run_id TEXT NOT NULL REFERENCES notion_publications(run_id),
                 at TEXT NOT NULL, event TEXT NOT NULL, approval_revision TEXT NOT NULL,
@@ -146,6 +152,41 @@ class NotionPublishStore:
             stamp = replace(stamp, edit_version=edit["version"], edit_digest=edit["digest"])
         return DraftFiles(stamp, job["confirmation"], result, evidence)
 
+    @staticmethod
+    def _pending(db: sqlite3.Connection, run_id: str) -> str | None:
+        row = db.execute("""SELECT reason FROM publication_feedback WHERE run_id=?
+                            AND action='revise' AND resolved_version IS NULL""", (run_id,)).fetchone()
+        return row[0] if row else None
+
+    def pending_reason(self, run_id: str) -> str | None:
+        with self._connect() as db:
+            return self._pending(db, run_id)
+
+    def feedback(self, run_id: str, ticket: str, stamp: DraftStamp, revision: str,
+                 actor: str, action: str, reason: str) -> None:
+        if action not in ("revise", "reject") or not reason.strip() or len(reason) > 500:
+            raise PublishError("publish_invalid_feedback")
+        with self._connect(write=True) as db:
+            if self._pending(db, run_id) or self._draft(db, run_id).stamp != stamp:
+                raise PublishError("publish_stale")
+            if not db.execute("""UPDATE slack_review_views SET state='DONE' WHERE ticket=? AND run_id=?
+                    AND revision=? AND kind='notion' AND state='OPEN' AND expires_at>?
+                    AND EXISTS (SELECT 1 FROM notion_publications WHERE run_id=? AND approval_revision=?
+                                AND state='WAITING_APPROVAL')
+                    AND NOT EXISTS (SELECT 1 FROM slack_review_views WHERE run_id=? AND state IN ('QUEUED','RUNNING'))""",
+                    (ticket, run_id, revision, time(), run_id, revision, run_id)).rowcount:
+                raise PublishError("publish_stale")
+            now = timestamp()
+            db.execute("INSERT INTO publication_feedback VALUES(?,?,?,?,?,?,?,NULL)",
+                       (run_id, revision, action, reason, actor, now, stamp.edit_version))
+            db.execute("""UPDATE slack_review_views SET state='DONE' WHERE run_id=?
+                          AND kind IN ('edit','notion') AND state IN ('OPEN','OPENING')""", (run_id,))
+            db.execute("UPDATE slack_review_dms SET notice=NULL WHERE run_id=?", (run_id,))
+            if action == "reject":
+                db.execute("""UPDATE notion_publications SET state='REJECTED', actor=?, decided_at=?,
+                              finished_at=? WHERE run_id=?""", (actor, now, now, run_id))
+            self._event(db, run_id, revision, "REJECTED" if action == "reject" else "REVISION_REQUESTED")
+
     def save_actions(self, run_id: str, ticket: str, view_id: str, expected: str, actor: str,
                      updated: ResultFile) -> None:
         # 동일한 잠금에서 원본·버전·게시 상태·팝업의 일회성을 확인한다.
@@ -165,6 +206,8 @@ class NotionPublishStore:
             fields = [item.model_dump(mode="json", exclude={"evidence"}) for item in updated.action_items]
             raw = json.dumps(fields, ensure_ascii=False, sort_keys=True)
             base = replace(current.stamp, edit_version=0, edit_digest="")
+            db.execute("""UPDATE publication_feedback SET resolved_version=? WHERE run_id=?
+                          AND action='revise' AND resolved_version IS NULL""", (current.stamp.edit_version + 1, run_id))
             db.execute("INSERT INTO draft_edits VALUES(?,?,?,?,?,?,?)", (run_id, current.stamp.edit_version + 1,
                        base.key, raw, sha256(raw.encode()).hexdigest(), actor, timestamp()))
             db.execute("INSERT INTO slack_intake_events(run_id,kind,recorded_at) VALUES(?, 'SLACK_DRAFT_EDITED', ?)",
@@ -184,7 +227,7 @@ class NotionPublishStore:
 
     def stage(self, run_id: str, stamp: DraftStamp, revision: str, target: str, effect_keys: tuple[str, ...]) -> None:
         with self._connect(write=True) as db:
-            if self._draft(db, run_id).stamp != stamp:
+            if self._pending(db, run_id) or self._draft(db, run_id).stamp != stamp:
                 raise PublishError("publish_stale")
             existing = db.execute("SELECT state, approval_revision FROM notion_publications WHERE run_id = ?",
                                   (run_id,)).fetchone()
@@ -216,7 +259,7 @@ class NotionPublishStore:
                 raise PublishError("publish_stale")
             if row["state"] != "WAITING_APPROVAL":
                 return PublishOutcome(row["state"], row["meeting_page_id"], row["error_code"], row["meeting_url"]), False
-            if self._draft(db, run_id).stamp != stamp:
+            if self._pending(db, run_id) or self._draft(db, run_id).stamp != stamp:
                 raise PublishError("publish_stale")
             state = "EXECUTING" if decision == "approve" else "REJECTED"
             now = timestamp()

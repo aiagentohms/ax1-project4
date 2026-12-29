@@ -67,9 +67,9 @@ def notion_view(ticket: str, plan: ApprovalPlan) -> dict[str, object]:
     # https://docs.slack.dev/reference/block-kit/blocks/section-block/
     # https://docs.slack.dev/reference/block-kit/block-elements/radio-button-group-element/
     blocks: Blocks = [section(f"게시 대상: 비공개 Notion 테스트 데이터 소스 {plan.data_source_id}\n"
-                      f"검토 버전: {plan.revision[:12]}\n"
+                      f"수정본 {plan.stamp.edit_version} · 검토 버전: {plan.revision[:12]}\n"
                       f"게시: 회의록 1건, 확정 업무 {len(plan.records) - 1}건 · 게시 제외: 업무 {plan.held}건\n"
-                      "아래에 표시한 범위만 등록합니다. 일부 등록 후 실패하면 이번 실행에서 등록·확인한 미변경 페이지만 되돌립니다.")]
+                      "수정하려면 닫고 DM의 ‘할 일 검토·수정’을 누르세요. 아래에 표시한 범위만 등록합니다. 일부 등록 후 실패하면 이번 실행에서 등록·확인한 미변경 페이지만 되돌립니다.")]
     lines: list[str] = []
     for index, record in enumerate(plan.records):
         if index:
@@ -81,10 +81,15 @@ def notion_view(ticket: str, plan: ApprovalPlan) -> dict[str, object]:
     if len(joined.encode("utf-16-le")) > 60_000:
         raise PublishError("slack_preview_too_large")
     # 원문을 자르는 대신 모든 게시 내용을 Block Kit 상한 아래의 여러 블록으로 나눈다.
-    blocks.extend(section(joined[pos:1400]) for pos in range(0, len(joined), 1400))
+    blocks.extend(section(joined[pos:pos + 1400]) for pos in range(0, len(joined), 1400))
+    blocks.append({"type": "input", "block_id": "publish_reason", "optional": True,
+                   "label": plain("사유 (수정 요청·처리 종료 시 필수)"),
+                   "element": {"type": "plain_text_input", "action_id": ACTION_ID, "max_length": 500}})
     blocks.append({"type": "input", "block_id": PUBLISH_DECISION, "label": plain("이 버전의 게시 결정"),
                    "element": {"type": "radio_buttons", "action_id": ACTION_ID, "options": [
                        {"text": plain("이 내용으로 Notion 게시 승인"), "value": "approve"},
-                       {"text": plain("게시 거절"), "value": "reject"},
+                       {"text": plain("수정 요청 · 할 일 수정 후 재검토"), "value": "revise"},
+                       {"text": plain("게시 보류 · 나중에 다시 검토"), "value": "hold"},
+                       {"text": plain("처리 종료 · 게시하지 않음 (재개 불가)"), "value": "reject"},
                    ]}})
     return modal(NOTION_VIEW, ticket, "Notion 게시 검토", "결정 제출", blocks)

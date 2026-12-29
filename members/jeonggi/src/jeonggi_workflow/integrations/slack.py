@@ -161,7 +161,7 @@ def intake_modal(
         if private_meeting:
             scope = ("보관 권한이 있는 녹음만 제출하세요. 승인한 원본을 전용 비공개 Drive에 저장하고 "
                      "이 PC에서 전사·화자 분리합니다. DM 선택 시 본인과 앱의 대화에 진행 상태를 표시합니다. "
-                     "대표 음성은 별도 동의 후에만 공유합니다. 화자 확인 후 로컬 초안을 만들며 외부 게시하지 않습니다.")
+                     "대표 음성은 별도 동의 후에만 공유합니다. 화자 확인 후 로컬 초안을 만들며 Notion 등록은 게시 검토에서 따로 승인해야 합니다.")
         choice["options"] = [
             {"text": _text("Drive·로컬 처리 + 내 검토 DM 승인"), "value": DM_ACCEPT},
             {"text": _text("Drive·로컬 처리만 승인"), "value": "accept"}, reject,

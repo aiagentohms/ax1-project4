@@ -1,7 +1,7 @@
 """Windows에서 CMD 없이 Slack 검토용 작업 창을 실행한다."""
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import os
 from pathlib import Path
 from queue import Empty, Queue
@@ -172,6 +172,9 @@ def open_window(*, smoke: bool = False) -> None:
     panel.pack(fill="both", expand=True)
     ttk.Label(panel, text="Slack 회의 접수 · 개인 검토", font=("맑은 고딕", 13, "bold")).pack(anchor="w")
     ttk.Label(panel, text="시작 전 표시되는 저장 환경을 확인하세요.").pack(anchor="w", pady=(5, 10))
+    enable_notion = tk.BooleanVar(value=False)
+    ttk.Checkbutton(panel, text="Notion 게시 검토 활성화 (Slack에서 별도 승인 필요)",
+                    variable=enable_notion).pack(anchor="w")
     row = ttk.Frame(panel)
     row.pack(fill="x")
     ttk.Entry(row, textvariable=config_path).pack(side="left", fill="x", expand=True)
@@ -198,6 +201,10 @@ def open_window(*, smoke: bool = False) -> None:
             return
         private = Path(config.arguments[1]) == (base / "JeonggiSlackPrivateReview/runtime").resolve()
         scope = "실제 회의용 비공개 Drive · 로컬 처리 · 외부 게시 없음" if private else "합성 녹음 전용 테스트 폴더"
+        if private and enable_notion.get() and "--slack-notion-env" not in config.arguments:
+            config = replace(config, arguments=(*config.arguments, "--slack-notion-env", str(base / "JeonggiNotionTest/.env")))
+        if "--slack-notion-env" in config.arguments:
+            scope = ("실제 회의용 비공개 Drive" if private else "합성 녹음 전용") + " · Notion은 Slack 게시 승인 후에만 등록"
         if not messagebox.askokcancel("접수 시작", scope + "\n지정 ngrok HTTPS 콜백과 Drive 구독을 엽니다.", parent=window):
             return
         stopped, review_port = Event(), config.review_port

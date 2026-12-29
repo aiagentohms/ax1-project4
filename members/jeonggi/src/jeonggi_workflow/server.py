@@ -221,8 +221,11 @@ def main(argv: list[str] | None = None, *, stop: Event | None = None,
             drive_settings = DriveSettings.from_dotenv(env) if args.drive_intake else None
             private = settings.project_dir.resolve() == (Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "JeonggiSlackPrivateReview/runtime").resolve()
             if private:
-                if not drive_settings or not args.slack_review or args.slack_notion_env or stop is None:
-                    raise ValueError("비공개 실행은 게시 없는 Slack 검토 창에서만 허용됩니다.")
+                if not drive_settings or not args.slack_review or stop is None:
+                    raise ValueError("비공개 실행은 Slack 검토 창에서만 허용됩니다.")
+                expected = settings.project_dir.parent.parent / "JeonggiNotionTest/.env"
+                if args.slack_notion_env and (args.slack_notion_env != expected or expected.resolve() != expected):
+                    raise ValueError("전용 Notion 테스트 설정만 허용됩니다.")
                 target = settings.project_dir.parent.parent / "JeonggiSlackPrivateWork/drive-target.json"
                 try:
                     binding = json.loads(target.read_text(encoding="utf-8"))

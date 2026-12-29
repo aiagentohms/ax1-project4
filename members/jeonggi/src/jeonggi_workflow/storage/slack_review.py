@@ -184,6 +184,17 @@ class SlackReviewStore(IntakeStore):
             if changed:
                 self._event(db, view.run_id, "SLACK_SPEAKERS_SUBMITTED", time())
 
+    def hold_publication(self, view: ReviewView) -> bool:
+        with self._connect() as db:
+            if not db.execute("""UPDATE slack_review_views SET state='DONE' WHERE ticket=? AND kind='notion'
+                    AND state='OPEN' AND expires_at>? AND EXISTS (SELECT 1 FROM notion_publications
+                    WHERE run_id=? AND approval_revision=? AND state='WAITING_APPROVAL')""",
+                    (view.ticket, time(), view.run_id, view.revision)).rowcount:
+                return False
+            db.execute("UPDATE slack_review_dms SET notice='publish_held' WHERE run_id=?", (view.run_id,))
+            self._event(db, view.run_id, "SLACK_PUBLICATION_HELD", time())
+            return True
+
     def queue_decision(self, view: ReviewView, decision: Choice) -> bool:
         with self._connect() as db:
             changed = db.execute("""UPDATE slack_review_views SET state = 'QUEUED', decision = ?

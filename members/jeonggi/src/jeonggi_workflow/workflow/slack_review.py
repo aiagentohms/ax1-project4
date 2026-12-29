@@ -135,7 +135,7 @@ class SlackReview:
                 view = speaker_view(ticket, layout)
             elif kind == "edit":
                 draft = self._drafts.draft(run.run_id)
-                view = edit_view(ticket, draft)
+                view = edit_view(ticket, draft, self._drafts.pending_reason(run.run_id))
                 revision = draft.stamp.key
             else:
                 assert self._publisher is not None
@@ -190,9 +190,31 @@ class SlackReview:
         if self._publisher is None:
             return CallbackResult(HTTPStatus.FORBIDDEN)
         selected = _object(_value(values, PUBLISH_DECISION, "radio_buttons").get("selected_option")).get("value")
-        if selected != "approve" and selected != "reject":
-            return _error(PUBLISH_DECISION, "게시 승인 또는 거절을 선택하세요.")
-        if not self._store.queue_decision(saved, "approve" if selected == "approve" else "reject"):
+        if selected == "hold":
+            if not self._store.hold_publication(saved):
+                return _error(PUBLISH_DECISION, "최신 게시 검토를 다시 여세요.")
+            return CallbackResult()
+        if isinstance(selected, str) and selected in ("revise", "reject"):
+            reason = _value(values, "publish_reason", "plain_text_input").get("value")
+            if not isinstance(reason, str) or not reason.strip() or not reason.isprintable() or len(reason) > 500:
+                return _error("publish_reason", "수정 요청 또는 종료 사유를 한 줄로 500자 이내로 입력하세요.")
+            try:
+                plan = self._publisher.preview(run.run_id, self._actor, nonce=saved.nonce)
+                if not saved.nonce or plan.revision != saved.revision:
+                    raise PublishError("publish_stale")
+                if selected == "revise":
+                    # 수정 화면을 열 수 없는 초안을 수정 대기로 잠그지 않는다.
+                    edit_view(ticket, self._drafts.draft(run.run_id), reason.strip())
+                self._drafts.feedback(run.run_id, ticket, plan.stamp, plan.revision,
+                                      self._actor, selected, reason.strip())
+            except (PublishError, sqlite3.Error) as exc:
+                if str(exc) in ("edit_empty", "edit_too_large"):
+                    return _error(PUBLISH_DECISION, "Slack에서 수정할 수 없는 초안입니다. 게시 보류를 선택하세요.")
+                return _error(PUBLISH_DECISION, "최신 게시 검토를 다시 여세요.")
+            return CallbackResult()
+        if selected != "approve":
+            return _error(PUBLISH_DECISION, "승인, 수정 요청, 보류 또는 종료를 선택하세요.")
+        if not self._store.queue_decision(saved, "approve"):
             return _error(PUBLISH_DECISION, "검토 시간이 지났습니다. DM에서 새 화면을 여세요.")
         return CallbackResult()
 
@@ -348,7 +370,9 @@ class SlackReview:
                 summary = f"수정본 {run.edit_version} 저장 완료." if run.edit_version else "로컬 초안 검증 완료."
                 summary += " 저장은 게시 승인이 아닙니다." if self._publisher else " 외부 게시 꺼짐."
                 actions.append(button(EDIT, "할 일 검토·수정", run.run_id))
-                if self._publisher:
+                if self._drafts.pending_reason(run.run_id):
+                    summary = "수정 요청 · 할 일 검토·수정에서 사유를 확인하고 변경 내용을 저장하세요. 게시 전 재승인이 필요합니다."
+                elif self._publisher:
                     actions.append(button(OPEN_DRAFT, "Notion 게시 검토", run.run_id))
         elif run.review_state == "FAILED":
             summary = f"로컬 추출 실패 ({_code(run.review_error)}) · 이 실행의 로컬 초안·감사 기록을 확인하세요. 게시하지 않았습니다."
@@ -378,7 +402,9 @@ class SlackReview:
             summary += {"VERIFIED": " 대표 음성은 이 DM 스레드에서 들을 수 있습니다.",
                         "UNAVAILABLE": " 공유할 수 있는 샘플이 없거나 한도를 넘었습니다. 로컬 검토를 이용하세요.",
                         "QUEUED": " 샘플 공유 대기.", "SENDING": " 샘플 공유 처리 중."}.get(run.samples, "")
-        if run.notice:
+        if run.notice == "publish_held":
+            summary += " 게시 보류 중 · 다시 검토할 수 있습니다."
+        elif run.notice:
             summary += f" ({_code(run.notice)}) " + _NEXT.get(run.notice, "검토 처리 확인 필요 · 이 실행의 로컬 기록을 확인하세요.")
         text = f"회의 접수 {run.run_id[:10]} · {summary}"
         blocks: Blocks = [section(text)]

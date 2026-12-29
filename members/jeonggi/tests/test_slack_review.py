@@ -151,9 +151,10 @@ class SlackReviewTests(unittest.TestCase):
         inputs["speaker_0"][ACTION_ID]["value"] = "가상검토자"
         return view, self.submit(view, vid, inputs)
 
-    def publication(self, decision: str = "approve") -> tuple[dict, dict]:
+    def publication(self, decision: str = "approve", reason: str = "") -> tuple[dict, dict]:
         view, vid = self.modal("review_draft")
         values = {"publish_decision": {ACTION_ID: {"type": "radio_buttons", "selected_option": {"value": decision}}}}
+        values["publish_reason"] = {ACTION_ID: {"type": "plain_text_input", "value": reason}}
         return view, self.submit(view, vid, values)
 
     def event_count(self, kind: str) -> int:
@@ -177,6 +178,50 @@ class SlackReviewTests(unittest.TestCase):
         self.assertIn("자료 정리", json.dumps(view, ensure_ascii=False))
         self.assertEqual(self.event_count("SLACK_DRAFT_EDITED"), 0)
 
+    @staticmethod
+    def edit_values(view: dict) -> dict:
+        values = {}
+        for block in view["blocks"]:
+            if block["type"] == "input":
+                el = block["element"]
+                values[block["block_id"]] = {ACTION_ID: {"type": el["type"], "value": el.get("initial_value"),
+                    "selected_date": el.get("initial_date"), "selected_option": el.get("initial_option")}}
+        return values
+
+    def test_revise_requires_changed_draft_and_fresh_approval(self) -> None:
+        from jeonggi_workflow.storage.notion_publish import PublishError
+        self.intake()
+        self.transcribe()
+        self.speaker()
+        _, blank = self.publication("revise", "  ")
+        self.assertIn("publish_reason", str(self.upstream.send(blank).payload))
+        view, req = self.publication("revise", "기한 재확인")
+        self.assertIn("revise", str(view))
+        for _ in range(2):
+            self.assertIsNone(self.upstream.send(req).payload)
+        self.review.project_once()
+        self.assertNotIn("review_draft", str(self.transport.messages[-1]))
+        self.assertNotIn("기한 재확인", str(self.transport.messages[-1]))
+        with self.assertRaises(PublishError):
+            self.publisher.prepare(self.run_id, _ACTOR)
+        editor, vid = self.modal("edit_actions")
+        self.assertIn("기한 재확인", str(editor))
+        values = self.edit_values(editor)
+        self.upstream.send(self.submit(editor, vid, values))
+        self.assertEqual(self.publisher.store.pending_reason(self.run_id), "기한 재확인")
+        editor, vid = self.modal("edit_actions")
+        values["task_0"][ACTION_ID]["value"] = "수정한 업무"
+        self.assertIsNone(self.upstream.send(self.submit(editor, vid, values)).payload)
+        self.assertIsNone(self.publisher.store.pending_reason(self.run_id))
+        self.assertEqual(self.notion.calls, [])
+        self.review.project_once()
+        _, approval = self.publication()
+        self.upstream.send(approval)
+        self.assertTrue(self.review.work_once())
+        outcome = self.publisher.status(self.run_id)
+        assert outcome is not None
+        self.assertEqual(outcome.state, "SUCCEEDED")
+
     def test_edit_draft_preserves_original_and_blocks_stale_approval(self) -> None:
         self.intake()
         self.transcribe()
@@ -186,12 +231,7 @@ class SlackReviewTests(unittest.TestCase):
         old, old_id = self.modal("edit_actions")
         view, vid = self.modal("edit_actions")
         self.assertIn("근거", json.dumps(view, ensure_ascii=False))
-        values = {}
-        for block in view["blocks"]:
-            if block["type"] == "input":
-                el = block["element"]
-                values[block["block_id"]] = {ACTION_ID: {"type": el["type"], "value": el.get("initial_value"),
-                    "selected_date": el.get("initial_date"), "selected_option": el.get("initial_option")}}
+        values = self.edit_values(view)
         def errors(payload: dict) -> dict:
             response = self.upstream.send(payload).payload
             assert response and isinstance(response["errors"], dict)
@@ -349,17 +389,38 @@ class SlackReviewTests(unittest.TestCase):
         self.assertIn("확인하지 못", self.transport.messages[-1][1])
         self.assertEqual(self.event_count("SLACK_SAMPLES_UNVERIFIED"), 1)
 
+    def test_publication_hold_is_reversible_and_preview_is_complete(self) -> None:
+        from dataclasses import replace
+        from jeonggi_workflow.workflow.slack_review_views import notion_view
+        self.intake()
+        self.transcribe()
+        self.speaker()
+        plan = self.publisher.preview(self.run_id, _ACTOR)
+        long = replace(plan.records[0], paragraphs=("가" * 3000 + "끝",))
+        blocks = notion_view("ticket", replace(plan, records=(long,)))["blocks"]
+        assert isinstance(blocks, list)
+        self.assertEqual("".join(b["text"]["text"] for b in blocks[1:] if b["type"] == "section"), long.title + "\n" + long.paragraphs[0])
+        _, hold = self.publication("hold")
+        self.assertIsNone(self.upstream.send(hold).payload)
+        self.assertFalse(self.review.work_once())
+        self.assertEqual(self.event_count("SLACK_PUBLICATION_HELD"), 1)
+        self.assertEqual(self.notion.calls, [])
+        self.modal("edit_actions")
+        self.publication()
+
     def test_publish_reject_requires_exact_modal_and_creates_no_pages(self):
         self.intake()
         self.transcribe()
         self.speaker()
-        _, req = self.publication("reject")
+        _, blank = self.publication("reject")
+        self.assertIn("publish_reason", str(self.upstream.send(blank).payload))
+        _, req = self.publication("reject", "종료 사유")
         forged = deepcopy(req)
         forged["view"]["id"] = "VOTHER"
         self.assertEqual(self.upstream.send(forged).status, 403)
         self.assertFalse(self.review.work_once())
         self.assertEqual(self.upstream.send(req).status, 200)
-        self.assertTrue(self.review.work_once())
+        self.assertFalse(self.review.work_once())
         outcome = self.publisher.status(self.run_id)
         assert outcome is not None
         self.assertEqual(outcome.state, "REJECTED")

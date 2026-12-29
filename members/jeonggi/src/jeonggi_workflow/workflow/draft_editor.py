@@ -36,7 +36,7 @@ def _input(key: str, label: str, kind: str, optional: bool = False, **attrs: Any
             "element": {"type": kind, "action_id": ACTION_ID, **attrs}}
 
 
-def edit_view(ticket: str, draft: DraftFiles) -> dict[str, object]:
+def edit_view(ticket: str, draft: DraftFiles, reason: str | None = None) -> dict[str, object]:
     # https://docs.slack.dev/surfaces/modals/ · https://docs.slack.dev/reference/block-kit/block-elements/
     content, names, meeting = _load(draft)
     if not content.action_items:
@@ -45,6 +45,8 @@ def edit_view(ticket: str, draft: DraftFiles) -> dict[str, object]:
     blocks: Blocks = [section(f"{meeting} · {version} · 할 일 {len(content.action_items)}건\n"
                               "저장해도 게시하거나 재추출하지 않습니다. 담당자를 비우면 확인 필요로 보류합니다."),
                       section("확인된 이름: " + (", ".join(names) or "없음"))]
+    if reason:
+        blocks.insert(0, section(f"수정 요청: {reason}\n변경 내용을 저장한 뒤 게시안을 다시 검토하세요."))
     options = [{"text": plain("확인 필요 · 보류"), "value": "hold"}, {"text": plain("확정"), "value": "ready"}]
     for i, item in enumerate(content.action_items):
         blocks.append({"type": "divider"})
