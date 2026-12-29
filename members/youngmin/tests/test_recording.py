@@ -101,7 +101,7 @@ def test_from_recording_to_approval(booth):
     booth.click("open_accept", run_id)
     hints = [b["hint"]["text"] for b in booth.slack.calls("views.open")[0]["view"]["blocks"] if b.get("block_id", "").startswith("who:")]
     assert "식당 예약은 제가 할게요" in hints[0]
-    assert booth.accept(**{"who:0": pick(MEMBER), "who:1": pick(BOSS), "name:0": {"value": "나래"}, "name:1": {"value": "본혁"}}) == {}
+    assert booth.accept(**{"who:0": pick(MEMBER), "who:1": pick(BOSS), "name:0": pick("나래"), "name:1": pick("본혁")}) == {}
     assert booth.status(run_id) == "WAITING_APPROVAL"
     asked = json.dumps([a["blocks"] for m, a in booth.slack.sent if a.get("blocks")][-1], ensure_ascii=False)
     #: 받아쓴 글의 화자는 접수 창에 적은 이름이 된다. Slack 의 이름(구성원 · 김보스)이 아니다.

@@ -319,6 +319,18 @@ class Store:
             rows = db.execute("SELECT material FROM runs WHERE status = 'SUCCEEDED' ORDER BY created_at").fetchall()
         return {name: contact for r in rows for part in ("contacts", "links") for name, contact in json.loads(r["material"]).get(part, {}).items()}
 
+    def known_names(self) -> dict[str, str | None]:
+        """등록이 끝난 회의에 적힌 이름과 그때 고른 사람. 최근에 접수한 회의의 이름이 앞이다."""
+        with closing(self._connect()) as db:
+            #: 시각은 초까지만 적는다. 같은 초에 접수한 것은 나중에 넣은 줄(rowid)이 앞이다.
+            rows = db.execute("SELECT material FROM runs WHERE status = 'SUCCEEDED' ORDER BY created_at DESC, rowid DESC").fetchall()
+        names: dict[str, str | None] = {}
+        for m in (json.loads(r["material"]) for r in rows):
+            for name in [a["name"] for a in m["meeting"]["attendees"]] + m.get("absent_recipients", []):
+                #: setdefault 는 이미 있는 이름을 건드리지 않는다. 그래서 가장 최근 것이 남는다.
+                names.setdefault(name, m.get("contacts", {}).get(name))
+        return names
+
     def unannounced(self) -> list[str]:
         """지금 상태를 아직 Slack 에 알리지 못한 실행. 알리기 직전에 꺼진 것들이다."""
         with closing(self._connect()) as db:

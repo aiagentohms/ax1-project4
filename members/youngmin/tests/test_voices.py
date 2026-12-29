@@ -98,7 +98,7 @@ def test_voices_go_to_the_thread_and_the_window(booth):
     ids = [b.get("block_id") for b in blocks]
     assert "accessory" in blocks[ids.index("who:0") - 1] and "식당 예약은 제가 할게요" in blocks[ids.index("who:0")]["hint"]["text"]
     assert booth.click("listen", "0").status == 200
-    assert booth.accept(**{"who:0": pick(MEMBER), "who:1": pick(BOSS), "name:0": {"value": "나래"}, "name:1": {"value": "본혁"}}) == {}
+    assert booth.accept(**{"who:0": pick(MEMBER), "who:1": pick(BOSS), "name:0": pick("나래"), "name:1": pick("본혁")}) == {}
     assert "식당" not in booth.store.path.with_suffix(".audit.jsonl").read_text()
 
 

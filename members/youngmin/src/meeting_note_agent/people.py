@@ -25,6 +25,23 @@ def norm(name: str) -> str:
     return text[:-1] if len(text) > 2 and text.endswith("님") else text
 
 
+_FIRST = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ"
+#: 자음만 이어서 치면 입력기가 받침 모양 한 글자로 묶기도 한다 (ㄱㅅ → ㄳ). 다시 둘로 푼다.
+_PAIRS = str.maketrans({"ㄳ": "ㄱㅅ", "ㄵ": "ㄴㅈ", "ㄶ": "ㄴㅎ", "ㄺ": "ㄹㄱ", "ㄻ": "ㄹㅁ", "ㄼ": "ㄹㅂ", "ㄽ": "ㄹㅅ", "ㄾ": "ㄹㅌ", "ㄿ": "ㄹㅍ", "ㅀ": "ㄹㅎ", "ㅄ": "ㅂㅅ"})
+
+
+def _first(char: str) -> str:
+    """한글 한 글자의 첫 자음. 한글이 아니면 빈 글이다."""
+    #: 한글 글자는 첫 자음마다 588자씩 (모음 21 × 받침 28) 차례로 놓여 있다.
+    return _FIRST[(ord(char) - ord("가")) // 588] if "가" <= char <= "힣" else ""
+
+
+def place(query: str, text: str) -> int:
+    """친 글자가 text 의 몇 번째부터 맞는가. 없으면 -1. 자음만 쳐도 맞는다: "ㅇㅁ" 과 "영ㅁ" 은 "이영민" 의 1번째다."""
+    key, name = norm(query).translate(_PAIRS), norm(text)
+    return next((i for i in range(len(name) - len(key) + 1) if all(k in (c, _first(c)) for k, c in zip(key, name[i:]))), -1)
+
+
 def find(name: str, people: list[dict]) -> tuple[list[dict], list[dict]]:
     """(이름이 똑같은 사람들, 일부만 같은 사람들). 실명과 표시 이름을 모두 본다."""
     key = norm(name)
@@ -50,11 +67,10 @@ def guess(name: str, people: list[dict], before: str | None) -> str | None:
 
 
 def search(query: str, people: list[dict]) -> list[dict]:
-    """친 글자가 이름 · 표시 이름 · 직함에 들어 있는 사람. 비어 있으면 모두."""
-    key = norm(query)
+    """친 글자가 이름 · 표시 이름 · 직함에 들어 있는 사람. 자음만 쳐도 된다. 비어 있으면 모두."""
     #: 이름이 그 글자로 시작하는 사람을 앞에 둔다. sorted 는 같은 것끼리의 순서를 바꾸지 않는다.
-    hits = [p for p in people if any(key in norm(p[k]) for k in ("name", "shown", "title"))]
-    return sorted(hits, key=lambda p: not any(norm(p[k]).startswith(key) for k in ("name", "shown")))
+    hits = [p for p in people if any(place(query, p[k]) >= 0 for k in ("name", "shown", "title"))]
+    return sorted(hits, key=lambda p: all(place(query, p[k]) for k in ("name", "shown")))
 
 
 class Roster:

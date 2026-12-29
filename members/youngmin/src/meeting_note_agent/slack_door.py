@@ -369,9 +369,13 @@ class SlackDoor:
             self.client.views_open(trigger_id=body["trigger_id"], view=modal)
 
     def on_search(self, ack, body) -> None:
-        """접수 창의 검색 칸에 글자를 쳤다. 맞는 채널 참여자를 돌려준다."""
+        """접수 창의 검색 칸에 글자를 쳤다. 이름 칸이면 전에 등록한 이름을, 다른 칸이면 채널 참여자를 돌려준다."""
         #: https://docs.slack.dev/reference/interaction-payloads/block_suggestion-payload
-        ack(options=view.who_options(body["block_id"], body.get("value") or "", self._people()))
+        block_id, typed = body["block_id"], body.get("value") or ""
+        if block_id.startswith("name:"):
+            state = (body.get("view") or {}).get("state") or {}
+            return ack(options=view.name_options(block_id, typed, state.get("values") or {}, self.store.known_names(), self._people()))
+        ack(options=view.who_options(block_id, typed, self._people()))
 
     def _people(self) -> list[dict]:
         """마지막으로 읽은 채널 참여자. 봇을 막 켜서 아직 없으면 읽는다."""
