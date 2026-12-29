@@ -107,7 +107,8 @@ def run_extraction(
             audit.record_model(attempt.attempt_id, identity)
             model_start_ns = perf_counter_ns()
             try:
-                completion = backend.complete(identity, messages_for(request), Draft.model_json_schema())
+                with measured(run_id, 'llm.inference'):
+                    completion = backend.complete(identity, messages_for(request), Draft.model_json_schema())
                 if load_ms is not None and completion.load_ms is None:
                     completion = replace(completion, load_ms=load_ms)
             finally:

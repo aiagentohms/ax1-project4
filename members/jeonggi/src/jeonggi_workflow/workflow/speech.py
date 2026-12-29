@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 from time import perf_counter_ns
 from typing import Literal, Protocol, TypeVar
 from uuid import uuid4
+from ..observation import measured
 
 AUDIO_FORMATS = {".wav": "wav", ".mp3": "mp3", ".m4a": "mov", ".flac": "flac"}
 MAX_AUDIO_BYTES = 512 * 1024 * 1024
@@ -113,7 +114,8 @@ class StageTrace:
         emit("STARTED")
         start_time = perf_counter_ns()
         try:
-            result = operation()
+            with measured(self.run_id, 'hardware.' + stage):
+                result = operation()
         except (Exception, KeyboardInterrupt) as error:
             code = error.code if isinstance(error, SpeechError) else (
                 "interrupted" if isinstance(error, KeyboardInterrupt) else "speech_stage_failed"

@@ -14,6 +14,8 @@ from time import time
 from uuid import uuid4
 
 from dotenv import dotenv_values
+from contextvars import ContextVar
+from .resource_trace import Monitor
 
 
 INTAKE = set('''APPROVED DRIVE_COPY_QUEUED DRIVE_COPY_STARTED DRIVE_COPY_RECHECK DRIVE_STORED
@@ -31,21 +33,47 @@ NOTION_COMPENSATION_FAILED NOTION_COMPENSATION_STARTED SUCCEEDED FAILED COMPENSA
 SPEECH = {'drive_download', 'preprocess', 'asr', 'diarize', 'align', 'speaker_samples', 'run'}
 TIMED = {'notion.assignment', 'calendar.create', 'calendar.change', 'assignment.send',
          'assignment.undo', 'llm.validate', 'llm.load', 'llm.unload'}
+TIMED.update({'llm.inference', 'llm.review'} | {'hardware.' + s for s in SPEECH if s != 'run'})
 _ACTIVE: Queue | None = None
+_MONITOR: Monitor | None = None
+_REQUEST: ContextVar[dict[str, int] | None] = ContextVar('request_metrics', default=None)
+LLM_FIELDS = {'llm_requested_gemma4_31b', 'llm_actual_gemma4_31b', 'llm_prompt_tokens',
+              'llm_completion_tokens', 'llm_cached_tokens', 'llm_prefill_us', 'llm_decode_us',
+              'llm_prefill_milli_tps', 'llm_decode_milli_tps', 'llm_read_milli_tps'}
+
+
+def report_metrics(metrics: dict[str, int]) -> None:
+    target = _REQUEST.get()
+    if target is not None:
+        target.update({k: v for k, v in metrics.items() if k in LLM_FIELDS and type(v) is int and 0 <= v < 2**63})
 
 
 @contextmanager
 def measured(run: str, stage: str) -> Iterator[None]:
     queue = _ACTIVE
+    if queue is None or stage not in TIMED:
+        yield
+        return
+    monitor = _MONITOR
+    item = None
+    metrics: dict[str, int] = {}
+    token = _REQUEST.set(metrics if stage in ('llm.inference', 'llm.review') else None)
+    if monitor is not None and stage.startswith(('llm.', 'hardware.')):
+        with suppress(Exception):
+            item = monitor.begin()
     start = time()
     failed = True
     try:
         yield
         failed = False
     finally:
-        if queue is not None and stage in TIMED:
-            with suppress(Full):
-                queue.put_nowait((run, stage, start, time(), failed))
+        end = time()
+        _REQUEST.reset(token)
+        if monitor is not None and item is not None:
+            with suppress(Exception):
+                metrics.update(monitor.finish(item))
+        with suppress(Full):
+            queue.put_nowait((run, stage, start, end, failed, metrics))
 
 
 class TimedSession:
@@ -117,7 +145,8 @@ def stages(db: sqlite3.Connection, since: float) -> Iterator[dict]:
             if run in approved and stage in SPEECH and state in ('SUCCEEDED', 'FAILED'):
                 end = seconds(stamp)
                 yield span(run, f's{seq}', 'speech.' + stage, end - (ms or 0)/1000, end,
-                           state == 'FAILED', elapsed_ms=ms, audio_ms=audio)
+                           state == 'FAILED', elapsed_ms=ms, audio_ms=audio,
+                           rtf_milli=round(ms*1000/audio) if audio and audio > 0 and ms is not None else None)
     if 'extraction_attempts' in tables:
         for run, trial, state, start, end, ms, load, inp, out in db.execute('SELECT run_id,trial,status,started_at,finished_at,model_elapsed_ms,model_load_ms,input_tokens,output_tokens FROM extraction_attempts WHERE finished_at IS NOT NULL'):
             if run in approved:
@@ -174,7 +203,8 @@ class Relay:
         roots = {s['traceId'] for s in records if s['name'] == 'approved'}
         for _ in range(512):
             try:
-                record = span(*self._sample())
+                args, metrics = self._sample()
+                record = span(*args, **metrics)
             except Empty:
                 break
             if record['traceId'] in roots:
@@ -200,8 +230,8 @@ class Relay:
                 db.executemany('UPDATE pending SET body=NULL WHERE id=?', [(i,) for i,_ in batch])
 
     def _sample(self) -> tuple:
-        run, *values = self.samples.get_nowait()
-        return (run, uuid4().hex, *values)
+        run, *values, metrics = self.samples.get_nowait()
+        return (run, uuid4().hex, *values), metrics
 
 
 def exporter(env: Path) -> tuple[str, Callable[[list], None]]:
@@ -230,7 +260,7 @@ def exporter(env: Path) -> tuple[str, Callable[[list], None]]:
 
 @contextmanager
 def observe(source: Path, env: Path) -> Iterator[None]:
-    global _ACTIVE
+    global _ACTIVE, _MONITOR
     stop = Event()
     thread = None
     try:
@@ -256,6 +286,10 @@ def observe(source: Path, env: Path) -> Iterator[None]:
             thread = Thread(target=worker, daemon=True, name='local-observer')
             thread.start()
             _ACTIVE = relay.samples
+            with suppress(Exception):
+                monitor = Monitor()
+                monitor.thread.start()
+                _MONITOR = monitor
     except Exception:
         thread = None
     try:
@@ -263,5 +297,8 @@ def observe(source: Path, env: Path) -> Iterator[None]:
     finally:
         if thread is not None:
             _ACTIVE = None
+            if _MONITOR is not None:
+                _MONITOR.close()
+                _MONITOR = None
             stop.set()
             thread.join(timeout=.4)

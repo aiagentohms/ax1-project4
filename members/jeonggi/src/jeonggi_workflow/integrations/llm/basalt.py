@@ -105,6 +105,15 @@ class BasaltBackend:
             "model": identity.model, "messages": request_messages, "stream": False, "enable_thinking": thinking,
             "max_tokens": self._profile.output_tokens, "temperature": self._profile.temperature,
         })
+        # 모델 불일치도 관측하되 계측 실패가 응답 검증에 영향을 주지 않게 한다.
+        try:
+            from ...observation import report_metrics
+            from .inference_metrics import basalt_metrics
+
+            metrics = basalt_metrics(identity.model, reply)
+            report_metrics(metrics)
+        except Exception:
+            pass
         if reply.get("model") != identity.model:
             raise ExtractionError("basalt_model_changed")
         choices = reply.get("choices")

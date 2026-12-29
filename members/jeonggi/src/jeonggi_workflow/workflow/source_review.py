@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from shared.schemas.result import ResultFile
 
 from ..storage.extract_audit import ExtractionAudit
+from ..observation import measured
 from .extract_contract import Completion, ExtractionBackend, ExtractionError, Message, ModelProfile
 from .extract_input import ExtractionInput
 from .extract_validation import PROMPT_VERSION, SCHEMA_VERSION, parse_model_json
@@ -175,7 +176,8 @@ def run_source_review(request: ExtractionInput, profile: ModelProfile, backend: 
         audit.record_model(attempt.attempt_id, identity)
         called_at = perf_counter_ns()
         try:
-            completion = backend.complete(identity, messages, schema)
+            with measured(source['run_id'], 'llm.review'):
+                completion = backend.complete(identity, messages, schema)
         finally:
             elapsed = (perf_counter_ns() - called_at) // 1_000_000
         checked = _check_suggestions(completion.content, request, result)

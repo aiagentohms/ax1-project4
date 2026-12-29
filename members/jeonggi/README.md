@@ -1,6 +1,8 @@
 # 정기 — 회의 접수와 승인된 업무 배정
 
-## 로컬 Langfuse (1·2단계, Windows Docker Desktop)
+## 로컬 Langfuse (1~3단계, Windows Docker Desktop)
+
+센서 점검: `src`를 PYTHONPATH에 추가하고 `python -m jeonggi_workflow.resource_trace`를 실행한다. 8초 동안 로컬에서만 측정하며 회의를 처리하거나 Langfuse에 전송하지 않는다. 지표 단위와 제한은 [관측 단계](docs/architecture.md#로컬-관측-단계)를 참고한다.
 
 `members/jeonggi`에서 `src`를 PYTHONPATH에 추가하고 `python -m jeonggi_workflow.langfuse_local up`을 실행한다. 상태 확인은 `up` 대신 `status`, 볼륨을 유지한 중지는 `stop`이다. 재부팅 후에는 수동으로 시작한다. `desktop-linux`에서 웹만 http://127.0.0.1:3000 으로 공개한다. 터널에 연결하지 않는다.
 
