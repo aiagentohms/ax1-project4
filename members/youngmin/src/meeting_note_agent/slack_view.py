@@ -121,7 +121,7 @@ def live(doing: str, beat: int = 0, seconds: int | None = 0, progress: tuple[int
     what, usual = _DOING[doing]
     return [
         _section(f"{'⏳⌛'[beat % 2]} *{what}* · {_since(seconds)}\n{_bar(beat, progress)}"),
-        _foot(f"{usual}. 초가 올라가는 동안은 일하고 있는 것이니 기다리시면 됩니다. 1분 넘게 그대로면 봇이 꺼진 것입니다. 봇을 켠 사람에게 알려 주세요."),
+        _foot(f"{usual}. 초가 올라가는 동안은 열심히 일하고 있는 중이에요!"),
     ]
 
 
