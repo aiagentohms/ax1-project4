@@ -1,4 +1,4 @@
-"""Slack 알림 도구: 담당자에게는 맡은 일을, 승인자에게는 직접 전할 사람의 목록을 DM 으로 보낸다. 현황판 캔버스도 여기서 쓴다."""
+"""Slack 알림 도구: 담당자에게는 맡은 일을, 승인자에게는 직접 전할 사람의 목록을 DM 으로 보낸다. 다시 알리는 DM 과 현황판 캔버스도 여기서 쓴다."""
 from __future__ import annotations
 
 from http.client import HTTPException
@@ -38,6 +38,22 @@ class SlackNotice:
         #: https://docs.slack.dev/reference/methods/chat.update — DM 은 사람의 ID(U…)가 아니라 보낼 때 받은 대화 ID(D…)로 고친다.
         channel, ts = external_id.split("/")
         self._call(self.client.chat_update, channel=channel, ts=ts, **self._drawn(step, ids, checks))
+
+    #: ── 다시 알리기 (followup 이 부른다) ──
+
+    def remind(self, to: str, data: dict, checks: dict[str, dict]) -> str:
+        """열린 일을 새 DM 으로 다시 알리고 그 자리를 돌려준다."""
+        sent = self._call(self.client.chat_postMessage, channel=to, unfurl_links=False, **self._reminder(data, checks))
+        return f"{sent['channel']}/{sent['ts']}"
+
+    def redraw_reminder(self, place: str, data: dict, checks: dict[str, dict]) -> None:
+        """다시 알린 DM 을 지금의 체크 상태로 다시 그린다."""
+        channel, ts = place.split("/")
+        self._call(self.client.chat_update, channel=channel, ts=ts, **self._reminder(data, checks))
+
+    def _reminder(self, data: dict, checks: dict[str, dict]) -> dict:
+        text, blocks = view.reminder_message(data, [self.link(g["minutes_id"]) for g in data["meetings"]], checks)
+        return {"text": text, "blocks": blocks}
 
     #: ── 현황판 캔버스 (board 가 부른다) ──
 

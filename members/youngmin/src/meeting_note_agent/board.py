@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import logging
 import threading
-import time
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 from typing import Callable
@@ -17,7 +16,6 @@ log = logging.getLogger(__name__)
 TITLE = "회의 할 일 현황"
 DECISION_DAYS = 30
 DONE_DAYS = 7
-_EVERY_SECONDS = 600
 
 _PLAIN = str.maketrans("<>[]`*~\\", "＜＞［］｀＊～＼")
 
@@ -51,13 +49,10 @@ class Board:
                 #: 현황판의 오류로 등록이나 완료 체크가 멈추면 안 된다.
                 log.exception("현황판을 그리지 못함")
 
-    def keep(self) -> None:
-        """켠 직후와, 날이 바뀌거나 앞의 갱신이 실패했을 때 다시 그린다. 봇이 켜져 있는 동안 끝나지 않는다."""
-        #: 자정까지 한 번에 자지 않는다. 맥이 잠들면 그동안 시간이 흐르지 않아 늦게 깬다.
-        while True:
-            if self._drawn_on != self.now().date():
-                self.draw()
-            time.sleep(_EVERY_SECONDS)
+    def refresh(self) -> None:
+        """켠 직후와, 날이 바뀌거나 앞의 갱신이 실패했을 때만 다시 그린다. 문이 10분마다 부른다."""
+        if self._drawn_on != self.now().date():
+            self.draw()
 
     def _write(self, run_id: str | None) -> None:
         meetings = [m for run in self.store.runs_in("SUCCEEDED", "MANUAL_REQUIRED") if (m := self._registered(run["run_id"]))]

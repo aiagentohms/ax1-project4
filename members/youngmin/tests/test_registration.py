@@ -2,7 +2,7 @@
 import pytest
 
 from meeting_note_agent.approval import ApprovalService
-from meeting_note_agent.registration import Refused, Registrar, Unclear, build_plan, count, outcome
+from meeting_note_agent.registration import Refused, Registrar, Unclear, build_plan, count, outcome, _told
 from meeting_note_agent.store import AlreadyRunning
 
 from test_approval import start
@@ -122,6 +122,12 @@ def test_approver_gets_one_message_with_everything_to_do():
     assert messages == [("handover", "U0BOSS", ["한지우"], 1)] and counts["notice"] == counts["unowned"] == 1 and "handover" not in counts
     #: 맡은 일뿐이면 다른 담당자와 같은 알림을 받는다.
     assert told([item], {"한지우": "U0BOSS"})[0] == [("notice", "U0BOSS", [], 0)]
+    #: 본인이 체크하는 사람만 있어도 진행을 보는 한 통이 간다. 승인자가 맡은 일도 있으면 거기에 합친다.
+    assert told([item], {"한지우": "U0HAN"})[0] == [("notice", "U0HAN", [], 0), ("handover", "U0BOSS", [], 0)]
+    assert told([item, {**item, "owner": "임준혁"}], {"한지우": "U0BOSS", "임준혁": "U0LIM"})[0] == [("notice", "U0LIM", [], 0), ("handover", "U0BOSS", ["한지우"], 0)]
+    #: 그 한 통이 가지 않으면 끝 안내가 무엇이 안 갔는지 말한다.
+    plan = build_plan("r", {"meeting": {"attendees": []}, "draft": {"action_items": [item]}, "contacts": {"한지우": "U0HAN"}, "approval": {"approver": "U0BOSS"}})
+    assert _told(plan[-1]) == ["팀 진행 확인"]
 
 
 @pytest.mark.parametrize("kind", ALL)
