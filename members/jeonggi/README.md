@@ -203,3 +203,34 @@ Slack에서는 **Drive·로컬 처리 + 내 검토 DM 승인**을 선택합니�
 ## 게시 후 개별 배정 (로컬 회귀 검증 범위)
 
 Slack 봇에 `users:read`가 필요합니다. 추가 시 워크스페이스에 재설치하고 실행기를 다시 시작합니다. 기존 관리자 DM에서 **배정 검토** → Slack 수신 계정과 Notion 이름 대조 → 기한·종일 일정 선택 → 미리보기 → **배정 승인** 순서입니다. `%LOCALAPPDATA%/JeonggiCalendarTest/.env`의 전용 대상만 사용하며 참석자는 초대하지 않습니다. 수신자는 본인 DM에서 수락하거나 유형과 사유를 적어 재검토를 요청합니다. 관리자는 **배정 변경**에서 사유를 보고 이 업무만 다시 승인할 수 있습니다. 발송 여부가 불명확하면 재발송하지 말고 개별 기록을 대조합니다.
+
+## 별도 로컬 처리와 접수 복구
+
+### 로컬 녹음 → 액션 아이템 초안
+
+`speech_cli`와 `extract_cli`를 사용자에게 따로 실행시키지 않는 로컬 진입점입니다. **별도 비공개 로컬 작업 환경**에서 녹음을 한 번 선택하고, 전사 후 같은 화면에서 화자와 회의 날짜만 확인합니다. Slack·Drive·ngrok·`.env`는 필요하지 않습니다.
+
+저장소 루트에서 아래와 같이 기존 모델과 로컬 프로필을 지정합니다(Windows Git Bash 예시). `--workspace`는 Git 저장소와 동기화·공유 폴더 밖의 비공개 로컬 절대 경로를 사용합니다.
+
+```bash
+PYTHONPATH=members/jeonggi/src members/jeonggi/.venv/Scripts/python.exe -m jeonggi_workflow.local_meeting_server \
+  --workspace "D:/private-meeting-work" --open-browser \
+  --cohere-python "D:/models/cohere/.venv/Scripts/python.exe" --cohere-model "D:/models/cohere/model" \
+  --diarizen-root "D:/models/diarizen" --diarizen-image "local/diarizen-test:s80" \
+  --llm-profile-file "D:/model-config/llm-profiles.toml" --llm gemma31 \
+  --basalt-exe "D:/models/basalt/bin/basalt.exe" --basalt-pack "D:/models/basalt/gemma31.basalt"
+```
+
+1. `http://127.0.0.1:8002/`에서 M4A·WAV·MP3·FLAC 한 건(512 MiB, 2시간 이내)을 골라 **로컬 처리 시작**을 누릅니다. 원본 파일은 변경하지 않습니다.
+2. 전사·화자 분리가 끝나면 같은 화면에서 대표 구간을 듣고 날짜와 화자를 확인합니다. 모르는 라벨은 미확인으로 두어도 됩니다.
+3. **화자 확인하고 로컬 초안 만들기**를 누르면 선택한 로컬 Basalt 모델이 자동 기동되어 같은 실행으로 검증된 액션 아이템·결정·미결 및 근거를 저장합니다. 화면에서 결과를 보거나 JSON을 내려받을 수 있습니다.
+
+음성 접수 한도와 모델의 문맥 한도는 별개입니다. 긴 전사본이 선택한 프로필의 문맥 한도를 넘으면 추출이 실패할 수 있습니다. 전사본은 남으며, 자동으로 분할하거나 다른 모델로 재시도하지 않습니다.
+
+작업 폴더에는 로컬 SQLite 감사 기록, 전사·듣기 구간(`transcripts/<run_id>/`), 검증된 초안과 근거(`drafts/<run_id>/`)가 남습니다. 접수용 원본 사본은 전사 시도 후 제거합니다. 같은 형식·내용을 다시 제출해도 같은 실행을 보여 주고 모델을 자동 재호출하지 않습니다. 정상 종료는 진행 중인 모델 작업을 마친 후 닫습니다. 비정상 종료 뒤 실행 잠금이 남으면 서버가 꺼진 것을 확인하고 별도 작업 폴더를 사용하세요. 진행이 끊긴 작업을 자동 재실행하지 않습니다. 화면과 모델을 외부 터널에 연결하거나 작업 결과를 저장소·테스트 이력에 복제하지 마세요. 이 모드에서는 배정, 게시, 알림, 클라우드 대체 호출이 없습니다.
+
+장문용 `gemma31-long` 예시는 컨텍스트 49,152토큰, 제한 시간 480초입니다. 첫 추출 전에 명시적으로 선택하며 기본 설정은 바뀌지 않습니다.
+
+### Drive 접수 복구
+
+Drive 구독 종료 시 요청한 채널이 없다고 명시한 404만 정리 완료로 처리합니다. 원본 버전이 증가하면 Drive의 SHA-256이 승인한 파일과 일치해야 하며, 다운로드 전후 버전이 역행하면 중단합니다. `drive_original_changed` 실패는 운영자가 원본을 재검증한 뒤 `requeue_failed_drive_download`로 조건을 충족한 건만 한 번 다시 대기열에 넣을 수 있습니다. 자동 재시도나 재업로드는 하지 않습니다.
