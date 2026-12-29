@@ -63,6 +63,35 @@ class SpeakerReviewStore(DriveStore):
                              (self.folder_id, run_id)).fetchone()
         return ReviewJob(**dict(row)) if row else None
 
+    def requeue_failed_drive_download(self, run_id: str, *, drive_file_id: str, approved_sha256: str) -> bool:
+        """운영자가 재검증한 원본의 다운로드 실패만 한 번 큐로 돌린다."""
+        now = time()
+        with self._connect() as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'speech_audit_events'").fetchone() is None:
+                return False
+            changed = db.execute("""
+                UPDATE drive_transcription_jobs AS t
+                SET status = 'QUEUED', queued_at = ?, started_at = NULL, finished_at = NULL, error_code = NULL
+                WHERE t.run_id = ? AND t.drive_file_id = ? AND t.source_sha256 = ? AND t.drive_version IS NOT NULL
+                  AND t.status = 'FAILED' AND t.error_code = 'drive_original_changed'
+                  AND EXISTS (SELECT 1 FROM drive_copy_jobs c JOIN slack_intake_runs r ON c.run_id = r.run_id
+                              WHERE c.run_id = t.run_id AND c.drive_file_id = t.drive_file_id AND c.folder_id = ?
+                                AND c.status = 'CONFIRMED' AND r.status = 'APPROVED' AND r.policy_version = ?)
+                  AND NOT EXISTS (SELECT 1 FROM speaker_review_jobs s WHERE s.run_id = t.run_id)
+                  AND NOT EXISTS (SELECT 1 FROM slack_intake_events e WHERE e.run_id = t.run_id
+                                    AND e.kind = 'DRIVE_DOWNLOAD_RETRY_REQUESTED')
+                  AND (SELECT COUNT(*) FROM speech_audit_events a WHERE a.run_id = t.run_id) = 2
+                  AND EXISTS (SELECT 1 FROM speech_audit_events a WHERE a.run_id = t.run_id AND a.stage = 'drive_download'
+                               AND a.state = 'STARTED' AND a.input_sha256 = t.source_sha256)
+                  AND EXISTS (SELECT 1 FROM speech_audit_events a WHERE a.run_id = t.run_id AND a.stage = 'drive_download'
+                               AND a.state = 'FAILED' AND a.error_code = 'drive_original_changed'
+                               AND a.input_sha256 = t.source_sha256)
+            """, (now, run_id, drive_file_id, approved_sha256, self.folder_id,
+                  drive_policy(self.folder_id, transcribe=True, speaker_review=True))).rowcount
+            if changed:
+                self._event(db, run_id, "DRIVE_DOWNLOAD_RETRY_REQUESTED", now)
+            return changed == 1
+
     def list_reviews(self) -> list[dict[str, str]]:
         with self._connect() as db:
             return [dict(row) for row in db.execute("""

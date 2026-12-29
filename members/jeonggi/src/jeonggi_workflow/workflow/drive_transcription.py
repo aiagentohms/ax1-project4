@@ -84,16 +84,21 @@ class DriveTranscriber:
             _LOG.warning("Drive 전사를 완료하지 못했습니다. SQLite 감사 기록을 확인하세요.")
         return True
 
-    def _require_original(self, job: DriveTranscriptionJob, file_id: str) -> None:
+    def _require_original(self, job: DriveTranscriptionJob, file_id: str, *, previous_version: str | None = None) -> str:
         item = self._api.get_file(file_id)
         caps = item.get("capabilities") if item else None
         origin = self._store.verified_origin(job)
-        if (not matches_original(item, replace(job.copy, run_id=origin)) or original_version(item) != job.drive_version
+        version = original_version(item)
+        if (not matches_original(item, replace(job.copy, run_id=origin)) or version is None
                 or not isinstance(caps, dict) or caps.get("canDownload") is not True):
             raise SpeechError("drive_original_changed")
         checksum = item.get("sha256Checksum") if item else None
-        if checksum is not None and checksum != job.source_sha256:
+        # https://developers.google.com/workspace/drive/api/reference/rest/v3/files#File
+        # version에는 콘텐츠 외 변경도 들어간다. 증가한 버전은 Drive 체크섬이 승인 바이트와 같을 때만 허용한다.
+        if (int(version) < int(previous_version or job.drive_version)
+                or ((checksum is not None or version != job.drive_version) and checksum != job.source_sha256)):
             raise SpeechError("drive_original_changed")
+        return version
 
     def _download(self, job: DriveTranscriptionJob, source: Path) -> None:
         copy = job.copy
@@ -101,10 +106,10 @@ class DriveTranscriber:
             raise SpeechError("drive_original_missing")
         try:
             self._api.require_sandbox_folder(copy.folder_id)
-            self._require_original(job, copy.drive_file_id)
+            before = self._require_original(job, copy.drive_file_id)
             with source.open("xb") as stream:
                 self._api.download_original(copy.drive_file_id, stream, size=copy.size)
-            self._require_original(job, copy.drive_file_id)
+            self._require_original(job, copy.drive_file_id, previous_version=before)
             self._api.require_sandbox_folder(copy.folder_id)
             with source.open("rb") as stream:
                 digest = file_digest(stream, "sha256").hexdigest()

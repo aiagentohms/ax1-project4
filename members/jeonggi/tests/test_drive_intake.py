@@ -310,6 +310,21 @@ class DriveIntakeTests(DriveIntakeCase):
         self.assertEqual(self.feed.notify(old_headers), 401)
         self.assertEqual(self.drive.watch_cursors, ["start", "stored-cursor"])
 
+    def test_uncertain_stop_keeps_the_existing_watch_and_cursor(self) -> None:
+        self.feed.register_watch(_URL)
+        self.drive.pages["start"] = ChangePage((), "last-confirmed", False)
+        self.assertEqual(self.feed.notify(self.headers()), 204)
+        previous = self.store.watch_for(_FOLDER)
+        self.assertIsNotNone(previous)
+        with patch.object(self.drive, "stop_watch", side_effect=DriveRequestError("합성 권한 오류", status=403)):
+            with self.assertRaises(DriveRequestError):
+                self.feed.stop_watch()
+        self.assertEqual(self.store.watch_for(_FOLDER), previous)
+        with self.assertRaises(DriveRequestError):
+            self.feed.register_watch(_URL)
+        self.assertEqual(self.drive.watch_cursors, ["start"])
+        self.assertEqual(self.drive.uploads, [])
+
     def test_sync_unauthorized_and_wrong_target_do_not_confirm_the_original(self) -> None:
         self.feed.register_watch(_URL)
         run = self.open()
@@ -531,6 +546,34 @@ class DriveTranscriptionTests(DriveIntakeCase):
         self.drive.on_download = lambda target: self.drive.items[target].update(version="2")
         self.assertTrue(self.worker.run_one())
         self.assertEqual(self._job(run), ("FAILED", "1", "drive_original_changed"))
+        self.assertEqual(self.speech.inputs, [])
+
+    def test_forward_metadata_versions_with_approved_checksum_keep_same_original(self) -> None:
+        run, file_id = self._accept_new()
+        self._change(file_id)
+        self.drive.items[file_id].update(version="2", sha256Checksum=sha256(_AUDIO).hexdigest())
+        self.drive.on_download = lambda target: self.drive.items[target].update(version="3")
+        self.assertTrue(self.worker.run_one())
+        self.assertEqual(self._job(run), ("SUCCEEDED", "1", None))
+        self.assertEqual((self.drive.uploads, self.drive.downloads, self.speech.inputs), ([file_id], [file_id], [_AUDIO]))
+
+    def test_version_regression_during_download_is_not_accepted_even_with_checksum(self) -> None:
+        run, file_id = self._accept_new()
+        self._change(file_id)
+        self.drive.items[file_id].update(version="3", sha256Checksum=sha256(_AUDIO).hexdigest())
+        self.drive.on_download = lambda target: self.drive.items[target].update(version="2")
+        self.assertTrue(self.worker.run_one())
+        self.assertEqual(self.drive.downloads, [file_id])
+        self.assertEqual(self._job(run), ("FAILED", "1", "drive_original_changed"))
+        self.assertEqual(self.speech.inputs, [])
+
+    def test_version_advance_with_matching_claim_but_changed_download_is_not_transcribed(self) -> None:
+        run, file_id = self._accept_new()
+        self._change(file_id)
+        self.drive.items[file_id].update(version="2", sha256Checksum=sha256(_AUDIO).hexdigest())
+        self.drive.media[file_id] = b"0" * len(_AUDIO)
+        self.assertTrue(self.worker.run_one())
+        self.assertEqual(self._job(run), ("FAILED", "1", "drive_audio_mismatch"))
         self.assertEqual(self.speech.inputs, [])
 
     def test_model_failure_preserves_original_and_does_not_retry(self) -> None:

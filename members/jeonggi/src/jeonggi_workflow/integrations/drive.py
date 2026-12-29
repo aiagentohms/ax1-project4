@@ -4,7 +4,9 @@ from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from io import BytesIO
+import json
 from pathlib import Path
+import re
 from threading import Lock
 from typing import Any, BinaryIO, Protocol
 
@@ -37,6 +39,31 @@ class DriveRequestError(RuntimeError):
     def __init__(self, message: str, *, status: int | None = None) -> None:
         super().__init__(message)
         self.status = status
+
+
+def _missing_watch(error: HttpError, channel_id: str) -> bool:
+    # 일반 404나 접근 실패까지 이미 해제된 구독으로 취급하지 않는다.
+    if error.status_code != 404 or len(error.content) > 16_384:
+        return False
+    try:
+        payload = json.loads(error.content)
+    except ValueError:
+        return False
+    details = payload.get("error") if isinstance(payload, dict) else None
+    if not isinstance(details, dict) or details.get("code") != 404:
+        return False
+    errors = details.get("errors")
+    if not isinstance(errors, list):
+        return False
+    # 실제 channels.stop 응답은 요청한 채널 ID와 Google 프로젝트 번호를 포함할 수 있다.
+    prefix = re.escape(f"Channel '{channel_id}' not found for project '")
+    channel_missing = re.compile(prefix + r"[0-9]+'\.?")
+    for item in errors:
+        if isinstance(item, dict) and item.get("reason") == "notFound":
+            message = item.get("message")
+            if isinstance(message, str) and (message == "Channel not found" or channel_missing.fullmatch(message.strip())):
+                return True
+    return False
 
 
 def recording_suffix(mime: str) -> str:
@@ -235,7 +262,11 @@ class GoogleDriveAPI:
     def stop_watch(self, channel_id: str, resource_id: str) -> None:
         # https://developers.google.com/workspace/drive/api/reference/rest/v3/channels/stop
         with self._service() as api:
-            api.channels().stop(body={"id": channel_id, "resourceId": resource_id}).execute(num_retries=0)
+            try:
+                api.channels().stop(body={"id": channel_id, "resourceId": resource_id}).execute(num_retries=0)
+            except HttpError as error:
+                if not _missing_watch(error, channel_id):
+                    raise
 
     def changes(self, cursor: str) -> ChangePage:
         # https://developers.google.com/workspace/drive/api/reference/rest/v3/changes/list

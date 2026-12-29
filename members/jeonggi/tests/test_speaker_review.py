@@ -2,6 +2,7 @@
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
+from hashlib import sha256
 from http.client import HTTPConnection
 from io import BytesIO
 import json
@@ -11,7 +12,7 @@ from threading import Thread
 from unittest.mock import patch
 import wave
 
-from test_drive_intake import DriveIntakeCase, _FOLDER, _SETTINGS, _URL
+from test_drive_intake import DriveIntakeCase, _AUDIO, _FOLDER, _SETTINGS, _URL
 
 from jeonggi_workflow.integrations.drive import ChangePage
 from jeonggi_workflow.integrations.slack import DATE_BLOCK, FILE_BLOCK
@@ -236,6 +237,31 @@ class SpeakerReviewTests(DriveIntakeCase):
             self.review.confirm(run_id, self.encode(invalid))
         self.assertFalse(self.review.extract_one())
         self.assertEqual(self.model.payloads, [])
+
+    def test_explicit_download_recovery_reuses_approval_once_before_speech(self) -> None:
+        self.drive.on_download = lambda target: self.drive.items[target].update(version="2")
+        run_id = self.ready_run()
+        self.assertIsNone(self.review_store.get_review(run_id))
+        first_failure = self.events(run_id)[-1]
+        self.assertEqual(first_failure, "DRIVE_TRANSCRIPTION_FAILED")
+        self.assertFalse(self.worker.run_one())
+        file_id, = self.drive.uploads
+        digest = sha256(_AUDIO).hexdigest()
+        retry = self.review_store.requeue_failed_drive_download
+        self.assertFalse(retry(run_id, drive_file_id="other-file", approved_sha256=digest))
+        self.assertFalse(retry(run_id, drive_file_id=file_id, approved_sha256="0" * 64))
+        self.drive.items[file_id]["sha256Checksum"] = digest
+        with ThreadPoolExecutor(2) as pool:
+            claimed = list(pool.map(lambda _: retry(run_id, drive_file_id=file_id, approved_sha256=digest), range(2)))
+        self.assertEqual(sorted(claimed), [False, True])
+        self.assertTrue(self.worker.run_one())
+        self.assertFalse(retry(run_id, drive_file_id=file_id, approved_sha256=digest))
+        self.assertFalse(self.worker.run_one())
+        self.assertEqual(self.review.detail(run_id)["status"], "WAITING")
+        self.assertEqual(self.model.payloads, [])
+        self.assertEqual(self.drive.uploads, [file_id])
+        self.assertEqual(self.events(run_id).count(first_failure), 1)
+        self.assertEqual(self.events(run_id).count("DRIVE_DOWNLOAD_RETRY_REQUESTED"), 1)
 
     def test_changed_transcript_after_confirmation_never_reaches_llm(self) -> None:
         run_id = self.ready_run()
