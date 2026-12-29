@@ -19,6 +19,7 @@ from starlette.concurrency import run_in_threadpool
 from .archive_store import ArchiveStore
 from .audio_config import enabled as audio_enabled
 from .audio_config import maximum, supported
+from .audio_previews import prepare_one as prepare_preview
 from .audio_store import AudioStore
 from .audio_ui import handle_audio
 from .audio_worker import audio_step, notify_audio
@@ -35,6 +36,7 @@ from .followup_ui import handle as handle_followup
 from .followup_worker import FollowupRunner, followup_one
 from .live_extraction import LiveExtraction, LiveExtractor, live_openai_extractor
 from .notion_api import NotionAPI
+from .progress_ui import Progress
 from .registration_worker import RegistrationRunner, notify_registration, register_one
 from .review_operations import ReviewOperations, reassign_modal
 from .review_store import Reviews
@@ -141,6 +143,7 @@ def create_app(
         ).lower() == "true":
             registration_settings = ServiceSettings.load()
     reviews = Reviews(jobs, registration_settings.target() if registration_settings else None)
+    progress = Progress(store)
     test_dm = (
         TestDM(store, settings.admin)
         if worker_enabled
@@ -218,6 +221,15 @@ def create_app(
                     )
                     or processed
                 )
+                processed = (
+                    await run_in_threadpool(
+                        prepare_preview,
+                        audio_jobs,
+                        drive_api,
+                        watcher.api if watcher else drive_api,
+                    )
+                    or processed
+                )
                 processed = await notify_audio(audio_jobs, api) or processed
         if pipeline is not None:
             processed = await extract_one(jobs, pipeline) or processed
@@ -241,7 +253,15 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
-        cycles = {"input": input_cycle, "operations": operations_cycle} if worker_enabled else {}
+        cycles = (
+            {
+                "input": input_cycle,
+                "operations": operations_cycle,
+                "progress": lambda: progress.tick(api),
+            }
+            if worker_enabled
+            else {}
+        )
         async with worker_group(cycles):
             yield
 

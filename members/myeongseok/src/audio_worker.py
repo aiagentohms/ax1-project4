@@ -9,6 +9,7 @@ from typing import Any
 
 from starlette.concurrency import run_in_threadpool
 
+from .archive_names import archive_name
 from .audio_transfer import digest_file, drive_download
 from .speech_api import validate_utterances
 from .workflow import MEMBER
@@ -53,7 +54,7 @@ def audio_step(jobs: Any, speech: Any, drive: Any, source_drive: Any) -> bool:
             drive.upload(
                 identity,
                 job["folder"],
-                "Dispatch_" + intake + "_transcript.txt",
+                archive_name(jobs.intakes.get(intake), intake, transcript=True),
                 data,
                 intake,
                 digest,
@@ -109,8 +110,10 @@ async def notify_audio(jobs: Any, slack: Any) -> bool:
     with jobs.store.connect() as db:
         db.execute("BEGIN IMMEDIATE")
         job = db.execute(
-            """SELECT * FROM audio_jobs WHERE status IN ('MAPPING','FAILED')
-            AND notified=0 AND notice_attempts<4 AND notice_due<=? LIMIT 1""",
+            """SELECT * FROM audio_jobs j WHERE status IN ('MAPPING','FAILED')
+            AND notified=0 AND notice_attempts<4 AND notice_due<=?
+            AND (j.status='FAILED' OR NOT EXISTS(SELECT 1 FROM audio_previews p WHERE p.intake=j.intake
+                AND p.status IN ('PENDING','RUNNING','RETRY'))) LIMIT 1""",
             (time.time(),),
         ).fetchone()
         if job is None:
@@ -122,7 +125,7 @@ async def notify_audio(jobs: Any, slack: Any) -> bool:
         )
     row = await run_in_threadpool(jobs.intakes.get, job["intake"])
     text = (
-        "음성 전사가 끝났습니다. 발언 예시를 보고 화자 이름을 확인해 주세요. 아직 업무를 추출·등록하지 않았습니다."
+        "음성 전사가 끝났습니다. 발언 예시와 음성 샘플로 화자 이름을 확인해 주세요. 음성 듣기는 Drive 접근 계정으로 열립니다. 아직 업무를 추출·등록하지 않았습니다."
         if job["status"] == "MAPPING"
         else "음성 처리를 중단했습니다. 서버 연결·음성 길이·작업 장부를 확인해 주세요. 자동으로 계속 재시도하지 않습니다."
     )

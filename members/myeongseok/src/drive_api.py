@@ -164,7 +164,9 @@ class DriveAPI:
         except httpx.HTTPError:
             raise DriveFailure(True) from None
 
-    def create_folder(self, identity: str) -> None:
+    def create_folder(
+        self, identity: str, *, name: str = "Dispatch 회의 전사본", parent: str | None = None
+    ) -> None:
         # https://developers.google.com/workspace/drive/api/guides/folder
         if self.metadata(identity) is None:
             self.request(
@@ -172,12 +174,15 @@ class DriveAPI:
                 "files",
                 json={
                     "id": file_id(identity),
-                    "name": "Dispatch 회의 전사본",
+                    "name": name,
                     "mimeType": FOLDER_MIME,
+                    **({"parents": [file_id(parent)]} if parent else {}),
                 },
                 conflict_ok=True,
             )
         self.check_folder(identity)
+        if parent and parent not in (self.metadata(identity) or {}).get("parents", []):
+            raise DriveFailure()
 
     def upload(
         self, identity: str, folder: str, name: str, data: bytes, intake: str, digest: str

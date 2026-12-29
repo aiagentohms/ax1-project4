@@ -36,7 +36,7 @@ def setup(tmp_path):
     )
     archives = ArchiveStore(intakes)
     jobs = AudioStore(archives)
-    details = {"attendees": ["U1"], "approver": "U1"}
+    details = {"title": "주간 회의", "attendees": ["U1"], "approver": "U1"}
     with intakes.store.connect() as db:
         db.execute(
             "UPDATE slack_intakes SET filename='test.m4a',details=? WHERE id=?",
@@ -91,6 +91,7 @@ def test_slack_audio_archives_only_after_approval_and_never_decodes_as_text(
     drive = SimpleNamespace(
         settings=SimpleNamespace(folder_id="folder1"),
         check_folder=lambda folder: None,
+        create_folder=lambda identity, **kwargs: calls.append("folder"),
         generate_id=lambda: "raw1",
     )
     slack = SimpleNamespace(call=slack_call)
@@ -101,7 +102,7 @@ def test_slack_audio_archives_only_after_approval_and_never_decodes_as_text(
             "UPDATE slack_intakes SET status='APPROVED_FOR_PROCESSING' WHERE id=?", (intake,)
         )
     assert asyncio.run(archive_one(archives, slack, drive))
-    assert calls == ["download", "upload"]
+    assert calls == ["folder", "download", "upload"]
     assert archives.intakes.get(intake)["status"] == "WAITING_TRANSCRIPTION"
     assert ExtractionStore(archives).claim() is None
 
@@ -163,6 +164,7 @@ def test_publish_replaces_canonical_transcript_but_preserves_raw(setup, monkeypa
     monkeypatch.setattr("members.myeongseok.src.audio_worker.MEMBER", tmp_path)
     assert audio_step(jobs, None, drive, None)
     assert len(calls) == 1
+    assert calls[0][2] == f"주간 회의_전사본_{intake}.txt"
     assert archives.get(intake)["drive_id"] == "transcript1"
     assert jobs.get(intake)["raw_id"] == "raw1"
     assert jobs.get(intake)["status"] == "DONE"

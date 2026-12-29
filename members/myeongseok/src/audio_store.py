@@ -7,6 +7,7 @@ import time
 from typing import Any
 from uuid import uuid4
 
+from .audio_previews import initialize
 from .speech_api import validate_utterances
 
 
@@ -28,6 +29,7 @@ class AudioStore:
                     nonce TEXT PRIMARY KEY, intake TEXT NOT NULL, actor TEXT NOT NULL,
                     view_id TEXT, expires REAL NOT NULL, consumed INTEGER NOT NULL DEFAULT 0);
             """)
+        initialize(self.store)
 
     def get(self, intake: str) -> dict[str, Any]:
         with self.store.connect() as db:

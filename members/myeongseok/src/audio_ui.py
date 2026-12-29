@@ -8,12 +8,14 @@ from typing import Any
 
 from starlette.concurrency import run_in_threadpool
 
+from .audio_previews import listing, url
 from .slack_ui import plain
 
 
 def mapping_modal(jobs: Any, intake: str, actor: str) -> dict[str, Any]:
     row, job = jobs.can_map(intake, actor)
     rows = json.loads(job["result"])
+    samples = {s["speaker"]: s for s in listing(jobs, intake)}
     attendees = set(json.loads(row["details"])["attendees"])
     options = [{"text": plain("이름 미확인"), "value": "unknown"}] + [
         {"text": plain(member["name"]), "value": member["user_id"]}
@@ -41,6 +43,35 @@ def mapping_modal(jobs: Any, intake: str, actor: str) -> dict[str, Any]:
                 ),
             }
         )
+        sample = samples.get(speaker)
+        if sample and sample["status"] == "DONE":
+            blocks.append(
+                {
+                    "type": "section",
+                    "text": plain(
+                        f"샘플 {sample['start']:.1f}~{sample['end']:.1f}초. 아래 발언의 일부입니다.\n{sample['excerpt']}"
+                    ),
+                    "accessory": {
+                        "type": "button",
+                        "action_id": f"audio_preview_{speaker}",
+                        "text": plain("음성 듣기"),
+                        "url": url(sample),
+                    },
+                }
+            )
+        else:
+            blocks.append(
+                {
+                    "type": "context",
+                    "elements": [
+                        plain(
+                            "음성 샘플 준비 중입니다. 나중에 화면을 다시 열거나 텍스트로 확인하세요."
+                            if not sample or sample["status"] != "FAILED"
+                            else "샘플을 만들지 못했습니다. 위 텍스트로 확인하거나 이름 미확인을 선택하세요."
+                        )
+                    ],
+                }
+            )
         blocks.append(
             {
                 "type": "input",
