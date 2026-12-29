@@ -5,7 +5,7 @@ import pytest
 from slack_sdk.errors import SlackApiError
 
 from meeting_note_agent import slack_view as view
-from meeting_note_agent.people import find, guess, is_label, norm, search
+from meeting_note_agent.people import find, guess, is_label, norm, place, search
 
 from test_slack import BOSS, MEMBER, World, pick
 
@@ -30,6 +30,13 @@ def test_search_finds_people_the_way_they_are_typed():
     assert ids(search("@", ALL)) == ids(ALL) and search("없는이름", ALL) == []
     #: 이름이 친 글자로 시작하는 사람이 앞에 온다.
     assert ids(search("민", [person("U8", "강민"), person("U9", "민서")])) == ["U9", "U8"]
+
+
+def test_first_consonants_are_enough():
+    assert [place(q, "이영민") for q in ("ㅇㅇㅁ", "ㅇㅁ", "영ㅁ", "@ㅇㅇ", "ㅇㅎ", "ㅏ", "이영민ㄱ")] == [0, 1, 1, 0, -1, -1, -1]
+    #: 입력기가 ㄱㅅ 을 ㄳ 으로 묶어도 찾고, 영문은 전처럼 찾는다. 짝자음은 서로 다른 글자다.
+    assert place("ㄳ", "김수진") == 0 and place("nd", "Andy") == 1 and place("ㄱ", "까치") == -1 and place("ㄲ", "까치") == 0
+    assert ids(search("ㅇㅁ", ALL)) == ["U1"] and ids(search("ㄱㅁㅅ", ALL)) == ["U2", "U3"] and ids(search("ㅁㅋ", ALL)) == ["U1"]
 
 
 def test_only_a_sure_match_is_filled_in():
@@ -115,6 +122,7 @@ def test_window_fills_only_sure_people(world):
     assert "2명" in hint(1) and "비슷한 사람: @김민수, @김민수" in hint(2) and "예산은 제가" in hint(3)
     #: "화자 4" 만 이름을 적는 칸이 있고, 비워 두면 Slack 이 창을 내보내지 않는다. 전사본에 있는 이름은 다시 묻지 않는다.
     assert blocks["name:3"]["optional"] is False and "name:0" not in blocks
+    assert blocks["name:3"]["element"]["type"] == "external_select" and blocks["name:3"]["element"]["min_query_length"] == 0
     #: 멤버 ID 는 값에만 있고 읽는 글에는 없다.
     assert "U0LEE" not in json.dumps([b.get("hint") for b in blocks.values()])
 
@@ -126,7 +134,7 @@ def test_labels_become_names_and_split_speakers_merge(world, maker):
     world.upload()
     run_id = world.last_button("open_accept")
     who = {"who:0": pick("U0LEE"), "who:1": pick("U0KIM1"), "who:2": pick("U0LEE"), "who:3": pick("U0KIM2"), "who:4": pick("외부")}
-    named = lambda *names: {f"name:{n}": {"value": name} for n, name in enumerate(names)}
+    named = lambda *names: {f"name:{n}": pick(name) for n, name in enumerate(names)}
     #: Slack 에서 골랐어도 이름은 적어야 한다. 비면 Slack 의 이름을 말없이 쓰지 않는다.
     assert list(accept(world, **who)) == [f"name:{n}" for n in range(5)]
     assert list(accept(world, **who, **named("영민", "김민수", "영민", "김민수", "화자 5"))) == ["name:4"]
@@ -142,6 +150,40 @@ def test_labels_become_names_and_split_speakers_merge(world, maker):
     assert got["contacts"] == {"영민": "U0LEE", "김민수": "U0KIM1", "김민수 (디자인)": "U0KIM2", "최하나": "외부"} and got["links"] == {}
     #: 올린 원본은 바꾸지 않는다.
     assert "화자 1:" in world.store.get_intake(run_id)["content"]
+
+
+def test_registered_names_are_offered_newest_first(world):
+    def meet(title, *rows, end="approve"):
+        world.content = "\n".join(f"화자 {n}: {title} {n}" for n in [*range(1, len(rows) + 1)] * 40).encode()
+        world.upload()
+        picks = {f"{kind}:{n}": pick(v) for n, row in enumerate(rows) for kind, v in zip(("name", "who"), row)}
+        assert accept(world, title=title, **picks) == {}
+        if end:
+            world.click(end, world.last_button(end), checks=range(9))
+
+    def names(typed="", block_id="name:0", **picked):
+        body = {"type": "block_suggestion", "user": {"id": BOSS}, "action_id": "v", "block_id": block_id, "value": typed}
+        view_ = {"type": "modal", "state": {"values": {k.replace("_", ":"): {"v": pick(v)} for k, v in picked.items()}}}
+        return [(o["text"]["text"], o["value"]) for o in json.loads(world.send(body | {"view": view_}).body).get("options", [])]
+
+    #: 처음에는 목록이 비어 있고, 이름을 치면 새 이름으로 고를 수 있다. 찾는 중인 자음과 "화자 2" 는 이름으로 권하지 않는다.
+    assert names() == [] and names("@홍 나래") == [("새 이름: 홍 나래", "홍 나래")]
+    assert names("ㅎㄴ") == names("홍ㄴ") == names("화자 2") == []
+
+    meet("첫 회의", ("영민", "U0LEE"), ("김민수", "U0KIM1"))
+    meet("둘째 회의", ("최하나", "외부"), ("영민", "U0LEE"), ("박지은", view.NO_SLACK))
+    #: 등록이 끝나지 않은 회의의 이름은 나오지 않는다.
+    meet("셋째 회의", ("정다은", "외부"), end=None)
+    every = [("최하나 · 외부", "최하나"), ("영민 · @Andy", "영민"), ("박지은", "박지은"), ("김민수 · @김민수", "김민수")]
+    assert names() == every
+    #: 자음으로도, 이어진 Slack 사람의 이름으로도 찾는다. 목록에 있는 이름은 새 이름으로 또 권하지 않는다.
+    assert names("ㅇㅁ") == names("영민") == every[1:2] and names("andy") == [every[1], ("새 이름: andy", "andy")]
+    #: 이 창에서 다른 화자에게 정한 이름이 먼저다. 이 화자의 Slack 사람을 골라 두었으면 그 사람의 이름이 맨 앞이다.
+    assert names(name_1="홍나래", who_1="U0LEE") == [("홍나래 · @Andy", "홍나래"), *every]
+    assert names(who_0="U0KIM1", name_0="영민") == [every[3], *every[:3]]
+    #: 창의 값이 오지 않아도 목록은 나온다.
+    assert options(world, "ㅇㅁ", "name:0")[0]["value"] == "영민"
+    assert len(view.name_options("name:0", "", {}, {f"이름{n}": None for n in range(150)}, [])) == 99
 
 
 def test_names_in_the_transcript_stay_as_they_are(world):

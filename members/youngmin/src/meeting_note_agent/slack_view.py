@@ -1,11 +1,13 @@
 """Slack 화면: 메시지와 창의 모양(Block Kit)을 만들고, 창에 적힌 값을 읽는다. Slack 을 부르지 않는다."""
 from __future__ import annotations
 
+import re
+import unicodedata
 from datetime import date
 from typing import Callable
 
 from .papers import folder_name
-from .people import find, guess, is_label, search
+from .people import find, guess, is_label, place, search
 
 MAX_MODAL_BLOCKS = 100
 MAX_OPTIONS = 10
@@ -14,6 +16,8 @@ MAX_CHECKS = 15
 MAX_MESSAGE_BLOCKS = 50
 MAX_ELEMENTS = 25
 MAX_OPTION_TEXT = 75
+MAX_CHOICES = 100
+MAX_NAME = 30
 MAX_TEAM = 20
 MAX_LEFT = 10
 MAX_HOME = 70
@@ -217,7 +221,7 @@ def intake_modal(run_id: str, title: str, day: str, utterances: list[dict], peop
     if len(names) * 4 + 8 > MAX_MODAL_BLOCKS:
         voices = None
     blocks = [
-        _section("전사본에서 말한 사람이 채널의 누구인지 골라 주세요. 칸을 누르고 `@이름` 이나 이름을 치면 찾아집니다.\n회의록과 할 일에는 *전사본의 이름* 을, `화자 1` 같은 번호면 *여기에 적은 이름* 을 씁니다. 고른 Slack 사람은 알림을 보내는 데만 씁니다."),
+        _section("전사본에서 말한 사람이 채널의 누구인지 골라 주세요. 칸을 누르고 `@이름` 이나 이름을 치면 찾아집니다.\n회의록과 할 일에는 *전사본의 이름* 을, `화자 1` 같은 번호면 *여기에서 정한 이름* 을 씁니다. 고른 Slack 사람은 알림을 보내는 데만 씁니다."),
         _input("title", "회의 제목", {**_text(title[:150]), "max_length": 150}, "회의한 날을 앞에 붙인 `2026-12-29 제목` 이 채널에 올리는 회의록 · Notion 회의록 · Drive 폴더의 이름이 됩니다."),
         _input("date", "회의한 날", {"type": "datepicker", "initial_date": day}, "“다음 주 목요일” 같은 기한을 이 날짜로 계산합니다."),
     ]
@@ -231,7 +235,7 @@ def intake_modal(run_id: str, title: str, day: str, utterances: list[dict], peop
             blocks.append({**_section(f"🔊 *{name}* 의 목소리"), "accessory": _button("listen", "▶ 듣기", str(n), url=link)})
         blocks.append(_input(f"who:{n}", name, _search("이름으로 찾기", initial_option=_choice(picked, by_id) if picked else None), _who_hint(name, utterances, people, picked)))
         if is_label(name):
-            blocks.append(_input(f"name:{n}", f"{name} 의 이름", {**_text(), "max_length": 30}, "회의록과 할 일에 이 이름으로 적습니다. Slack 의 이름과 달라도 됩니다."))
+            blocks.append(_input(f"name:{n}", f"{name} 의 이름", _search("고르거나 새 이름 치기"), "회의록과 할 일에 이 이름으로 적습니다. 전에 등록한 이름은 목록에서 고르고, 처음이면 이름을 치고 `새 이름` 을 고릅니다. `ㅇㅁ` 처럼 자음만 쳐도 찾아집니다."))
         role = roles.get(name) or (person or {}).get("title", "")
         blocks.append(_input(f"role:{n}", f"{name} 의 역할", {**_text(role[:75]), "max_length": 75}, optional=True))
     spoke = [{"text": _plain(name[:75]), "value": str(n)} for n, name in enumerate(names)]
@@ -246,7 +250,7 @@ def intake_modal(run_id: str, title: str, day: str, utterances: list[dict], peop
 
 
 def _search(placeholder: str, many: bool = False, **extra) -> dict:
-    """치는 대로 봇에게 물어 찾는 칸. 선택지는 who_options 가 준다."""
+    """치는 대로 봇에게 물어 찾는 칸. 선택지는 who_options 와 name_options 가 준다."""
     #: min_query_length 를 0 으로 두어 치기 전에도 목록을 보인다 (기본값은 3글자).
     #: https://docs.slack.dev/reference/block-kit/block-elements/select-menu-element
     element = {"type": "multi_external_select" if many else "external_select", "placeholder": _plain(placeholder), "min_query_length": 0}
@@ -268,7 +272,32 @@ def who_options(block_id: str, query: str, people: list[dict]) -> list[dict]:
     by_id = {p["id"]: p for p in people}
     #: 말한 사람의 칸에는 채널에 없는 사람도 고를 수 있게 둘을 늘 뒤에 붙인다.
     rest = [OUTSIDE, NO_SLACK] if block_id.startswith("who:") else []
-    return [_choice(v, by_id) for v in [p["id"] for p in search(query, people)][:100 - len(rest)] + rest]
+    return [_choice(v, by_id) for v in [p["id"] for p in search(query, people)][:MAX_CHOICES - len(rest)] + rest]
+
+
+def name_options(block_id: str, query: str, values: dict, known: dict[str, str | None], people: list[dict]) -> list[dict]:
+    """"화자 1 의 이름" 칸의 선택지: 이 창에서 이미 정한 이름 → 전에 등록한 이름(최근 것부터) → 친 글자를 새 이름으로.
+
+    known 은 store.known_names, values 는 지금 창에 골라 둔 값이다.
+    """
+    #: 창의 값이 이 요청에 함께 온다고 문서에 적혀 있지는 않다 (예시에만 빈 칸으로 있다). 오지 않으면 전에 등록한 이름만 보인다.
+    now = {b: picked[0] for b in values if b.startswith(("name:", "who:")) and "v" in values[b] and (picked := _picked(values, b))}
+    here = {name: now.get(b.replace("name:", "who:")) for b, name in now.items() if b.startswith("name:") and b != block_id}
+    by_id, hits = {p["id"]: p for p in people}, {p["id"] for p in search(query, people)}
+    #: 이름으로도, 그 이름에 이어진 Slack 사람으로도 찾는다.
+    rows = [(name, who) for name, who in {**here, **{n: w for n, w in known.items() if n not in here}}.items() if place(query, name) >= 0 or who in hits]
+    #: 이 화자의 Slack 사람을 이미 골랐으면 그 사람의 이름을 맨 앞에 둔다. 나머지의 순서는 그대로다.
+    if (mine := now.get(block_id.replace("name:", "who:"))) in by_id:
+        rows.sort(key=lambda row: row[1] != mine)
+    options = []
+    for name, who in rows[:MAX_CHOICES - 1]:
+        note = f"@{by_id[who]['shown']}" if who in by_id else OUTSIDE if who == OUTSIDE else ""
+        options.append({"text": _plain((f"{name} · {note}" if note else name)[:MAX_OPTION_TEXT]), "value": name[:150]})
+    new = " ".join(unicodedata.normalize("NFC", query).split()).lstrip("@")[:MAX_NAME]
+    #: 자음이나 모음만 있는 글자가 남아 있으면 찾는 중이거나 덜 친 것이라 이름으로 권하지 않는다.
+    if new and new not in dict(rows) and not is_label(new) and not re.search("[ㄱ-ㅣ]", new):
+        options.append({"text": _plain(f"새 이름: {new}"), "value": new})
+    return options
 
 
 def _who_hint(name: str, utterances: list[dict], people: list[dict], picked: str | None) -> str | None:
@@ -324,15 +353,15 @@ def read_intake(values: dict, spoke: list[str], people: list[dict]) -> tuple[dic
         if not picked or not (picked[0] in by_id or picked[0] in (OUTSIDE, NO_SLACK)):
             errors[f"who:{n}"] = "누구인지 골라 주세요. 채널에 없으면 `외부` 나 `Slack 을 쓰지 않음` 을 고릅니다."
             continue
-        #: 이름의 기준은 전사본과 이 창에 적은 것이다. Slack 에 등록된 이름으로 바꾸지 않는다 (D-072).
-        said = _value(values, f"name:{n}") if is_label(name) else name
+        #: 이름의 기준은 전사본과 이 창에서 정한 것이다. Slack 에 등록된 이름으로 바꾸지 않는다 (D-072).
+        said = next(iter(_picked(values, f"name:{n}")), "") if is_label(name) else name
         if not said or is_label(said):
-            errors[f"name:{n}"] = "회의록에 적을 이름을 적어 주세요."
+            errors[f"name:{n}"] = "회의록에 적을 이름을 고르거나 새로 적어 주세요."
             continue
         person = by_id.get(picked[0])
         if person and first.setdefault(picked[0], said) != said:
             if is_label(name):
-                errors[f"name:{n}"] = f"위에서 같은 사람을 `{first[picked[0]]}` 이라고 적었습니다. 이름을 똑같이 적거나 다른 사람을 골라 주세요."
+                errors[f"name:{n}"] = f"위에서 같은 사람을 `{first[picked[0]]}` 이라고 정했습니다. 같은 이름을 고르거나 다른 사람을 골라 주세요."
                 continue
             said = first[picked[0]]
         final = settle(said, picked[0])
