@@ -1,4 +1,4 @@
-"""OpenAI 를 불러 추출 결과를 받는다. 검증, 제한된 재시도, 호출 기록까지 여기서 끝낸다."""
+"""OpenAI 를 불러 정해 둔 모양의 답을 받는다. 검증, 제한된 재시도, 호출 기록까지 여기서 끝낸다."""
 #: ──────────────────────────────────────────────────────────────────────
 #: 읽는 순서 6/9 — llm.py
 #: 이 파일이 지키는 것은 발제 시험 T3 의 뒷부분이다:
@@ -18,9 +18,10 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
+from typing import Callable
 
 import openai
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from . import config
 from .prompt import SYSTEM_PROMPT, build_user_message
@@ -40,9 +41,9 @@ _RETRYABLE = (openai.APIConnectionError, openai.RateLimitError, openai.InternalS
 
 @dataclass
 class LLMResult:
-    """추출 한 번(재시도 포함)의 결과."""
+    """물음 하나(재시도 포함)의 결과."""
 
-    #: 검증을 통과한 추출 결과를 dict 로 담는다. 끝까지 실패하면 None 이다.
+    #: 검증을 통과한 답을 dict 로 담는다. 끝까지 실패하면 None 이다.
     extraction: dict | None = None
     #: 요청마다 한 줄. usage.py 의 usage_row 가 만든다.
     usage: list[dict] = field(default_factory=list)
@@ -67,7 +68,31 @@ def extract(
     client: openai.OpenAI | None = None,
     sleep=time.sleep,
 ) -> LLMResult:
-    """전사본에서 할 일, 결정, 미결을 뽑는다. 최대 1 + LLM_MAX_RETRIES 번 호출한다."""
+    """전사본에서 할 일, 결정, 미결을 뽑는다."""
+    #: context 로 전사본 줄 수를 넘긴다 → schemas.py 의 _check_lines 가 줄 번호 범위를 본다.
+    return ask(
+        STEP,
+        SYSTEM_PROMPT,
+        build_user_message(meeting, utterances, absent_recipients),
+        ("meeting_extraction", extraction_json_schema()),
+        lambda text: Extraction.model_validate_json(text, context={"n_lines": len(utterances)}),
+        client=client,
+        sleep=sleep,
+    )
+
+
+def ask(
+    step: str,
+    instructions: str,
+    base_message: str,
+    shape: tuple[str, dict],
+    parse: Callable[[str], BaseModel],
+    *,
+    client: openai.OpenAI | None = None,
+    sleep=time.sleep,
+) -> LLMResult:
+    """shape(이름, JSON 스키마)의 답을 받아 parse 로 검증한다. 최대 1 + LLM_MAX_RETRIES 번 호출한다."""
+    #: 추출(위의 extract)과, 녹음 평가의 이름 붙이기(naming.py)가 함께 쓴다. 재시도와 비용 세는 법이 한 곳에만 있게 하려는 것이다.
     #: client 와 sleep 을 인자로 받는 이유는 시험 때문이다.
     #: tests/test_llm.py 가 가짜 client 를 넣어 "검증 실패 → 재시도" 를 API 호출 없이, 기다림 없이 확인한다.
     #: 서비스 코드는 둘 다 넘기지 않고 기본값을 쓴다.
@@ -79,7 +104,6 @@ def extract(
 
     model = config.OPENAI_MODEL
     result = LLMResult()
-    base_message = build_user_message(meeting, utterances, absent_recipients)
     message = base_message
 
     for attempt in range(1, config.LLM_MAX_RETRIES + 2):
@@ -90,20 +114,20 @@ def extract(
             sleep(2 ** (attempt - 1))
         try:
             #: Responses API 호출.
-            #:   instructions : 모든 회의에 같은 규칙 (prompt.py 의 SYSTEM_PROMPT)
+            #:   instructions : 모든 회의에 같은 규칙 (추출이면 prompt.py 의 SYSTEM_PROMPT)
             #:   input        : 이 회의의 정보와 전사본
             #:   text.format  : Structured Outputs. strict=True 면 모델 출력이 이 JSON 스키마를 따른다
             #:   store=False  : 요청과 응답을 OpenAI 쪽에 보관하지 않는다. 실제 회의 내용이 들어갈 자리라서 끈다
             response = client.responses.create(
                 model=model,
-                instructions=SYSTEM_PROMPT,
+                instructions=instructions,
                 input=message,
                 reasoning={"effort": config.OPENAI_REASONING_EFFORT},
                 text={
                     "format": {
                         "type": "json_schema",
-                        "name": "meeting_extraction",
-                        "schema": extraction_json_schema(),
+                        "name": shape[0],
+                        "schema": shape[1],
                         "strict": True,
                     }
                 },
@@ -115,12 +139,12 @@ def extract(
             #: 오류 "글" 은 기록하지 않고 종류와 상태 코드만 적는다. 오류 글에는 요청 내용이나
             #: 키의 일부가 섞여 나올 수 있다 (팀 규칙: 키를 로그에 넣지 않는다).
             code = getattr(e, "status_code", None)
-            result.usage.append(usage_row(STEP, model, "error"))
+            result.usage.append(usage_row(step, model, "error"))
             result.errors.append(f"{attempt}번째 호출: 응답 없음 ({type(e).__name__}{f' {code}' if code else ''})")
             continue
         except openai.APIStatusError as e:
             #: 400 · 401 · 403 · 404 등. 다시 보내도 같은 결과라 바로 끝낸다.
-            result.usage.append(usage_row(STEP, model, "error"))
+            result.usage.append(usage_row(step, model, "error"))
             result.errors.append(f"{attempt}번째 호출: 요청 거부 ({type(e).__name__} {e.status_code}) — 재시도하지 않음")
             return result
 
@@ -143,12 +167,11 @@ def extract(
             if response.status != "completed":
                 raise ValueError(f"응답이 끝나지 않음 (status={response.status})")
             #: output_text 는 모델이 낸 글 전체다. 거절(refusal)했다면 빈 글이 와서 아래 검증에서 걸린다.
-            #: context 로 전사본 줄 수를 넘긴다 → schemas.py 의 _check_lines 가 줄 번호 범위를 본다.
-            parsed = Extraction.model_validate_json(response.output_text, context={"n_lines": len(utterances)})
+            parsed = parse(response.output_text)
         except (ValidationError, ValueError) as e:
             #: 응답은 받았지만 쓸 수 없다 → type=invalid. 토큰과 비용은 그대로 센다.
             summary = _validation_summary(e) if isinstance(e, ValidationError) else str(e)
-            result.usage.append(usage_row(STEP, model, "invalid", input_tokens=tokens_in, output_tokens=tokens_out, cost=cost))
+            result.usage.append(usage_row(step, model, "invalid", input_tokens=tokens_in, output_tokens=tokens_out, cost=cost))
             result.errors.append(f"{attempt}번째 호출: 출력 검증 실패 ({summary})")
             #: 다음 시도에는 무엇이 틀렸는지 붙여서 묻는다. 같은 입력을 그대로 다시 보내는 것보다 고쳐질 가능성이 높다.
             message = f"{base_message}\n\n# 앞선 출력이 검증에 실패했습니다\n{summary}\n같은 실수를 고쳐서 다시 내 주세요."
@@ -156,7 +179,7 @@ def extract(
 
         #: 검증 통과. 첫 시도면 ok, 재시도였으면 retry.
         result.usage.append(
-            usage_row(STEP, model, "ok" if attempt == 1 else "retry", input_tokens=tokens_in, output_tokens=tokens_out, cost=cost)
+            usage_row(step, model, "ok" if attempt == 1 else "retry", input_tokens=tokens_in, output_tokens=tokens_out, cost=cost)
         )
         result.extraction = parsed.model_dump()
         return result

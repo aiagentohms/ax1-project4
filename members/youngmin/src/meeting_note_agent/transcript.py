@@ -55,12 +55,15 @@ def parse_transcript(text: str) -> tuple[list[Utterance], int]:
     return utterances, unread
 
 
+def load_meeting(meeting_id: str) -> Meeting:
+    """평가셋 회의의 정보만. 여는 파일: input.json"""
+    return json.loads((EVAL_SET_DIR / meeting_id / "input.json").read_text(encoding="utf-8"))
+
+
 def load_eval_meeting(meeting_id: str) -> tuple[Meeting, list[Utterance]]:
     """평가셋 회의 하나를 읽기 여는 파일: input.json, script.md"""
-    folder = EVAL_SET_DIR / meeting_id
-    meeting: Meeting = json.loads((folder / "input.json").read_text(encoding="utf-8"))
-    utterances, _ = parse_transcript((folder / "script.md").read_text(encoding="utf-8"))
-    return meeting, utterances
+    utterances, _ = parse_transcript((EVAL_SET_DIR / meeting_id / "script.md").read_text(encoding="utf-8"))
+    return load_meeting(meeting_id), utterances
 
 
 def numbered_transcript(utterances: list[Utterance]) -> str:
