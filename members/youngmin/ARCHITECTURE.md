@@ -40,7 +40,7 @@
 | `gdrive` | 접수한 파일의 원본을 봇이 만든 폴더에 한 번만 넣는다. 앱만 보는 표시(회의 키)로 먼저 찾는다 | 등록하지 않는다. 대장에 적지 않는다. 지우거나 공유하지 않는다 |
 | `slack_notice` | 담당자와 승인자에게 DM 을 보내고, 보낸 DM 을 지금의 체크 상태로 다시 그린다. 다시 알리는 DM 을 보낸다. 현황판 캔버스를 만들고 고치고 잠근다 | 갔는지 모르는 알림을 다시 보내지 않는다. DM 과 캔버스를 읽지 않는다 |
 | `google_login` | 구글 로그인 한 번 → `.env` 의 갱신 토큰 (따로 도는 도구) | 토큰을 화면에 찍지 않는다 |
-| `store` | SQLite 표(`runs` · `drafts` · `presses` · `events` · `intakes` · `ledger` · `calendars` · `calendar_makers` · `archives` · `checks` · `canvases` · `reminders` · `changes`), 조건부 상태 변경, 누름 판정과 기록 | 그래프와 LLM 을 모른다 |
+| `store` | SQLite 표(`runs` · `drafts` · `presses` · `events` · `intakes` · `ledger` · `calendars` · `calendar_makers` · `archives` · `checks` · `canvases` · `reminders` · `changes` · `recordings`), 조건부 상태 변경, 누름 판정과 기록 | 그래프와 LLM 을 모른다 |
 | `audit` | 감사 기록 파일에 한 줄씩 덧붙이고, 실행 하나의 기록을 화면에 보이고, 기계가 일한 시간을 셈한다. 사람과 외부 객체의 ID 를 끝 네 자리로 줄인다 | 있는 줄을 고치거나 지우지 않는다. 실행을 잇거나 막는 데 쓰이지 않는다. 기록하지 못해도 일을 멈추지 않는다 |
 | `approval` | 그래프와 저장소를 묶는다: 시작(원본 보관 → 초안), 결정, 멈춘 자리에서 잇기. 등록한 뒤의 지금 할 일(`current`)을 내준다 | 누가 어떤 화면에서 눌렀는지 모른다 |
 | `followup` | 완료 보고: 체크를 받아도 되는지 보고 저장소에 적은 뒤, 그 할 일이 보이는 DM 들과 Notion 줄을 저장소에 맞춘다. 못 옮긴 것은 다음에 마저 옮긴다. 다시 알리기: 승인자가 누르면 그 사람에게, 60일이 지나면 스스로 열린 일을 새 DM 으로 보낸다. 고치기: 승인자가 바꾼 담당자 · 기한 · 취소를 저장소에 적고, 바뀐 사람에게 알리고, DM · 현황판 · Notion · 캘린더를 맞춘다 | 스스로 완료 처리하지 않는다. 갔는지 모르는 알림을 다시 보내지 않는다. DM 과 Notion 의 값을 읽지 않는다. 승인된 초안을 고치지 않는다. 완료했다고 캘린더를 건드리지 않는다 |
@@ -48,6 +48,7 @@
 | `people` | 채널 참여자를 읽고, 전사본의 이름과 맞는 사람을 찾는다: 검색, 미리 채울 만큼 확실한지, 초안에서 부를 이름 | 누구인지 스스로 정하지 않는다. 확실하지 않으면 비워 두고 사람이 고른다 |
 | `stt` | 전사 서비스의 약속(`Transcriber`), 설정에 적힌 서비스 고르기, 끝날 때까지 묻기, 받은 말을 `[시작 시각] 화자 1: 말` 로 바꾸기 | 어느 회사의 서비스인지 모른다. 누가 말했는지 짐작하지 않는다 |
 | `rtzr` | 리턴제로에 녹음을 맡기고 결과를 받는다 | 맡기다 답을 못 받아도 다시 맡기지 않는다. 녹음의 원래 파일 이름을 보내지 않는다 |
+| `recorder` | 녹음 하나의 받아쓰기: 시작, 맡기고 기다리기, 받은 글 저장, 꺼졌다 켰을 때 잇기, 끝난 녹음 사본 지우기. 따로 도는 스레드에서 돈다 | Slack 을 모른다. 상태가 바뀌면 `slack_door` 가 끼워 준 함수를 부른다. 맡겨졌는지 모르는 녹음을 스스로 다시 맡기지 않는다 |
 | `stt_run` | 녹음 파일 하나를 터미널에서 받아쓴다 (따로 도는 도구) | Slack 과 저장소를 쓰지 않는다. 초안을 만들지 않는다 |
 | `slack_view` | Slack 메시지와 창의 모양을 만들고, 창에 적힌 값을 읽는다 | Slack 과 저장소를 부르지 않는다 |
 | `slack_door` | Slack 문(두 번째 문): 파일 올림 · 버튼 · 창 제출을 받고, 저장소의 상태를 Slack 에 그린다. 때마다 하는 일(현황판, 60일 알림)을 10분마다 부른다. 켤 때 실제 도구와 연습 도구 가운데 하나를 고른다 (`--dry`) | 받아들일지 스스로 판단하지 않는다 (`store.press`). 등록하지 않는다 |
@@ -89,7 +90,7 @@ flowchart LR
 ```
 *도구는 문이 골라 넣는다. 그래프와 등록은 도구를 모르므로, 가짜를 진짜로 바꿔도 그 둘은 바뀌지 않는다.*
 
-그림에서 뺀 것: `slack_door` 와 `slack_view` 는 `people` 을 쓴다. `slack_door` 는 `followup` 과 `board` 도 쓰고, 그 둘은 `approval` 과 `registration` 을 쓴다. `board` 는 `slack_view` 에서 말 하나(`외부`)도 가져온다. `followup` 은 `board` 를 모르고, `slack_door` 가 다시 그리는 함수를 끼워 준다. `scenario_run` 은 `slack_door` 를 켜고, 판정하느라 `approval` · `registration` · `audit` · `gcal` · `llm` 도 직접 쓴다. `gdrive` 는 `gcal` 의 구글 로그인을 함께 쓰고, `gcal` 은 `store` 에 캘린더 ID 를 적고, `slack_notice` 는 `slack_view` 로 글을 만들고, `google_login` 은 `gcal` 과 `web` 을 쓴다. 녹음 쪽도 뺐다: `stt_run` → `stt` → `rtzr` → `web`. 아직 `slack_door` 와 이어지지 않았다.
+그림에서 뺀 것: `slack_door` 와 `slack_view` 는 `people` 을 쓴다. `slack_door` 는 `followup` 과 `board` 도 쓰고, 그 둘은 `approval` 과 `registration` 을 쓴다. `board` 는 `slack_view` 에서 말 하나(`외부`)도 가져온다. `followup` 은 `board` 를 모르고, `slack_door` 가 다시 그리는 함수를 끼워 준다. `scenario_run` 은 `slack_door` 를 켜고, 판정하느라 `approval` · `registration` · `audit` · `gcal` · `llm` 도 직접 쓴다. `gdrive` 는 `gcal` 의 구글 로그인을 함께 쓰고, `gcal` 은 `store` 에 캘린더 ID 를 적고, `slack_notice` 는 `slack_view` 로 글을 만들고, `google_login` 은 `gcal` 과 `web` 을 쓴다. 녹음 쪽도 뺐다: `slack_door` → `recorder` → `stt` → `rtzr` → `web`, 그리고 `stt_run` → `stt`. `recorder` 는 `store` 와 `registration` (바깥 호출의 기록과 오류 이름) 도 쓰고, `slack_door` 는 `stt` 에서 서비스를 고르고 파일을 받을 수 있는지 묻는다.
 
 지켜야 하는 것은 여섯이다. 지금은 검사가 없고 약속뿐이다 (DECISIONS.md O-11).
 
@@ -139,7 +140,7 @@ flowchart LR
 
 ## 앞으로 올 구조 (방향만)
 
-- **녹음 받기**: Slack 에 올라온 녹음 → [받아쓰기 시작] → `stt` → 지금의 접수 창. 그 뒤는 전사본을 올렸을 때와 같은 길이다 (D-060). 이어서 Drive 큰 파일 올리기와 `전사본/` 저장, 녹음 평가 실행이 온다.
+- **녹음 받기**: 연습(`--dry`)에서는 녹음을 받아 승인까지 간다 (D-062). 다음은 Drive 큰 파일 올리기와 `전사본/` 저장이고, 그것이 생기면 실제 봇도 녹음을 받는다. 그다음이 녹음 평가 실행이다.
 - **키**: 이벤트 키(같은 이벤트 재수신), 회의 키(같은 내용의 파일, 진행 중인 실행), 항목 키(이 객체를 이미 만들었는가)가 모두 있다.
 - **등록 순서**: 쓰기 전 확인 → Notion 회의록 → Notion 할 일 → Calendar → Slack 알림 → 결과 조회 → Drive 전사본 (녹음으로 들어온 회의만. 아직 없음). 전사본은 등록이 끝난 뒤에 넣으므로 되돌릴 일이 없고, 넣지 못하면 알리기만 한다 (D-060).
 - **기준과 사본**: 할 일 상태의 기준은 시스템 저장소다. Slack 메시지 · 캔버스 · Notion 할 일 DB 는 저장소를 보고 그리는 사본이다.
