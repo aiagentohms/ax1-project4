@@ -267,6 +267,9 @@ class FollowUp:
         changed = bool(asked_by and not asked_run)
         meetings, checks = [], {}
         for run_id in dict.fromkeys(k.split(":")[0] for k in keys):
+            #: 여러 회의의 일을 모은 DM 에 그 뒤로 현황에서 뺀 회의가 있으면, 다시 그릴 때 그 회의만 빠진다.
+            if not self._ids(run_id):
+                continue
             state = self.service.current(run_id)
             contacts = state.get("contacts") or {}
             items = [_to(user, state, i) for key, i in self._items(run_id, state).items() if key in keys]
@@ -328,6 +331,11 @@ class FollowUp:
         return self.store.changes(key.split(":")[0]).get(key, {}).get("change_id", 0)
 
     def _ids(self, run_id: str) -> dict[str, str]:
+        """항목 키 → 밖에 등록된 것의 ID. 현황에서 뺀 회의는 등록이 없는 것처럼 비어 있다."""
+        #: 체크 · 고치기 · 다시 알리기가 모두 여기서 기록을 찾는다. 비어 있으면 옛 DM 의 버튼을 눌러도 아무 일도 하지 않는다.
+        run = self.store.get_run(run_id)
+        if not run or run["hidden_at"]:
+            return {}
         return {r["item_key"]: r["external_id"] for r in self.store.ledger(run_id) if r["state"] == "done"}
 
     def _name(self, run_id: str, user: str) -> str:
