@@ -1,5 +1,13 @@
 # 정기 — 회의 접수와 승인된 업무 배정
 
+## 로컬 Langfuse (1·2단계, Windows Docker Desktop)
+
+`members/jeonggi`에서 `src`를 PYTHONPATH에 추가하고 `python -m jeonggi_workflow.langfuse_local up`을 실행한다. 상태 확인은 `up` 대신 `status`, 볼륨을 유지한 중지는 `stop`이다. 재부팅 후에는 수동으로 시작한다. `desktop-linux`에서 웹만 http://127.0.0.1:3000 으로 공개한다. 터널에 연결하지 않는다.
+
+첫 기동 시 `%LOCALAPPDATA%\JeonggiLangfuse\.env`에 서버 전용 키를 생성한다. 기존 파일을 덮어쓰지 않는다. 볼륨과 별도로 안전하게 백업하고 유실 시 재기동 전에 복원한다. 앱 설정과 별개이며 프로젝트 생성이나 회의 데이터 전송은 하지 않는다.
+
+관측을 승인한 경우에만 `%LOCALAPPDATA%\JeonggiLangfuse\client\.env`에 프로젝트 ID, 비밀 키, 로컬 주소를 설정한다. 비공개 Slack 실행기에서 설정 후 최초 관측 시작 이후 승인된 접수만 대상으로 한다. 설정 파일이 없으면 관측 없이 처리한다. 과거 회의를 재처리하지 않는다. 서버 상태와 빈 OTLP 요청 성공만으로는 실제 기록 저장을 확인할 수 없다.
+
 ## Google Calendar 읽기 점검
 
 저장소 밖 Calendar 전용 `.env`의 `CALENDAR_CLIENT_ID`, `CALENDAR_CLIENT_SECRET`, `CALENDAR_REFRESH_TOKEN`을 사용합니다. 기존 인증을 덮어쓰지 않습니다.

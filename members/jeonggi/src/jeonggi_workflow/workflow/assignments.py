@@ -9,6 +9,7 @@ import re
 from typing import Any
 
 from ..storage.assignments import AssignmentStore
+from ..observation import measured
 from . import assignment_views as ui
 from .slack_intake import CallbackResult, _error, _object, _value
 
@@ -201,24 +202,29 @@ class Assignments:
             channel = self.api.member_dm(plan["member"])
             if plan["calendar"] and plan["calendar"] != self._calendar():
                 raise ValueError
-            undo.append(self.notion.change_assignment(plan["page"], plan["key"], plan["owner"], plan["due"]))
+            with measured(job['run_id'], 'notion.assignment'):
+                undo.append(self.notion.change_assignment(plan["page"], plan["key"], plan["owner"], plan["due"]))
             if plan["calendar"]:
                 if event:
-                    undo.append(self.calendar.change(event, plan["title"], plan["due"], url))
+                    with measured(job['run_id'], 'calendar.change'):
+                        undo.append(self.calendar.change(event, plan["title"], plan["due"], url))
                 else:
-                    event = self.calendar.create(plan["key"], plan["title"], plan["due"], url)
+                    with measured(job['run_id'], 'calendar.create'):
+                        event = self.calendar.create(plan["key"], plan["title"], plan["due"], url)
                     undo.append(lambda: self.calendar.remove(event))
             if plan["version"]:
                 self.api.update_status(plan["old_channel"], plan["old_ts"], "이전 배정 취소", [ui.section("이전 배정 취소")])
             # 발송 결과가 불명확하면 중복 발송·자동 취소 대신 대조를 요청한다.
             blocks = ui.message(plan, url, token)
             undo.clear()
-            ts = self.api.send_assignment(plan["member"], channel, "새 업무가 배정됐습니다.", blocks)
+            with measured(job['run_id'], 'assignment.send'):
+                ts = self.api.send_assignment(plan["member"], channel, "새 업무가 배정됐습니다.", blocks)
             self.store.finish(token, "WAIT", channel, ts, event)
         except Exception:
             for restore in reversed(undo):
                 try:
-                    restore()
+                    with measured(job['run_id'], 'assignment.undo'):
+                        restore()
                 except Exception:
                     continue
             self.store.finish(token, "MANUAL", event=event)

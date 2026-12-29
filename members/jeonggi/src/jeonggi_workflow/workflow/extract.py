@@ -14,6 +14,7 @@ from uuid import uuid4
 from shared.schemas.result import Metrics, ModelUse, ResultFile, RunInfo
 
 from ..storage.extract_audit import Attempt, ExtractionAudit
+from ..observation import measured, TimedSession
 from .extract_contract import Completion, EvidenceNormalization, ExtractionBackend, ExtractionError, ModelProfile
 from .extract_input import ExtractionInput
 from .extract_validation import Draft, POSTPROCESS_VERSION, PROMPT_VERSION, SCHEMA_VERSION, messages_for, validate_draft
@@ -100,7 +101,7 @@ def run_extraction(
         if folder.exists() or folder.is_symlink():
             raise ExtractionError("extract_output_exists")
         load_start_ns = perf_counter_ns()
-        with model_session() if model_session is not None else nullcontext():
+        with TimedSession(run_id, model_session()) if model_session is not None else nullcontext():
             load_ms = (perf_counter_ns() - load_start_ns) // 1_000_000 if model_session is not None else None
             identity = backend.resolve()
             audit.record_model(attempt.attempt_id, identity)
@@ -113,9 +114,10 @@ def run_extraction(
                 model_elapsed_ms = (perf_counter_ns() - model_start_ns) // 1_000_000
         if completion is None:
             raise ExtractionError("extract_missing_completion")
-        actions, decisions, open_items, references = validate_draft(
-            completion.content, request, on_evidence_normalized=record_normalization,
-        )
+        with measured(run_id, 'llm.validate'):
+            actions, decisions, open_items, references = validate_draft(
+                completion.content, request, on_evidence_normalized=record_normalization,
+            )
         result = ResultFile(
             meeting_id=request.meeting.meeting_id, input_mode=request.input_mode, action_items=actions,
             decisions=decisions, open_items=open_items,

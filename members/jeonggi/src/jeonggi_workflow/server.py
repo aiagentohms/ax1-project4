@@ -182,6 +182,7 @@ def main(argv: list[str] | None = None, *, stop: Event | None = None,
     if args.basalt_exe is not None and not args.speaker_review:
         parser.error("Basalt 자동 실행은 --speaker-review에서 사용합니다.")
     settings = Settings(project_dir=args.project_dir.resolve(), port=args.port)
+    monitoring = nullcontext()
     llm_profile = llm_backend = None
     model_launcher = None
     if args.speaker_review:
@@ -221,6 +222,9 @@ def main(argv: list[str] | None = None, *, stop: Event | None = None,
             drive_settings = DriveSettings.from_dotenv(env) if args.drive_intake else None
             private = settings.project_dir.resolve() == (Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "JeonggiSlackPrivateReview/runtime").resolve()
             if private:
+                if args.slack_review:
+                    from .observation import observe
+                    monitoring = observe(settings.sqlite_path, settings.project_dir.parent.parent / 'JeonggiLangfuse/client/.env')
                 if not drive_settings or not args.slack_review or stop is None:
                     raise ValueError("비공개 실행은 Slack 검토 창에서만 허용됩니다.")
                 expected = settings.project_dir.parent.parent / "JeonggiNotionTest/.env"
@@ -280,7 +284,7 @@ def main(argv: list[str] | None = None, *, stop: Event | None = None,
 
     @contextmanager
     def workers() -> Iterator[None]:
-        with lifecycle, slack_ui:
+        with monitoring, lifecycle, slack_ui:
             yield
 
     with ExitStack() as stack:
