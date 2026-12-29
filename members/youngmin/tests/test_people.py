@@ -1,0 +1,206 @@
+"""접수할 때 전사본의 이름과 채널 참여자를 잇는 것의 시험. (네트워크 없음)"""
+import json
+
+import pytest
+from slack_sdk.errors import SlackApiError
+
+from meeting_note_agent import slack_view as view
+from meeting_note_agent.people import called, find, guess, is_label, norm, search
+
+from test_slack import BOSS, MEMBER, World, pick
+
+
+def person(user, name, shown="", title=""):
+    return {"id": user, "name": name, "shown": shown or name, "title": title}
+
+
+LEE = person("U1", "이영민", "Andy", "마케팅팀")
+KIM, KIM2 = person("U2", "김민수", title="영업"), person("U3", "김민수", title="디자인")
+PARK = person("U4", "박지은")
+ALL = [LEE, KIM, KIM2, PARK]
+
+
+def ids(people):
+    return [p["id"] for p in people]
+
+
+def test_search_finds_people_the_way_they_are_typed():
+    for typed in ("@이영민", "이영민", "이 영민", "영민", "이영민님", "@andy", "마케팅", "\u110b\u1175\u110b\u1167\u11bc\u1106\u1175\u11ab"):
+        assert ids(search(typed, ALL)) == ["U1"], typed
+    assert ids(search("@", ALL)) == ids(ALL) and search("없는이름", ALL) == []
+    #: 이름이 친 글자로 시작하는 사람이 앞에 온다.
+    assert ids(search("민", [person("U8", "강민"), person("U9", "민서")])) == ["U9", "U8"]
+
+
+def test_only_a_sure_match_is_filled_in():
+    assert guess("이영민", ALL, None) == "U1" and guess("andy", ALL, None) == "U1"
+    #: 동명이인, 일부만 같은 이름, 없는 이름, 화자 번호는 사람이 고른다.
+    assert [guess(n, ALL, None) for n in ("김민수", "지은", "최하나", "화자 1")] == [None] * 4
+    assert ids(find("지은", ALL)[1]) == ["U4"] and find("은", ALL) == ([], [])
+
+
+def test_last_meeting_counts_only_while_nobody_else_fits():
+    assert guess("지은", ALL, "U4") == "U4"
+    assert guess("영민 대표", [person("U7", "Olivia")], "U7") == "U7"
+    #: 이름만 같은 다른 사람이 들어왔다 · 그 사람이 채널에서 나갔다 · 지난번에는 외부였는데 같은 이름이 채널에 있다.
+    assert guess("김민수", ALL, "U2") is None
+    assert guess("김민수", [KIM2], "U2") is None and guess("최하나", ALL, "U0GONE") is None
+    assert guess("박지은", ALL, "외부") is None and guess("최하나", ALL, "외부") == "외부"
+    assert guess("화자 1", ALL, "U1") is None
+    #: 일부만 같은 사람이 둘이 됐다.
+    assert guess("지은", [*ALL, person("U5", "이지은")], "U4") is None
+
+
+def test_labels_and_names():
+    assert all(is_label(n) for n in ("화자 1", "화자2", "참석자 A", "Speaker 3", "SPEAKER_00", "발언자"))
+    assert not any(is_label(n) for n in ("이영민", "화자연", "Speakerson", "참석자 대표님들"))
+    assert norm(" @이 영민님") == "이영민" and norm("하님") == "하님"
+    assert [called(n, LEE) for n in ("화자 1", "영민", "이영민", "대표", "민")] == ["이영민", "이영민", "이영민", "대표", "민"]
+
+
+def options(world, typed, block_id="who:0"):
+    body = {"type": "block_suggestion", "user": {"id": BOSS}, "action_id": "v", "block_id": block_id, "value": typed, "view": {"type": "modal"}}
+    return json.loads(world.send(body).body)["options"]
+
+
+@pytest.fixture
+def world(tmp_path):
+    world = World(tmp_path)
+    world.slack.users |= {"U0BOT": ("봇", "", ""), "U0LEE": ("이영민", "Andy", "마케팅팀"), "U0KIM1": ("김민수", "", "영업"), "U0KIM2": ("김민수", "", "디자인")}
+    return world
+
+
+def window(world):
+    world.click("open_accept", world.last_button("open_accept"))
+    return {b.get("block_id"): b for b in world.slack.calls("views.open")[-1]["view"]["blocks"]}
+
+
+def accept(world, **changes):
+    return world.accept(people="", silent_text={"value": None}, **changes)
+
+
+def material(world, run_id):
+    return json.loads(world.store.get_run(run_id)["material"])
+
+
+def test_typing_in_the_window_searches_the_channel(world):
+    world.upload()
+    #: 창은 3초 안에 떠야 해서, 파일이 올라왔을 때 이름을 미리 읽어 둔다.
+    assert len(world.slack.calls("users.info")) == len(world.slack.users)
+    found = options(world, "@이영민")
+    assert found[0] == {"text": {"type": "plain_text", "text": "@Andy (이영민) · 마케팅팀"}, "value": "U0LEE"}
+    #: 말한 사람의 칸에는 채널에 없는 사람을 위한 둘이 늘 있고, 다른 칸에는 없다. 봇은 나오지 않는다.
+    assert [o["value"] for o in found[1:]] == ["외부", view.NO_SLACK]
+    assert options(world, "이영민", "absent") == found[:1] and options(world, "없는이름", "silent") == []
+    assert "U0BOT" not in [o["value"] for o in options(world, "")]
+    #: 봇을 막 켜서 아직 읽은 것이 없어도 찾는다.
+    world.door.roster.people = []
+    assert options(world, "이영민", "absent") == found[:1]
+
+
+def test_at_most_a_hundred_choices():
+    many = [person(f"U{n}", f"사람{n}", title="직" * 90) for n in range(150)]
+    found = view.who_options("who:0", "", many)
+    assert len(found) == 100 and found[-1]["value"] == view.NO_SLACK and max(len(o["text"]["text"]) for o in found) == 75
+    assert len(view.who_options("absent", "", many)) == 100
+
+
+def test_window_fills_only_sure_people(world):
+    world.content = "이영민: 시작하죠\n김민수: 네\n민수: 저도요\n화자 4: 네\n화자 4: 예산은 제가 정리해서 보내겠습니다".encode()
+    world.upload()
+    blocks = window(world)
+    first = {n: blocks[f"who:{n}"]["element"].get("initial_option", {}).get("value") for n in range(4)}
+    assert first == {0: "U0LEE", 1: None, 2: None, 3: None}
+    assert blocks["role:0"]["element"]["initial_value"] == "마케팅팀"
+    hint = lambda n: blocks[f"who:{n}"]["hint"]["text"]
+    assert "2명" in hint(1) and "비슷한 사람: @김민수, @김민수" in hint(2) and "예산은 제가" in hint(3)
+    assert "name:3" in blocks and "name:0" not in blocks
+    #: 멤버 ID 는 값에만 있고 읽는 글에는 없다.
+    assert "U0LEE" not in json.dumps([b.get("hint") for b in blocks.values()])
+
+
+#: 나뉜 두 표시 가운데 어느 쪽을 결정권자로 골라도 합친 사람이 결정권자다.
+@pytest.mark.parametrize("maker", ["0", "2"])
+def test_labels_become_names_and_split_speakers_merge(world, maker):
+    world.content = "화자 1: 제가 하겠습니다\n화자 2: 네\n화자 3: 좋습니다\n화자 4: 저도요\n화자 5: 네".encode()
+    world.upload()
+    run_id = world.last_button("open_accept")
+    who = {"who:0": pick("U0LEE"), "who:1": pick("U0KIM1"), "who:2": pick("U0LEE"), "who:3": pick("U0KIM2"), "who:4": pick("외부")}
+    #: Slack 에서 고르지 않은 "화자 5" 는 이름이 있어야 한다.
+    assert list(accept(world, **who)) == ["name:4"] and list(accept(world, **who, **{"name:4": {"value": "화자 5"}})) == ["name:4"]
+    assert accept(world, **who, **{"name:4": {"value": "최하나"}}, makers={"selected_options": [{"value": maker}]}) == {}
+    got = material(world, run_id)
+    assert [u["speaker"] for u in got["utterances"]] == ["이영민", "김민수", "이영민", "김민수 (디자인)", "최하나"]
+    assert got["meeting"]["attendees"] == [
+        {"name": "이영민", "role": "마케팅팀, 결정권자"}, {"name": "김민수", "role": "영업"},
+        {"name": "김민수 (디자인)", "role": "디자인"}, {"name": "최하나", "role": "참석자"},
+    ]
+    assert got["contacts"] == {"이영민": "U0LEE", "김민수": "U0KIM1", "김민수 (디자인)": "U0KIM2", "최하나": "외부"} and got["links"] == {}
+    #: 올린 원본은 바꾸지 않는다.
+    assert "화자 1:" in world.store.get_intake(run_id)["content"]
+
+
+def test_quiet_and_absent_people_come_from_the_channel(world):
+    world.content = ("영민: 시작하죠\n박하나: 네\n" * 40).encode()
+    world.upload()
+    run_id = world.last_button("open_accept")
+    many = lambda *users: {"selected_options": [{"value": u} for u in users]}
+    who = {"who:0": pick("U0LEE"), "who:1": pick(view.NO_SLACK)}
+    assert "이미 다른 칸에서" in accept(world, **who, absent=many("U0LEE"))["absent"]
+    assert "이미 다른 칸에서" in accept(world, **who, silent=many("U0KIM1"), absent=many("U0KIM1"))["absent"]
+    assert "찾을 수 없는" in accept(world, **who, silent=many("U0GONE"))["silent"]
+    assert accept(world, **who, silent=many("U0KIM1"), absent=many("U0KIM2"), absent_text={"value": "정다은 / 인쇄 / 외부"}) == {}
+    got = material(world, run_id)
+    assert [a["name"] for a in got["meeting"]["attendees"]] == ["이영민", "박하나", "김민수"]
+    assert got["absent_recipients"] == ["김민수 (디자인)", "정다은"]
+    #: 전사본의 "영민" 에 누구를 골랐는지는 다음 회의를 위해 따로 남긴다. 등록이 끝난 회의의 것만 쓴다.
+    assert got["links"] == {"영민": "U0LEE", "박하나": view.NO_SLACK} and "박하나" not in got["contacts"]
+    assert world.store.known_contacts() == {}
+    world.click("approve", world.last_button("approve"), checks=range(9))
+    assert world.status(run_id) == "SUCCEEDED"
+    assert world.store.known_contacts()["영민"] == "U0LEE"
+    world.content += "영민: 하나 더".encode()
+    world.upload()
+    blocks = window(world)
+    assert [blocks[f"who:{n}"]["element"]["initial_option"]["value"] for n in (0, 1)] == ["U0LEE", view.NO_SLACK]
+
+
+def test_no_window_when_the_channel_cannot_be_read(world):
+    #: 새 권한(users:read)을 받기 전의 앱이다. 목록 없이 열면 모두 알림을 못 받는 사람으로 접수된다.
+    world.slack.users_info = lambda **_: (_ for _ in ()).throw(SlackApiError("no", {"error": "missing_scope"}))
+    world.upload()
+    world.click("open_accept", world.last_button("open_accept"))
+    assert world.slack.calls("views.open") == [] and "users:read" in world.slack.calls("chat.postEphemeral")[-1]["text"]
+
+
+def test_one_unreadable_member_does_not_hide_the_rest(world):
+    read = world.slack.users_info
+
+    def info(user):
+        if user == MEMBER:
+            raise SlackApiError("no", {"error": "user_not_found"})
+        return read(user=user)
+
+    world.slack.users_info = info
+    found = [p["id"] for p in world.door.roster.refresh()]
+    assert "U0LEE" in found and MEMBER not in found and "U0BOT" not in found
+    #: 이름은 한 번만 묻는다. 새로 들어온 사람만 더 묻는다.
+    before = len(world.slack.calls("users.info"))
+    world.slack.users["U0NEW"] = ("새 사람", "", "")
+    assert "U0NEW" in [p["id"] for p in world.door.roster.refresh()] and len(world.slack.calls("users.info")) == before + 1
+
+
+def test_big_channels_are_read_page_by_page(world):
+    pages = {None: {"members": ["U0LEE"], "response_metadata": {"next_cursor": "c"}}, "c": {"members": ["U0KIM1"], "response_metadata": {"next_cursor": ""}}}
+    world.slack.conversations_members = lambda cursor=None, **_: pages[cursor]
+    assert [p["id"] for p in world.door.roster.refresh()] == ["U0KIM1", "U0LEE"]
+
+
+def test_thirty_speakers_fit_in_one_window(world):
+    lines = lambda n: "\n".join(f"화자 {i}: " + "말" * 200 for i in range(n)).encode()
+    world.content = lines(30)
+    world.upload()
+    assert len(window(world)) == 98
+    world.content = lines(31)
+    world.upload()
+    assert "30명을 넘어" in world.slack.said()

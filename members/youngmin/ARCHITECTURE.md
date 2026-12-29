@@ -45,6 +45,7 @@
 | `approval` | 그래프와 저장소를 묶는다: 시작(원본 보관 → 초안), 결정, 멈춘 자리에서 잇기. 등록한 뒤의 지금 할 일(`current`)을 내준다 | 누가 어떤 화면에서 눌렀는지 모른다 |
 | `followup` | 완료 보고: 체크를 받아도 되는지 보고 저장소에 적은 뒤, 그 할 일이 보이는 DM 들과 Notion 줄을 저장소에 맞춘다. 못 옮긴 것은 다음에 마저 옮긴다. 다시 알리기: 승인자가 누르면 그 사람에게, 60일이 지나면 스스로 열린 일을 새 DM 으로 보낸다. 고치기: 승인자가 바꾼 담당자 · 기한 · 취소를 저장소에 적고, 바뀐 사람에게 알리고, DM · 현황판 · Notion · 캘린더를 맞춘다 | 스스로 완료 처리하지 않는다. 갔는지 모르는 알림을 다시 보내지 않는다. DM 과 Notion 의 값을 읽지 않는다. 승인된 초안을 고치지 않는다. 완료했다고 캘린더를 건드리지 않는다 |
 | `board` | 현황판: 등록된 회의의 결정과 할 일을 저장소에서 모아 채널 캔버스 하나를 통째로 다시 쓴다. 날이 바뀌거나 앞의 갱신이 실패했으면 다시 그린다 (10분마다 `slack_door` 가 부른다) | 캔버스에서 사람이 고친 것을 읽지 않는다. 근거 발화를 쓰지 않고 아무도 부르지(`@`) 않는다. 실패해도 등록과 완료 체크를 멈추지 않는다 |
+| `people` | 채널 참여자를 읽고, 전사본의 이름과 맞는 사람을 찾는다: 검색, 미리 채울 만큼 확실한지, 초안에서 부를 이름 | 누구인지 스스로 정하지 않는다. 확실하지 않으면 비워 두고 사람이 고른다 |
 | `slack_view` | Slack 메시지와 창의 모양을 만들고, 창에 적힌 값을 읽는다 | Slack 과 저장소를 부르지 않는다 |
 | `slack_door` | Slack 문(두 번째 문): 파일 올림 · 버튼 · 창 제출을 받고, 저장소의 상태를 Slack 에 그린다. 때마다 하는 일(현황판, 60일 알림)을 10분마다 부른다. 켤 때 실제 도구와 연습 도구 가운데 하나를 고른다 (`--dry`) | 받아들일지 스스로 판단하지 않는다 (`store.press`). 등록하지 않는다 |
 | `scenario_run` | 시나리오 실행기: 발제 시험의 예상을 표로 갖고, 도구를 감싸 정해 둔 고장을 내고, Slack 문을 지켜보다 온 요청을 한 번 더 넣고, 밖을 다시 물어 판정해 기록한다 | 대신 승인하지 않는다 (올리고 누르는 것은 사람이다). 평소의 저장소를 열지 않는다. 있는 기록을 덮어쓰지 않는다 |
@@ -85,15 +86,15 @@ flowchart LR
 ```
 *도구는 문이 골라 넣는다. 그래프와 등록은 도구를 모르므로, 가짜를 진짜로 바꿔도 그 둘은 바뀌지 않는다.*
 
-그림에서 뺀 것: `slack_door` 는 `followup` 과 `board` 도 쓰고, 그 둘은 `approval` 과 `registration` 을 쓴다. `board` 는 `slack_view` 에서 말 하나(`외부`)도 가져온다. `followup` 은 `board` 를 모르고, `slack_door` 가 다시 그리는 함수를 끼워 준다. `scenario_run` 은 `slack_door` 를 켜고, 판정하느라 `approval` · `registration` · `audit` · `gcal` · `llm` 도 직접 쓴다. `gdrive` 는 `gcal` 의 구글 로그인을 함께 쓰고, `gcal` 은 `store` 에 캘린더 ID 를 적고, `slack_notice` 는 `slack_view` 로 글을 만들고, `google_login` 은 `gcal` 과 `web` 을 쓴다.
+그림에서 뺀 것: `slack_door` 와 `slack_view` 는 `people` 을 쓴다. `slack_door` 는 `followup` 과 `board` 도 쓰고, 그 둘은 `approval` 과 `registration` 을 쓴다. `board` 는 `slack_view` 에서 말 하나(`외부`)도 가져온다. `followup` 은 `board` 를 모르고, `slack_door` 가 다시 그리는 함수를 끼워 준다. `scenario_run` 은 `slack_door` 를 켜고, 판정하느라 `approval` · `registration` · `audit` · `gcal` · `llm` 도 직접 쓴다. `gdrive` 는 `gcal` 의 구글 로그인을 함께 쓰고, `gcal` 은 `store` 에 캘린더 ID 를 적고, `slack_notice` 는 `slack_view` 로 글을 만들고, `google_login` 은 `gcal` 과 `web` 을 쓴다.
 
 지켜야 하는 것은 여섯이다. 지금은 검사가 없고 약속뿐이다 (DECISIONS.md O-11).
 
 1. `openai` 는 `llm` 만 가져온다
 2. `langgraph` 는 `graph` 와 `approval` 만 가져온다 (`approval` 은 체크포인터와 재개 명령만)
 3. `shared.*` (팀 스키마와 검사기)는 `usage` 와 `eval_run` 만 가져온다
-4. 어떤 모듈도 문(`eval_run` · `approval_run` · `slack_door`)과 `google_login` 을 가져오지 않는다. 예외는 `slack_door` 를 켜는 `scenario_run` 하나다. 도구(`notion` · `gcal` · `gdrive` · `slack_notice`)는 문만 가져온다 (`scenario_run` 은 `gcal` 의 일정 ID 계산만, `google_login` 은 `gcal` 의 권한 목록만, `gdrive` 는 `gcal` 의 로그인만). `store` 와 `slack_view` 는 이 폴더의 다른 모듈을 가져오지 않는다
-5. `slack_bolt` 는 `slack_door` 만, `slack_sdk` 는 `slack_door` 와 `slack_notice` 만 가져온다
+4. 어떤 모듈도 문(`eval_run` · `approval_run` · `slack_door`)과 `google_login` 을 가져오지 않는다. 예외는 `slack_door` 를 켜는 `scenario_run` 하나다. 도구(`notion` · `gcal` · `gdrive` · `slack_notice`)는 문만 가져온다 (`scenario_run` 은 `gcal` 의 일정 ID 계산만, `google_login` 은 `gcal` 의 권한 목록만, `gdrive` 는 `gcal` 의 로그인만). `store` 는 이 폴더의 다른 모듈을 가져오지 않고, `slack_view` 는 `people` 하나만 가져온다
+5. `slack_bolt` 는 `slack_door` 만, `slack_sdk` 는 `slack_door` · `slack_notice` · `people` 만 가져온다
 6. Notion 과 Google 에 나가는 요청은 `web` 만 보낸다. `notion` · `gcal` · `gdrive` 가 `httpx` 를 가져오는 것은 타입을 적기 위해서다
 
 ## 그렇게 나눈 이유

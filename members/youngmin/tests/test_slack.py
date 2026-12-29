@@ -20,7 +20,7 @@ from meeting_note_agent.config import EVAL_SET_DIR
 from meeting_note_agent.registration import Refused, build_plan, dry_tools
 from meeting_note_agent.slack_door import SlackDoor, download
 from meeting_note_agent.slack_notice import notice_client
-from meeting_note_agent.transcript import load_eval_meeting
+from meeting_note_agent.transcript import load_eval_meeting, parse_transcript
 
 from test_approval import FakeTool, service
 from test_graph import fake_fail, fake_ok
@@ -45,6 +45,8 @@ class FakeSlack(WebClient):
     def __init__(self):
         super().__init__(token="가짜")
         self.sent, self.file = [], {}
+        #: 채널에 있는 사람: 멤버 ID → (실명, 표시 이름, 직함).
+        self.users = {BOSS: ("김보스", "boss", ""), MEMBER: ("구성원", "", "")}
 
     def api_call(self, api_method, *, params=None, json=None, **_):
         args = json or params or {}
@@ -57,13 +59,21 @@ class FakeSlack(WebClient):
         ids = [b["block_id"] for b in blocks if "block_id" in b]
         assert len(ids) == len(set(ids))
         n = len(self.sent)
-        return {"ok": True, "ts": f"{n}.0", "scheduled_message_id": f"Q{n}", "permalink": "https://example.slack.com/x", "file": self.file, "members": [BOSS, MEMBER]}
+        if api_method == "users.info":
+            real, shown, title = self.users[args["user"]]
+            return {"ok": True, "user": {"id": args["user"], "is_bot": real == "봇", "profile": {"real_name": real, "display_name": shown, "title": title}}}
+        return {"ok": True, "ts": f"{n}.0", "scheduled_message_id": f"Q{n}", "permalink": "https://example.slack.com/x", "file": self.file, "members": list(self.users)}
 
     def calls(self, method):
         return [args for name, args in self.sent if name == method]
 
     def said(self):
         return "\n".join(a["text"] for a in self.calls("chat.postMessage"))
+
+
+def pick(value):
+    """고르는 칸에서 하나를 고른 모양."""
+    return {"selected_option": value and {"value": value}}
 
 
 class World:
@@ -105,12 +115,23 @@ class World:
         return json.loads(body)["errors"] if body else {}
 
     def accept(self, people=PEOPLE, title="회식 준비", **changes):
+        """접수 창을 채워 낸다. people 은 한 줄에 `이름 / 역할 / 멤버 ID 나 외부` 이고, 말하지 않은 사람은 글 칸에 적는다."""
         run_id = self.last_button("open_accept")
+        rows = {name: (role, third) for name, role, third in view._people(people)}
+        for name, (_, third) in rows.items():
+            if third.startswith("U") and third not in self.slack.users:
+                self.slack.users[third] = (name, "", "")
+        self.door.roster.refresh()
+        spoke = view.speakers(parse_transcript(self.store.get_intake(run_id)["content"])[0])
         values = {
-            "title": {"value": title}, "date": {"selected_date": "2027-02-01"}, "people": {"value": people},
-            "makers": {"value": None}, "absent": {"value": None}, **changes,
+            "title": {"value": title}, "date": {"selected_date": "2027-02-01"}, "makers": {"selected_options": []},
+            "silent": {"selected_options": []}, "silent_text": {"value": "\n".join(n for n in rows if n not in spoke)},
+            "absent": {"selected_options": []}, "absent_text": {"value": None},
         }
-        return self.submit("accept", run_id, values)
+        for n, name in enumerate(spoke):
+            role, third = rows.get(name, ("", None))
+            values |= {f"who:{n}": pick(third if third is None else third or view.NO_SLACK), f"role:{n}": {"value": role}, f"name:{n}": {"value": None}}
+        return self.submit("accept", run_id, values | changes)
 
     def last_button(self, action):
         """마지막으로 그 버튼이 실려 나간 메시지에서 버튼의 값을 꺼낸다."""
@@ -135,8 +156,8 @@ def test_from_upload_to_approval(world):
     assert world.status(run_id) == "RECEIVED" and world.slack.calls("chat.postMessage")[0]["thread_ts"] == "100.0"
 
     world.click("open_accept", run_id)
-    people = next(b for b in world.slack.calls("views.open")[0]["view"]["blocks"] if b["block_id"] == "people")
-    assert people["element"]["initial_value"].startswith("배수현 / ")
+    labels = [b["label"]["text"] for b in world.slack.calls("views.open")[0]["view"]["blocks"] if b.get("block_id", "").startswith("who:")]
+    assert labels[0] == "배수현" and len(labels) == 3
 
     world.accept()
     run = world.store.get_run(run_id)
@@ -173,10 +194,12 @@ def test_same_event_and_same_file_make_one_run(world):
 
 
 def test_files_we_do_not_take(world):
-    world.upload(name="녹음.m4a")
+    world.upload(name="사진.png")
     world.upload(channel="C_OTHER")
     world.upload(user="U_BOT")
     assert world.slack.calls("chat.postMessage") == []
+    world.upload(name="녹음.M4A")
+    assert "녹음 파일은 아직 받지 않습니다" in world.slack.said() and world.store.unannounced() == []
     for content, answer in [("발화가 없는 글".encode(), "발화가 없습니다"), ("가나: 네".encode("cp949"), "UTF-8"), (b"x" * 1_000_001, "1MB")]:
         world.content = content
         world.upload()
@@ -197,13 +220,13 @@ def test_only_approvers_can_press(world):
 
 def test_intake_form_errors_keep_the_window_open(world):
     world.upload()
-    errors = world.accept(people="배수현 / 진행\n임준혁", makers={"value": "없는 사람"})
-    assert "이름 / 역할" in errors["people"] and "없는 사람" in errors["makers"]
-    assert "노아름" in world.accept(people="배수현 / 진행\n임준혁 / 총무")["people"]
-    assert "@준혁" in world.accept(people="배수현 / 진행\n임준혁 / 총무 / @준혁\n노아름 / 디자인")["people"]
-    assert "두 번" in world.accept(absent={"value": "한지우\n한지우 / 물류"})["absent"]
+    assert list(world.accept(people="배수현 / 진행\n임준혁 / 총무")) == ["who:1"]
+    assert list(world.accept(**{"who:1": pick("U0NOWHERE")})) == ["who:1"]
+    assert "이미 있는 이름" in world.accept(absent_text={"value": "한지우\n한지우 / 물류"})["absent_text"]
+    assert "이미 있는 이름" in world.accept(silent_text={"value": "배수현"})["silent_text"]
+    assert "한 줄에 한 명씩" in world.accept(silent_text={"value": "한지우 / 물류 / @지우"})["silent_text"]
     assert world.status(world.last_button("open_accept")) == "RECEIVED"
-    world.accept(makers={"value": "배수현"})
+    world.accept(makers={"selected_options": [{"value": "0"}]})
     #: 다음 회의의 접수 창에는 등록이 끝난 회의에서 적은 역할만 채워진다. 거절할 회의에 잘못 적은 것이 번지지 않는다.
     assert world.store.known_roles() == {}
     world.click("approve", world.last_button("approve"))
@@ -216,7 +239,7 @@ def test_intake_form_errors_keep_the_window_open(world):
 
 def test_edit_then_approve(world):
     world.upload()
-    world.accept(absent={"value": "한지우"})
+    world.accept(absent_text={"value": "한지우"})
     value = world.last_button("open_edit")
     run_id, version = value.split(":")
     world.click("open_edit", value)
@@ -366,8 +389,9 @@ def test_draft_does_not_call_owners_when_first_posted(world):
     world.content = SCRIPT + "\n[U99] 배수현: 추가".encode()
     world.upload()
     world.click("open_accept", world.last_button("open_accept"))
-    people = next(b for b in world.slack.calls("views.open")[-1]["view"]["blocks"] if b["block_id"] == "people")
-    assert f"임준혁 / 총무 / {MEMBER}" in people["element"]["initial_value"]
+    blocks = {b.get("block_id"): b for b in world.slack.calls("views.open")[-1]["view"]["blocks"]}
+    assert blocks["who:2"]["element"]["initial_option"]["value"] == MEMBER and blocks["role:2"]["element"]["initial_value"] == "총무"
+    assert blocks["who:1"]["element"]["initial_option"]["value"] == "외부"
 
 
 def test_buttons_disappear_before_registration_starts(world):

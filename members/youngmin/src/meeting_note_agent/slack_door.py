@@ -33,6 +33,7 @@ from .graph import draft_version
 from .gcal import CalendarTool, GoogleAuth
 from .gdrive import DriveArchive
 from .notion import NotionTool
+from .people import Roster
 from .registration import Refused, Tool, Unclear, dry_tools
 from .slack_notice import SlackNotice, notice_client
 from .store import AlreadyRunning, Store
@@ -42,6 +43,7 @@ from .usage import require_price
 log = logging.getLogger(__name__)
 
 ACCEPTED = {".txt", ".md"}
+_RECORDINGS = {".m4a", ".mp3", ".wav", ".aac", ".ogg", ".flac", ".mp4", ".mov", ".webm"}
 MAX_BYTES = 1_000_000
 REMIND_AFTER_SECONDS = 24 * 60 * 60
 _EVERY_SECONDS = 600
@@ -112,6 +114,7 @@ class SlackDoor:
         #: link 는 회의록 ID 를 주소로 바꾸는 함수다 (NotionTool.page_url). 연습이면 None.
         self.link = link
         self.followup, self.board = FollowUp(service), board
+        self.roster = Roster(client, channel)
         if board:
             self.followup.show = board.draw
         service.registrar.progress = lambda *args: self._quietly(self._show_progress, *args)
@@ -132,6 +135,8 @@ class SlackDoor:
         app.action("nudge")(self.on_nudge)
         app.action("open_change")(self.on_open_change)
         app.view("accept")(self.on_accept)
+        #: 고르는 칸은 모두 action_id 가 "v" 다. 그 가운데 봇에게 묻는 것은 접수 창의 검색 칸뿐이다.
+        app.options("v")(self.on_search)
         app.view("edit")(self.on_edit)
         app.view("reject")(self.on_reject)
         app.view("pick")(self.on_pick)
@@ -149,7 +154,10 @@ class SlackDoor:
             return
         #: 이벤트에는 파일 ID 만 들어 있다. 이름과 주소, 올린 메시지의 자리는 files.info 로 묻는다.
         file = self.client.files_info(file=event["file_id"])["file"]
-        if Path(file["name"]).suffix.lower() not in ACCEPTED or file.get("is_external"):
+        suffix = Path(file["name"]).suffix.lower()
+        if suffix in _RECORDINGS:
+            return self._say(self._thread_of(file), "녹음 파일은 아직 받지 않습니다. 전사본(`.txt` · `.md`)을 올려 주세요.")
+        if suffix not in ACCEPTED or file.get("is_external"):
             return
         thread = self._thread_of(file)
         try:
@@ -163,8 +171,11 @@ class SlackDoor:
             return self._say(thread, "파일을 내려받지 못했습니다. 다시 올려 주세요.")
         except UnicodeDecodeError:
             return self._say(thread, "UTF-8 글 파일이 아니어서 읽지 못했습니다. UTF-8 로 저장해 다시 올려 주세요.")
-        if not parse_transcript(text)[0]:
+        utterances = parse_transcript(text)[0]
+        if not utterances:
             return self._say(thread, "읽을 수 있는 발화가 없습니다. 한 줄에 `이름: 발언` 모양으로 적어 다시 올려 주세요.")
+        if len(view.speakers(utterances)) > view.MAX_SPEAKERS:
+            return self._say(thread, f"말한 사람이 {view.MAX_SPEAKERS}명을 넘어 받지 않았습니다. 이름이 아닌 것이 `이름:` 자리에 있는지 확인해 다시 올려 주세요.")
 
         #: 회의 키 = 파일 내용의 해시. 이름을 바꿔 올려도, 다른 사람이 올려도 내용이 같으면 같은 회의다.
         key = "m_" + hashlib.sha256(content).hexdigest()[:12]
@@ -174,6 +185,8 @@ class SlackDoor:
         except AlreadyRunning:
             return self._say(thread, self._already(key))
         self.announce(run_id)
+        #: 창은 버튼을 누르고 3초 안에 떠야 한다. 처음 보는 사람의 이름은 여기서 미리 물어 둔다.
+        self._quietly(self.roster.refresh)
 
     def on_open_accept(self, ack, body, action) -> None:
         #: 버튼은 3초 안에 ack 하지 않으면 누른 사람에게 오류가 보인다. 그래서 모든 처리의 첫 줄이 ack 다.
@@ -181,9 +194,24 @@ class SlackDoor:
         run_id = action["value"]
         if self._press(body, run_id, "open_accept", allowed=self._is_approver(body)):
             intake = self.store.get_intake(run_id)
-            names = view.speakers(parse_transcript(intake["content"])[0])
-            modal = view.intake_modal(run_id, Path(intake["file_name"]).stem, date.today().isoformat(), names, self.store.known_roles(), self.store.known_contacts())
+            try:
+                people = self.roster.refresh()
+            except SlackApiError:
+                #: 목록 없이 창을 열면 모두 "Slack 을 쓰지 않음" 으로 접수돼 알림이 가지 않는다. 그래서 열지 않는다.
+                log.exception("채널 참여자를 읽지 못함")
+                return self._whisper(body, run_id, "채널 참여자를 읽지 못해 창을 열지 않았습니다. 잠시 뒤 다시 눌러 주세요. 계속되면 앱에 `users:read` 권한이 있는지 확인해 주세요 (docs/SLACK.md 1절).")
+            utterances = parse_transcript(intake["content"])[0]
+            modal = view.intake_modal(run_id, Path(intake["file_name"]).stem, date.today().isoformat(), utterances, people, self.store.known_roles(), self.store.known_contacts())
             self.client.views_open(trigger_id=body["trigger_id"], view=modal)
+
+    def on_search(self, ack, body) -> None:
+        """접수 창의 검색 칸에 글자를 쳤다. 맞는 채널 참여자를 돌려준다."""
+        #: https://docs.slack.dev/reference/interaction-payloads/block_suggestion-payload
+        ack(options=view.who_options(body["block_id"], body.get("value") or "", self._people()))
+
+    def _people(self) -> list[dict]:
+        """마지막으로 읽은 채널 참여자. 봇을 막 켜서 아직 없으면 읽는다."""
+        return self.roster.people or self.roster.refresh()
 
     def on_decline(self, ack, body, action) -> None:
         ack()
@@ -195,7 +223,8 @@ class SlackDoor:
         run_id = body["view"]["private_metadata"]
         intake = self.store.get_intake(run_id)
         utterances, unread = parse_transcript(intake["content"])
-        meeting, absent, contacts, errors = view.read_intake(body["view"]["state"]["values"], view.speakers(utterances))
+        read, errors = view.read_intake(body["view"]["state"]["values"], view.speakers(utterances), self._people())
+        meeting, renamed = read["meeting"], read.pop("renamed")
         if not errors and self.store.same_meeting(meeting["title"], meeting["date"]):
             errors["title"] = "제목과 날짜가 같은 회의가 이미 진행 중이거나 등록됐습니다. 다른 회의라면 제목을 다르게 적어 주세요."
         if errors:
@@ -203,10 +232,9 @@ class SlackDoor:
             return ack(response_action="errors", errors=errors)
         ack()
         run = self.store.get_run(run_id)
-        material = {
-            "meeting": {"meeting_id": run["meeting_key"], **meeting}, "utterances": utterances,
-            "absent_recipients": absent, "contacts": contacts, "unread_lines": unread,
-        }
+        #: 초안을 만드는 쪽은 바꾼 이름만 본다. 올린 원본은 그대로 저장소와 Drive 에 남는다.
+        utterances = [{**u, "speaker": renamed[u["speaker"]]} for u in utterances]
+        material = {**read, "meeting": {"meeting_id": run["meeting_key"], **meeting}, "utterances": utterances, "unread_lines": unread}
         #: 누른 사람이 이 회의의 승인자가 된다 (D-006).
         changes = {"approver": body["user"]["id"], "material": json.dumps(material, ensure_ascii=False)}
         if self._press(body, run_id, "accept", allowed=self._is_approver(body), **changes):

@@ -5,6 +5,8 @@ import re
 from datetime import date
 from typing import Callable
 
+from .people import called, find, guess, is_label, search
+
 #: Slack 의 한도: 창 하나에 블록 100개, 체크박스 하나에 선택지 10개 (docs.slack.dev/reference/block-kit).
 MAX_MODAL_BLOCKS = 100
 MAX_OPTIONS = 10
@@ -23,7 +25,9 @@ ADDED = "승인자가 추가"
 _KEPT = {"decisions": "등록할 결정", "open_items": "등록할 미결"}
 
 OUTSIDE = "외부"
-_MEMBER_ID = re.compile(r"[UW][A-Z0-9]{5,}")
+NO_SLACK = "Slack 을 쓰지 않음"
+#: 접수 창에 담을 수 있는 말한 사람의 수. 한 사람에 칸이 셋까지이고 나머지가 여덟이다.
+MAX_SPEAKERS = 30
 
 _CLOSING = {
     "SUCCEEDED": "승인을 받았습니다. 연습(--dry)으로 켠 봇이라 Notion · Calendar · 알림에는 아무것도 쓰지 않았습니다.",
@@ -101,63 +105,156 @@ def intake_message(run: dict, file_name: str, utterances: list[dict], unread: in
     return [_section(text + f"\n이 회의의 승인자: <@{run['approver']}>.{_WORKING.get(run['status'], '')}{f' ({progress})' if progress else ''}")]
 
 
-def intake_modal(run_id: str, title: str, day: str, names: list[str], roles: dict[str, str], contacts: dict[str, str]) -> dict:
-    people = "\n".join(f"{n} / {roles.get(n, '')}" + (f" / {contacts[n]}" if n in contacts else "") for n in names)
-    return _modal("accept", "회의 정보 확인", "접수", run_id, [
+def intake_modal(run_id: str, title: str, day: str, utterances: list[dict], people: list[dict], roles: dict[str, str], before: dict[str, str]) -> dict:
+    """접수 창. people 은 채널 참여자, roles 와 before 는 지난 회의에서 이름마다 적은 역할과 고른 사람이다."""
+    names = speakers(utterances)
+    blocks = [
+        _section("전사본에서 말한 사람이 채널의 누구인지 골라 주세요. 칸을 누르고 `@이름` 이나 이름을 치면 찾아집니다."),
         _input("title", "회의 제목", {**_text(title[:150]), "max_length": 150}),
         _input("date", "회의한 날", {"type": "datepicker", "initial_date": day}, "“다음 주 목요일” 같은 기한을 이 날짜로 계산합니다."),
-        _input("people", "참석자", _text(people, multiline=True), "한 줄에 한 명, `이름 / 역할 / 멤버 ID`. 회사 밖 사람은 셋째 칸에 `외부`, Slack 을 쓰지 않으면 비워 둡니다. 전사본에서 말한 사람은 모두 있어야 합니다."),
-        _input("makers", "결정권자", _text(), "참석자 가운데 결정을 내리는 사람. 쉼표로 여럿. 적으면 이 사람이 말한 것만 결정으로 싣습니다.", optional=True),
-        _input("absent", "참석하지 않았지만 일을 받는 사람", _text(multiline=True), "참석자와 같은 모양으로 한 줄에 한 명. 역할은 비워도 됩니다.", optional=True),
+    ]
+    by_id = {p["id"]: p for p in people}
+    for n, name in enumerate(names):
+        picked = guess(name, people, before.get(name))
+        person = by_id.get(picked)
+        blocks.append(_input(f"who:{n}", name, _search("이름으로 찾기", initial_option=_choice(picked, by_id) if picked else None), _who_hint(name, utterances, people, picked)))
+        if is_label(name):
+            blocks.append(_input(f"name:{n}", f"{name} 의 이름", {**_text(), "max_length": 30}, "위에서 `외부` 나 `Slack 을 쓰지 않음` 을 골랐을 때만 적습니다.", optional=True))
+        role = roles.get(called(name, person) if person else name) or roles.get(name) or (person or {}).get("title", "")
+        blocks.append(_input(f"role:{n}", f"{name} 의 역할", {**_text(role[:75]), "max_length": 75}, optional=True))
+    spoke = [{"text": _plain(name[:75]), "value": str(n)} for n, name in enumerate(names)]
+    outside = "한 줄에 한 명, 이름만 적습니다. 회사 밖 사람은 `이름 / 역할 / 외부` 로 적습니다."
+    return _modal("accept", "회의 정보 확인", "접수", run_id, blocks + [
+        _input("makers", "결정권자", {"type": "multi_static_select", "options": spoke}, "고르면 이 사람이 말한 것만 결정으로 싣습니다.", optional=True),
+        _input("silent", "말하지 않은 참석자", _search("이름으로 찾기", many=True), optional=True),
+        _input("silent_text", "말하지 않은 참석자 (채널에 없는 사람)", _text(multiline=True), outside, optional=True),
+        _input("absent", "참석하지 않았지만 일을 받는 사람", _search("이름으로 찾기", many=True), optional=True),
+        _input("absent_text", "참석하지 않았지만 일을 받는 사람 (채널에 없는 사람)", _text(multiline=True), outside, optional=True),
     ])
+
+
+def _search(placeholder: str, many: bool = False, **extra) -> dict:
+    """치는 대로 봇에게 물어 찾는 칸. 선택지는 who_options 가 준다."""
+    #: min_query_length 를 0 으로 두어 치기 전에도 목록을 보인다 (기본값은 3글자).
+    #: https://docs.slack.dev/reference/block-kit/block-elements/select-menu-element
+    element = {"type": "multi_external_select" if many else "external_select", "placeholder": _plain(placeholder), "min_query_length": 0}
+    return element | {k: v for k, v in extra.items() if v}
+
+
+def _choice(value: str, by_id: dict[str, dict]) -> dict:
+    """사람 하나의 선택지. 멤버 ID 는 값에만 있고 보이지 않는다."""
+    p = by_id.get(value)
+    if p is None:
+        return {"text": _plain("회사 밖 사람 (외부)" if value == OUTSIDE else value), "value": value}
+    other = f" ({p['name']})" if p["name"] != p["shown"] else ""
+    title = f" · {p['title']}" if p["title"] else ""
+    return {"text": _plain(f"@{p['shown']}{other}{title}"[:MAX_OPTION_TEXT]), "value": value}
+
+
+def who_options(block_id: str, query: str, people: list[dict]) -> list[dict]:
+    """검색 칸에 친 글자에 맞는 선택지. 100개까지 보낼 수 있다."""
+    by_id = {p["id"]: p for p in people}
+    #: 말한 사람의 칸에는 채널에 없는 사람도 고를 수 있게 둘을 늘 뒤에 붙인다.
+    rest = [OUTSIDE, NO_SLACK] if block_id.startswith("who:") else []
+    return [_choice(v, by_id) for v in [p["id"] for p in search(query, people)][:100 - len(rest)] + rest]
+
+
+def _who_hint(name: str, utterances: list[dict], people: list[dict], picked: str | None) -> str | None:
+    """고르는 데 도움이 되는 말. "화자 1" 이면 무슨 말을 한 사람인지, 비슷한 사람이 있으면 누구인지."""
+    if is_label(name):
+        said = [u["text"] for u in utterances if u["speaker"] == name]
+        return f"이렇게 말한 사람: “{_short(max(said[:10], key=len))}”"
+    if picked:
+        return None
+    same, near = find(name, people)
+    if len(same) > 1:
+        return f"이름이 같은 사람이 {len(same)}명입니다. 직함을 보고 골라 주세요."
+    return "비슷한 사람: " + ", ".join(f"@{p['shown']}" for p in (same + near)[:5]) if same + near else "채널에서 같은 이름을 찾지 못했습니다."
 
 
 def _value(values: dict, block_id: str) -> str:
     return (values[block_id]["v"].get("value") or "").strip()
 
 
-def _names(text: str) -> list[str]:
-    return [n.strip() for n in text.split(",") if n.strip()]
-
-
 def _people(text: str) -> list[list[str]]:
-    """`이름 / 역할 / 셋째 칸` 줄들을 [이름, 역할, 셋째 칸] 으로. 빠진 칸은 빈 글이다."""
+    """`이름 / 역할 / 외부` 줄들을 [이름, 역할, 셋째 칸] 으로. 빠진 칸은 빈 글이다."""
     return [([part.strip() for part in line.split("/", 2)] + ["", ""])[:3] for line in text.splitlines() if line.strip()]
 
 
-def read_intake(values: dict, spoke: list[str]) -> tuple[dict, list[str], dict[str, str], dict[str, str]]:
-    """접수 창의 값을 (회의 정보, 불참 수신자, 이름마다 셋째 칸, 칸별 오류) 로 읽는다. 오류가 비어 있을 때만 앞의 셋을 쓴다."""
-    errors: dict[str, str] = {}
-    present, away = _people(_value(values, "people")), _people(_value(values, "absent"))
-    
-    contacts = {name: contact for name, _, contact in present + away if contact}
-    attendees = [{"name": name, "role": role} for name, role, _ in present]
-    no_role = [name or "(이름 없음)" for name, role, _ in present if not (name and role)]
-    names = [a["name"] for a in attendees]
-    
-    missing = [s for s in spoke if s not in names]
-    if no_role:
-        errors["people"] = "`이름 / 역할` 로 적어 주세요: " + ", ".join(no_role)
-    elif len(set(names)) < len(names):
-        errors["people"] = "같은 이름이 두 번 있습니다. 구분되게 적어 주세요."
-    elif missing:
-        errors["people"] = "전사본에서 말했는데 여기 없는 사람: " + ", ".join(missing)
+def _picked(values: dict, block_id: str) -> list[str]:
+    """고르는 칸에서 고른 값들. 하나만 고르는 칸이면 0개나 1개다."""
+    v = values[block_id]["v"]
+    return [o["value"] for o in v.get("selected_options") or [v.get("selected_option")] if o]
 
-    makers, absent = _names(_value(values, "makers")), [name for name, _, _ in away]
-    for block_id, rows in (("people", present), ("absent", away)):
-        if odd := [c for _, _, c in rows if c and c != OUTSIDE and not _MEMBER_ID.fullmatch(c)]:
-            errors.setdefault(block_id, "셋째 칸은 멤버 ID (U 로 시작) 나 `외부` 만 적을 수 있습니다: " + ", ".join(odd))
-    if unknown := [m for m in makers if m not in names]:
-        errors["makers"] = "참석자에 없는 이름: " + ", ".join(unknown)
-    if both := [a for a in absent if a in names]:
-        errors["absent"] = "참석자에도 있는 이름: " + ", ".join(both)
-    elif not all(absent) or len(set(absent)) < len(absent):
-        errors["absent"] = "이름이 비었거나 두 번 있습니다. 한 줄에 한 명씩 구분되게 적어 주세요."
-    for a in attendees:
-        if a["name"] in makers and "결정권자" not in a["role"]:
-            a["role"] += ", 결정권자"
+
+def read_intake(values: dict, spoke: list[str], people: list[dict]) -> tuple[dict, dict[str, str]]:
+    """접수 창의 값을 (재료, 칸별 오류) 로 읽는다. 오류가 비어 있을 때만 재료를 쓴다.
+
+    재료의 renamed 는 전사본의 이름 → 초안에서 부를 이름, links 는 전사본의 이름 → 고른 값이다.
+    """
+    errors: dict[str, str] = {}
+    by_id = {p["id"]: p for p in people}
+    chosen: dict[str, str] = {}
+
+    def settle(name: str, choice: str) -> str:
+        #: 초안에서는 사람을 이름으로만 구별한다. 이름만 같은 다른 사람이면 직함이나 번호를 붙여 가른다.
+        title = by_id.get(choice, {}).get("title", "")
+        tries = [name, *([f"{name} ({title[:20]})"] if title else []), *(f"{name} {n}" for n in range(2, 200))]
+        final = next(t for t in tries if chosen.get(t, choice) == choice)
+        chosen[final] = choice
+        return final
+
+    makers, roles, renamed, links = _picked(values, "makers"), {}, {}, {}
+    for n, name in enumerate(spoke):
+        picked = _picked(values, f"who:{n}")
+        if not picked or not (picked[0] in by_id or picked[0] in (OUTSIDE, NO_SLACK)):
+            errors[f"who:{n}"] = "누구인지 골라 주세요. 채널에 없으면 `외부` 나 `Slack 을 쓰지 않음` 을 고릅니다."
+            continue
+        typed = _value(values, f"name:{n}") if is_label(name) else ""
+        person = by_id.get(picked[0])
+        if is_label(name) and not person and (not typed or is_label(typed)):
+            errors[f"name:{n}"] = "Slack 에서 고르지 않았으면 이름을 적어 주세요."
+            continue
+        final = settle(called(name, person) if person else typed or name, picked[0])
+        role = _value(values, f"role:{n}") or (person or {}).get("title") or "참석자"
+        if str(n) in makers and "결정권자" not in role:
+            role += ", 결정권자"
+        #: 한 사람이 "화자 2" 와 "화자 5" 로 나뉘었으면 같은 사람을 고르는 것으로 합쳐진다. 결정권자라고 적힌 역할이 앞선다.
+        if "결정권자" not in roles.get(final, ""):
+            roles[final] = role
+        renamed[name] = final
+        if not is_label(name):
+            links[name] = picked[0]
+
+    absent: list[str] = []
+    for block_id in ("silent", "absent"):
+        for user in _picked(values, block_id):
+            if user not in by_id:
+                errors[block_id] = "찾을 수 없는 사람이 있습니다. 지우고 다시 골라 주세요."
+            elif user in chosen.values():
+                errors[block_id] = f"이미 다른 칸에서 고른 사람입니다: {by_id[user]['shown']}"
+            else:
+                name = settle(by_id[user]["name"], user)
+                if block_id == "silent":
+                    roles[name] = by_id[user]["title"] or "참석자"
+                else:
+                    absent.append(name)
+        for name, role, third in _people(_value(values, f"{block_id}_text")):
+            if not name or third not in ("", OUTSIDE):
+                errors[f"{block_id}_text"] = "한 줄에 한 명씩 `이름` 이나 `이름 / 역할 / 외부` 로 적어 주세요. 채널에 있는 사람은 위 칸에서 고릅니다."
+            elif name in chosen:
+                errors[f"{block_id}_text"] = f"이미 있는 이름입니다: {name}. 다른 사람이면 구분되게 적어 주세요."
+            else:
+                chosen[name] = third or NO_SLACK
+                if block_id == "silent":
+                    roles[name] = role or "참석자"
+                else:
+                    absent.append(name)
+
+    attendees = [{"name": name, "role": role} for name, role in roles.items()]
     meeting = {"title": _value(values, "title"), "date": values["date"]["v"]["selected_date"], "meeting_type": "", "attendees": attendees}
-    return meeting, absent, contacts, errors
+    contacts = {name: choice for name, choice in chosen.items() if choice != NO_SLACK}
+    return {"meeting": meeting, "absent_recipients": absent, "contacts": contacts, "links": links, "renamed": renamed}, errors
 
 
 # ── 승인 ──────────────────────────────────────────────

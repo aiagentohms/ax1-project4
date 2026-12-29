@@ -371,7 +371,7 @@ def _guide(name: str) -> str:
     return f"""
 {name}: 예상 상태 {case.status}{''.join(f'{chr(10)}  일부러 낼 고장: {f}' for f in case.faults)}
   1. 테스트 채널에 shared/eval-set/{MEETING}/script.md 를 올리고 [접수] 를 누른다. 창에 적을 것:
-     제목 {meeting['title']} · 날짜 {meeting['date']} · 참석자
+     제목 {meeting['title']} · 날짜 {meeting['date']} · 말한 사람마다 고를 것 (계정이 없는 사람은 `Slack 을 쓰지 않음`) 과 역할
 {people}
   2. 초안이 오면 {'이 화면의 안내를 기다렸다가 ' if name == 'T1' else ''}[{case.button}] 을 누른다
 """

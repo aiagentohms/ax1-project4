@@ -294,10 +294,10 @@ class Store:
         return {a["name"]: a["role"] for r in rows for a in json.loads(r["material"])["meeting"]["attendees"]}
 
     def known_contacts(self) -> dict[str, str]:
-        """등록이 끝난 회의에서 이름마다 마지막으로 적은 셋째 칸 (멤버 ID 나 '외부')."""
+        """등록이 끝난 회의에서 이름마다 마지막으로 고른 사람 (멤버 ID · '외부' · 'Slack 을 쓰지 않음'). 전사본의 이름과 초안의 이름을 모두 찾는다."""
         with closing(self._connect()) as db:
             rows = db.execute("SELECT material FROM runs WHERE status = 'SUCCEEDED' ORDER BY created_at").fetchall()
-        return {name: contact for r in rows for name, contact in json.loads(r["material"]).get("contacts", {}).items()}
+        return {name: contact for r in rows for part in ("contacts", "links") for name, contact in json.loads(r["material"]).get(part, {}).items()}
 
     def unannounced(self) -> list[str]:
         """지금 상태를 아직 Slack 에 알리지 못한 실행. 알리기 직전에 꺼진 것들이다."""
