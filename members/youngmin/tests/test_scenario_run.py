@@ -53,7 +53,7 @@ class World(test_slack.World):
         tools = {"notion": notion, "calendar": CalendarTool(auth, Store(path), notion.page_url, **web), "slack": SlackNotice(self.dm, notion.page_url)}
         self.content = (config.EVAL_SET_DIR / "P2" / "script.md").read_bytes()
         self.stage = build(name, path, tools, DriveArchive(auth, **web), self.slack, CHANNEL, {BOSS}, llm_extract, fetch=lambda url, token: self.content)
-        self.store = self.stage.store
+        self.store, self.door = self.stage.store, self.stage
         who = AuthorizeResult(enterprise_id=None, team_id="T1", bot_user_id="U_BOT", bot_token="가짜")
         self.app = App(client=self.slack, authorize=lambda: who, signing_secret="x", listener_executor=Inline())
         self.stage.register(self.app)
