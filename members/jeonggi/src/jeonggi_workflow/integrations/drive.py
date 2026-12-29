@@ -124,6 +124,9 @@ class GoogleDriveAPI:
                 access = Credentials(self._credentials.token)
             transport = httplib2.Http(timeout=15)
             with closing(transport):
+                # https://developers.google.com/workspace/drive/api/guides/manage-uploads#resume-upload
+                # Drive SDK가 308을 업로드 진행으로 처리하도록 리다이렉트 대상에서만 제외한다.
+                transport.redirect_codes = transport.redirect_codes - {308}
                 http = google_auth_httplib2.AuthorizedHttp(access, http=transport, max_refresh_attempts=0)
                 service = build("drive", "v3", http=http, cache_discovery=False, static_discovery=True)
                 yield service

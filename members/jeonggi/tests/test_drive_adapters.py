@@ -20,6 +20,8 @@ from jeonggi_workflow.integrations.slack import SlackFile, SlackRequestError, Sl
 
 
 class _Transport:
+    redirect_codes = frozenset({301, 302, 303, 307, 308})
+
     def __init__(self, replies: list[tuple[int, object, dict[str, str]]]) -> None:
         self._replies = replies
         self.calls: list[tuple[str, str, bytes, dict[str, str]]] = []
