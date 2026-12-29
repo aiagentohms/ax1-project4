@@ -2,7 +2,7 @@
 import pytest
 
 from meeting_note_agent.approval import ApprovalService
-from meeting_note_agent.registration import Refused, Registrar, Unclear, build_plan, count, outcome, _told
+from meeting_note_agent.registration import Refused, Registrar, Unclear, build_plan, count, outcome, progress, _told
 from meeting_note_agent.store import AlreadyRunning
 
 from test_approval import start
@@ -242,16 +242,28 @@ def test_blocked_registration_is_undone_backwards(tmp_path):
     world = FakeWorld()
     world.on("due", "refused")
     svc = service(tmp_path, world)
-    steps = []
-    svc.registrar.progress = lambda run_id, n, total: steps.append((svc.store.get_run(run_id)["status"], n, total))
+    seen, remove = [], world.remove
+
+    def watched(step, external_id):
+        run_id = step.key.split(":")[0]
+        seen.append((svc.store.get_run(run_id)["status"], *progress(run_id, svc.review(run_id), svc.store.ledger(run_id), undoing=True)))
+        return remove(step, external_id)
+
+    world.remove = watched
     run = approve(svc)
     assert run["status"] == "COMPENSATED" and "담당자 캘린더의 기한: 쓰지 못함" in run["reason"]
     assert kinds(world.removed) == ["meeting", "task", "minutes"] and world.made == [] and world.tidied == 2
-    #: 막힌 뒤에는 알리지 않는다. 진행 표시는 도구가 바뀔 때마다 "되돌리는 중" 으로 나간다.
-    assert "handover" not in kinds(world.sent) and steps[-2:] == [("COMPENSATING", 0, 3), ("COMPENSATING", 1, 3)]
+    #: 막힌 뒤에는 알리지 않는다. 하나를 없앨 때마다 화면에 보일 수가 오른다. 쓰지 못한 것은 세지 않는다.
+    assert "handover" not in kinds(world.sent) and seen == [("COMPENSATING", 0, 3), ("COMPENSATING", 1, 3), ("COMPENSATING", 2, 3)]
     assert [e["status"] for e in svc.review(run["run_id"])["effects"]] == ["compensated"] * 3 + ["failed"]
     assert last(svc, run)["counts"] == {} and last(svc, run)["remains"] == []
     assert approve(svc)["status"] == "SUCCEEDED"
+
+
+def test_only_what_is_gone_counts_as_undone():
+    #: 없애지 못한 것과 없앴는지 모르는 것까지 세면, 남아 있는 것이 있는데도 막대가 가득 찬다.
+    rows = [{"state": s} for s in ("undone", "done", "stuck", "unknown", "failed")]
+    assert progress("r", {}, rows, undoing=True) == (1, 4)
 
 
 def test_what_could_not_be_undone_is_left_to_a_person(tmp_path):

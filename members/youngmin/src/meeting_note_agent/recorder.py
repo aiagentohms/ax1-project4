@@ -2,8 +2,9 @@
 from __future__ import annotations
 import logging
 import threading
+from contextlib import nullcontext
 from pathlib import Path
-from typing import Callable, Iterable
+from typing import Callable, ContextManager, Iterable
 
 from .registration import Refused, Unclear, audited
 from .store import Store
@@ -24,6 +25,8 @@ class Recorder:
         self.store, self.stt, self.folder, self.spawn = store, stt, folder, spawn
         self.names: Callable[[], Iterable[str]] = lambda: ()
         self.changed: Callable[[str], None] = lambda run_id: None
+        #: 받아쓰는 동안 화면을 움직이게 감싸는 것. 문이 채운다 (slack_door._alive). 문 없이 쓰면 아무 일도 하지 않는다.
+        self.during: Callable[[str], ContextManager] = lambda run_id: nullcontext()
 
     def start(self, run_id: str, user: str) -> bool:
         """받아쓰기를 시작한다. 이미 하고 있거나 끝났으면 False."""
@@ -54,7 +57,8 @@ class Recorder:
         #: 이 함수는 따로 도는 스레드에서 돈다. 여기서 오류가 새면 아무도 모르고 화면은 "받아쓰는 중" 에 멈춘다. 그래서 모두 failed 로 적는다.
         #: _write 가 적은 결과(done · failed)는 changed 가 실패해도 저장소에 남고, 봇을 다시 켤 때 그려진다.
         try:
-            state, facts = self._write(run_id)
+            with self.during(run_id):
+                state, facts = self._write(run_id)
         except Exception:
             log.exception("받아쓰다 오류 %s", run_id)
             state, facts = "failed", {"reason": "받아쓰다 오류가 났습니다"}

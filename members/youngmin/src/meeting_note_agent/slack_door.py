@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import json
 import logging
@@ -15,8 +16,10 @@ import re
 import threading
 import time
 import urllib.request
+from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
+from typing import Callable
 from urllib.parse import urlsplit
 
 from slack_bolt import App
@@ -50,6 +53,14 @@ MAX_BYTES = 1_000_000
 REMIND_AFTER_SECONDS = 24 * 60 * 60
 _EVERY_SECONDS = 600
 
+#: 봇이 일하는 동안 화면을 다시 그리는 간격(초). 처음 1분은 3초마다, 그 뒤로는 10초마다다. 받아쓰기는 30분이 넘게 걸릴 수도 있다.
+#: 메시지를 고치는 요청은 1분에 50번 남짓까지 받아 준다 (docs.slack.dev/reference/methods/chat.update · docs.slack.dev/apis/web-api/rate-limits).
+# ponytail: 회의 하나가 1분에 20번까지 고친다. 셋 이상을 한꺼번에 처리하는 일이 잦아지면 회의 수에 맞춰 간격을 늘린다.
+_BEAT, _SLOW_BEAT, _QUICK_BEATS = 3, 10, 20
+
+#: 봇이 더 할 일이 없는 상태.
+_ENDED = ("SUCCEEDED", "REJECTED", "FAILED", "COMPENSATED", "MANUAL_REQUIRED")
+
 _REFUSED = {
     "denied": "이 버튼을 누를 수 있는 사람이 아닙니다. 바뀐 것은 없습니다.",
     "already": "이미 처리된 요청입니다. 바뀐 것은 없습니다.",
@@ -78,6 +89,16 @@ _NOT_NUDGED = {
     "unsure": "알림이 갔는지 확인하지 못했습니다. 두 번 가지 않게 다시 보내지 않습니다. 직접 확인해 주세요.",
     "error": "다시 알리지 못했습니다. 잠시 뒤에 다시 눌러 주세요.",
 }
+
+
+def _urged(results: dict[str, str]) -> str:
+    """홈 탭에서 알린 결과. 가지 않은 사람은 까닭마다 모아 적는다."""
+    sent = sum(r == "sent" for r in results.values())
+    lines = [f"✅ {sent}명에게 알렸습니다."] if sent else []
+    for why, text in _NOT_NUDGED.items():
+        if who := [f"<@{user}>" for user, r in results.items() if r == why]:
+            lines.append(f"⚠️ {' '.join(who)} · {text}")
+    return "\n".join(lines) or "새로 알릴 일이 없습니다. 그사이 끝났거나 오늘 이미 알린 일입니다."
 
 
 #: [고치기] 를 하지 못한 까닭. 했으면 말하지 않는다. 누른 DM 이 고친 대로 바뀐다.
@@ -144,12 +165,16 @@ class SlackDoor:
         self.recorder, self.fetch_to = recorder, fetch_to
         if recorder:
             recorder.names, recorder.changed = self._names, self._heard
-        service.registrar.progress = lambda *args: self._quietly(self._show_progress, *args)
+            recorder.during = lambda run_id: self._alive(self._show_work, run_id)
+        #: 상태를 읽고 그리는 것을 한 번에 하나씩 한다. 그러지 않으면 늦게 나간 "받아쓰는 중" 이 방금 누른 [접수 안 함] 의 화면을 덮을 수 있다.
+        # ponytail: 회의가 여럿이어도 자물쇠는 하나다. Slack 호출 하나(1초 안쪽)만큼 서로 기다린다.
+        self._drawing = threading.Lock()
 
     def register(self, app: App) -> None:
         """Slack 이 보내는 것과 처리할 함수를 짝짓는다."""
         #: Bolt 는 함수의 인자 이름(ack, body, event …)을 보고 알맞은 값을 넣어 준다.
         app.event("file_shared")(self.on_file)
+        app.event("app_home_opened")(self.on_home)
         app.action("open_accept")(self.on_open_accept)
         app.action("decline")(self.on_decline)
         app.action("transcribe")(self.on_transcribe)
@@ -162,6 +187,7 @@ class SlackDoor:
         app.action(re.compile("^done:"))(self.on_done)
         app.action("nudge")(self.on_nudge)
         app.action("open_change")(self.on_open_change)
+        app.action("urge")(self.on_urge)
         app.view("accept")(self.on_accept)
         #: 고르는 칸은 모두 action_id 가 "v" 다. 그 가운데 봇에게 묻는 것은 접수 창의 검색 칸뿐이다.
         app.options("v")(self.on_search)
@@ -186,7 +212,7 @@ class SlackDoor:
         if suffix in _RECORDINGS and self.recorder:
             return self._take_recording(file, suffix)
         if suffix in _RECORDINGS:
-            return self._say(self._thread_of(file), "녹음 파일은 아직 받지 않습니다. 전사본(`.txt` · `.md`)을 올려 주세요.")
+            return self._say(self._thread_of(file), "지금 켜진 봇은 녹음을 받지 않습니다. 전사본(`.txt` · `.md`)을 올려 주세요.")
         if suffix not in ACCEPTED or file.get("is_external"):
             return
         thread = self._thread_of(file)
@@ -227,23 +253,34 @@ class SlackDoor:
         if why := problem(self.recorder.stt, file["name"], file["size"]):
             return self._say(thread, why)
         part = folder / f"{file['id']}.part"
+        #: 큰 녹음은 내려받는 데 몇 분이 걸린다. "내려받는 중" 을 먼저 보내고, 다 받으면 바로 그 메시지가 접수 메시지로 바뀐다.
+        #: 아직 실행이 없어 run_id 가 비어 있다. 그래서 메시지의 자리(intake_ts)는 저장소에 적히지 않고 여기에만 남는다.
+        place = {"run_id": "", "channel": self.channel, "thread_ts": thread, "intake_ts": None}
+
+        def show(beat: int = 0, seconds: int = 0) -> None:
+            self._draw(place, "intake_ts", "녹음을 내려받는 중입니다.", view.downloading(file["name"], beat, seconds), thread)
+
+        def stop(why: str) -> None:
+            part.unlink(missing_ok=True)
+            self._draw(place, "intake_ts", why, view.only(why), thread)
+
+        self._quietly(show)
         try:
-            key = "m_" + self.fetch_to(file["url_private_download"], self.client.token, part, file["size"])[:12]
+            with self._alive(show):
+                key = "m_" + self.fetch_to(file["url_private_download"], self.client.token, part, file["size"])[:12]
         except OSError:
             log.exception("녹음 내려받기 실패 %s", file["id"])
-            part.unlink(missing_ok=True)
-            return self._say(thread, "녹음을 내려받지 못했습니다. 다시 올려 주세요.")
+            return stop("녹음을 내려받지 못했습니다. 다시 올려 주세요.")
         if self.store.open_run(key):
-            part.unlink()
-            return self._say(thread, self._already(key))
+            return stop(self._already(key))
         path = part.replace(folder / f"{key}{suffix}")
         before = self.store.heard(key)
-        intake = {"channel": self.channel, "thread_ts": thread, "file_name": file["name"], "content": before or ""}
+        intake = {"channel": self.channel, "thread_ts": thread, "file_name": file["name"], "content": before or "", "intake_ts": place["intake_ts"]}
         try:
             run_id = self.store.create_run(key, intake=intake, recording={"path": str(path), "state": "done" if before else "waiting"})
         except AlreadyRunning:
-            #: 같은 녹음 둘이 거의 동시에 왔다. path 는 먼저 온 회의가 쓰고 있으므로 지우지 않는다.
-            return self._say(thread, self._already(key))
+            #: 같은 녹음 둘이 거의 동시에 왔다. path 는 먼저 온 회의가 쓰고 있으므로 지우지 않는다 (part 는 이미 path 로 옮겨져 없다).
+            return stop(self._already(key))
         self.announce(run_id)
         self._quietly(self.roster.refresh)
 
@@ -448,6 +485,48 @@ class SlackDoor:
         if result in texts:
             self.client.chat_postMessage(channel=body["user"]["id"], text=texts[result])
 
+    # ── 홈 탭 ─────────────────────────────────────────
+
+    def on_home(self, event) -> None:
+        """누가 봇의 화면을 열었다. 홈 탭이면 열 때마다 새로 그린다."""
+        #: https://docs.slack.dev/reference/events/app_home_opened — tab 은 home 이거나 messages 다.
+        if event["tab"] == "home":
+            self._draw_home(event["user"])
+
+    def on_urge(self, ack, body, action) -> None:
+        """승인자가 [알리기] 나 [모두에게 알리기] 를 눌렀다. 다시 묻지 않고 바로 보낸다."""
+        ack()
+        user, results = body["user"]["id"], {}
+        if not self.board or user not in self.approvers:
+            return self._draw_home(user)
+        #: 누를 때의 저장소를 다시 읽는다. 화면을 열어 둔 사이에 끝난 일이나 다른 승인자가 알린 일은 보내지 않는다.
+        waiting = self.followup.to_urge(self.board.people(), user)
+        chosen = {who: keys for who, keys in waiting.items() if action["value"] in ("all", who)}
+        self._quietly(self._draw_home, user, results, len(chosen))
+        with self._alive(self._draw_home, user, results, len(chosen)):
+            for who, keys in chosen.items():
+                try:
+                    results[who] = self.followup.urge(who, keys, user)
+                except Exception:
+                    #: 한 사람에게 못 보냈다고 나머지까지 못 받으면 안 된다.
+                    log.exception("알리지 못함")
+                    results[who] = "error"
+        self._draw_home(user, results, len(chosen))
+
+    def _draw_home(self, user: str, results: dict[str, str] | None = None, total: int = 0, beat: int = 0, seconds: int = 0) -> None:
+        """이 사람의 홈 탭을 지금의 저장소로 그린다. results 는 방금 누른 알리기의 결과(사람 → 결과)이고, total 보다 적으면 아직 보내는 중이다."""
+        if not self.board:
+            blocks = view.only("연습(--dry)이나 시험으로 켠 봇이라 보여 드릴 현황이 없습니다.")
+        elif user not in self.approvers:
+            blocks = view.only(f"할 일 현황은 <#{self.channel}> 의 현황판에 있습니다. 내가 맡은 일은 위의 메시지 탭에서 체크합니다. 승인자가 열면 여기에 사람별 현황과 [알리기] 버튼이 보입니다.")
+        else:
+            people, done = self.board.people(), dict(results or {})
+            moving = view.live("urging", beat, seconds, (len(done), total)) if len(done) < total else []
+            said = "" if results is None or moving else _urged(done)
+            blocks = view.home(people, self.followup.to_urge(people, user), self.followup.told_today(), user, f"{self.followup.now():%m-%d %H:%M}", moving, said)
+        #: https://docs.slack.dev/reference/methods/views.publish — 홈 탭은 사람마다 따로라서 다른 사람에게는 보이지 않는다.
+        self.client.views_publish(user_id=user, view={"type": "home", "blocks": blocks})
+
     # ── 알리기 ────────────────────────────────────────
 
     def announce(self, run_id: str) -> None:
@@ -455,44 +534,129 @@ class SlackDoor:
         run, intake = self.store.get_run(run_id), self.store.get_intake(run_id)
         if intake is None or intake["announced"] == run["status"]:
             return
-        self._draw_intake(run, intake)
-        thread = intake["thread_ts"] or intake["intake_ts"]
-
-        if run["draft_version"]:
-            draft, review = self.store.get_draft(run_id, run["draft_version"]), self.service.review(run_id)
-            text, heard = "회의록 초안의 승인을 기다립니다.", self.store.recording(run_id) is not None
-            #: "승인하면 만들 것" 은 등록이 쓰는 것과 같은 함수로 센다. 화면에 적은 수와 실제로 만드는 수가 갈라질 수 없다.
-            counts = registration.count(registration.build_plan(run_id, {**review, "draft": draft}))
-            #: 처음 보낼 때는 @ 를 빼고 보내고 곧바로 고친다. 이미 있는 메시지는 언제나 지금 상태로 고친다.
-            first = intake["approval_ts"] is None
-            if first:
-                self._draw(intake, "approval_ts", text, view.approval_message(run, draft, review, counts, heard=heard), thread)
-            if review.get("contacts") or not first:
-                self._draw(intake, "approval_ts", text, view.approval_message(run, draft, review, counts, self._members(), heard=heard), thread)
+        ended = run["status"] in _ENDED
+        if ended:
+            result, link = self._outcome(run)
+            #: 파일까지 다 넣은 뒤에 "끝났습니다" 로 바꾼다. 넣는 동안에는 아직 일하는 모습으로 보인다.
+            with self._alive(self._show_work, run_id):
+                unfiled = self.service.file_papers(run_id, link)
+                #: 알림만 확인되지 않은 회의도 등록은 끝난 것이라 올린다 (D-045). 연습이나 되돌린 회의는 올리지 않는다.
+                registered = result and not result["dry"] and (run["status"] == "SUCCEEDED" or result["untold"])
+                shared = self._share(run, link) if registered else None
+        with self._drawing:
+            #: 그리는 사이에 다른 스레드가 상태를 바꿨을 수 있어 자물쇠를 잡은 뒤에 다시 읽는다.
+            run, intake = self.store.get_run(run_id), self.store.get_intake(run_id)
+            moving = [] if ended else self._live(run)
+            #: 움직이는 줄은 한 곳에만 둔다. 승인 메시지가 있으면 거기에, 없으면 접수 메시지에.
+            self._draw_intake(run, intake, [] if run["draft_version"] else moving)
+            thread = intake["thread_ts"] or intake["intake_ts"]
+            if run["draft_version"]:
+                self._draw_approval(run, intake, moving)
         if run["status"] == "WAITING_APPROVAL":
             self._schedule_reminder(run, thread)
-        elif run["status"] in ("SUCCEEDED", "REJECTED", "FAILED", "COMPENSATED", "MANUAL_REQUIRED"):
+        elif ended:
             self._cancel_reminder(intake)
-            self._say(thread, view.closing(run, *self._outcome(run), archived=bool(self.store.archive(run_id)), link_of=self._link))
+            self._say(thread, view.closing(run, result, link, archived=bool(self.store.archive(run_id)), link_of=self._link, unfiled=unfiled, shared=shared))
             if self.recorder:
                 self.recorder.drop(run_id)
         self.store.update_intake(run_id, announced=run["status"])
-        #: 승인을 기다리는 회의도 현황판에 있으므로, 상태를 알릴 때마다 다시 그린다.
-        if self.board:
+        #: 승인을 기다리는 회의도 현황판에 있다. 봇이 일하는 동안에는 그리지 않는다. 바뀔 것이 없는데 기다리는 시간만 1 ~ 2초 는다.
+        if self.board and (ended or run["status"] == "WAITING_APPROVAL"):
             self.board.draw(run_id)
 
-    def _draw_intake(self, run: dict, intake: dict, progress: str = "") -> None:
+    def _draw_intake(self, run: dict, intake: dict, moving: list[dict]) -> None:
         rec = self.store.recording(run["run_id"])
         if rec and rec["state"] != "done":
-            return self._draw(intake, "intake_ts", "녹음을 받았습니다. 받아쓸지 골라 주세요.", view.recording_message(run, intake["file_name"], rec))
-        blocks = view.intake_message(run, intake["file_name"], *parse_transcript(intake["content"]), progress)
-        self._draw(intake, "intake_ts", "전사본을 받았습니다. 접수할지 골라 주세요.", blocks)
+            return self._draw(intake, "intake_ts", "녹음을 받았습니다. 받아쓸지 골라 주세요.", view.recording_message(run, intake["file_name"], rec, moving), intake["thread_ts"])
+        blocks = view.intake_message(run, intake["file_name"], *parse_transcript(intake["content"]), recorded=bool(rec), moving=moving)
+        self._draw(intake, "intake_ts", "전사본을 받았습니다. 접수할지 골라 주세요.", blocks, intake["thread_ts"])
 
-    def _show_progress(self, run_id: str, done: int, total: int) -> None:
-        """등록이 다음 도구로 넘어갈 때마다 접수 메시지에 몇 건이 끝났는지 적는다."""
-        #: 명령줄(approval_run)로 시작한 실행에는 접수 메시지가 없다.
-        if intake := self.store.get_intake(run_id):
-            self._draw_intake(self.store.get_run(run_id), intake, f"{done}/{total}")
+    def _draw_approval(self, run: dict, intake: dict, moving: list[dict]) -> None:
+        run_id = run["run_id"]
+        draft, review = self.store.get_draft(run_id, run["draft_version"]), self.service.review(run_id)
+        heard = self.store.recording(run_id) is not None
+        #: "승인하면 만들 것" 은 등록이 쓰는 것과 같은 함수로 센다. 화면에 적은 수와 실제로 만드는 수가 갈라질 수 없다.
+        counts = registration.count(registration.build_plan(run_id, {**review, "draft": draft}))
+        self._draw_people(
+            intake, "approval_ts", "회의록 초안의 승인을 기다립니다.", intake["thread_ts"] or intake["intake_ts"],
+            lambda members: view.approval_message(run, draft, review, counts, members, heard=heard, moving=moving),
+        )
+
+    def _draw_people(self, intake: dict, column: str, text: str, thread: str | None, blocks: Callable[[set[str]], list[dict]]) -> None:
+        """사람 이름이 든 메시지를 그린다. blocks 는 @ 로 부를 사람들을 받아 블록을 만드는 함수다."""
+        #: 처음 보낼 때는 @ 를 빼고 보내고 곧바로 고친다. 보내는 메시지의 @ 는 그 사람에게 알림이 되기 때문이다 (D-041).
+        if intake[column] is None:
+            self._draw(intake, column, text, blocks(set()), thread)
+        self._draw(intake, column, text, blocks(self._members()), thread)
+
+    def _share(self, run: dict, link: str | None) -> str:
+        """등록이 끝난 회의록을 채널에 올리고 그 글의 주소를 돌려준다. 올렸는지 확인하지 못했으면 빈 글."""
+        try:
+            return registration.audited(self.store.note, run["run_id"], "slack", "share", self._post_minutes, run, link)
+        except Exception:
+            #: 등록은 이미 끝났다. 채널에 올리지 못했다고 "등록했습니다" 까지 알리지 못하면 안 된다.
+            log.exception("회의록을 채널에 올리지 못함 %s", run["run_id"])
+            return ""
+
+    def _post_minutes(self, run: dict, link: str | None) -> str:
+        #: 스레드 답글을 채널에도 보내는 방법(reply_broadcast)은 쓰지 않는다. 채널에는 답글을 가리키는 표시가 간다고만 적혀 있어,
+        #: 표와 목록이 채널에서도 다 보이는지 알 수 없다 (docs.slack.dev/messaging/sending-and-scheduling-messages#threading). 그래서 채널에 온전한 글을 올리고 스레드로 가는 링크를 단다.
+        intake, state = self.store.get_intake(run["run_id"]), self.service.review(run["run_id"])
+        thread = self._address(intake, intake["thread_ts"] or intake["intake_ts"])
+        text = view.minutes_message(run, state, link, thread)[0]
+        self._draw_people(intake, "minutes_ts", text, None, lambda members: view.minutes_message(run, state, link, thread, members)[1])
+        return self._address(intake, intake["minutes_ts"])
+
+    # ── 기다리는 동안 ─────────────────────────────────
+
+    @contextmanager
+    def _alive(self, draw: Callable, *args):
+        """안의 일이 끝날 때까지 몇 초마다 draw(*args, 몇 번째, 몇 초째) 를 불러 화면을 움직인다.
+
+        _drawing 을 잡은 채로 열거나 닫지 않는다. draw 도 그 자물쇠를 쓰므로 서로 기다리다 멈춘다.
+        """
+        ended, began = threading.Event(), time.monotonic()
+
+        def beat() -> None:
+            n = 0
+            #: wait 는 그 시간만큼 쉬다가 False 를, 그 전에 일이 끝나면 곧바로 True 를 돌려준다.
+            while not ended.wait(_BEAT if n < _QUICK_BEATS else _SLOW_BEAT):
+                n += 1
+                self._quietly(draw, *args, n, round(time.monotonic() - began))
+
+        thread = threading.Thread(target=beat, daemon=True)
+        thread.start()
+        try:
+            yield
+        finally:
+            ended.set()
+            #: 마지막으로 그리던 것이 끝나기를 기다린다. 그러지 않으면 늦게 도착한 "하는 중" 이 끝난 화면을 덮을 수 있다.
+            thread.join()
+
+    def _show_work(self, run_id: str, beat: int, seconds: int | None) -> None:
+        """이 회의의 움직이는 줄을 다시 그린다. seconds 가 None 이면 멈춘 모습으로 그린다."""
+        with self._drawing:
+            run, intake = self.store.get_run(run_id), self.store.get_intake(run_id)
+            #: 명령줄(approval_run)로 시작한 실행에는 접수 메시지가 없다. 그사이 사람의 차례가 됐으면 그릴 것이 없다.
+            if intake is None or not (moving := self._live(run, beat, seconds)):
+                return
+            #: 여기서 승인 메시지를 새로 보내지는 않는다. 이미 있을 때만 고친다.
+            if intake["approval_ts"]:
+                self._draw_approval(run, intake, moving)
+            else:
+                self._draw_intake(run, intake, moving)
+
+    def _live(self, run: dict, beat: int = 0, seconds: int | None = 0) -> list[dict]:
+        """지금 봇이 하는 일의 움직이는 줄. 봇이 할 일이 없으면 빈 목록."""
+        run_id, status, progress = run["run_id"], run["status"], None
+        if status == "RECEIVED":
+            #: 접수하기 전에 봇이 하는 일은 받아쓰기뿐이다.
+            status = (self.store.recording(run_id) or {}).get("state", status)
+        elif status in ("EXECUTING", "COMPENSATING"):
+            #: 승인 기록은 그래프가 움직이기 시작해야 그래프의 상태에 들어간다. 그 전에도 같은 수를 세게 저장소의 승인자를 넣는다.
+            state = {**self.service.review(run_id), "draft": self.store.get_draft(run_id, run["draft_version"]), "approval": {"approver": run["approver"]}}
+            progress = registration.progress(run_id, state, self.store.ledger(run_id), undoing=status == "COMPENSATING")
+        return view.live(status, beat, seconds, progress)
 
     def _quietly(self, show, *args) -> None:
         """화면을 그리다 난 오류로 일을 멈추지 않는다."""
@@ -517,10 +681,10 @@ class SlackDoor:
             log.exception("Notion 주소를 읽지 못함 %s", page_id)
             return None
 
-    def _draw(self, intake: dict, column: str, text: str, blocks: list[dict], thread: str | None = None) -> None:
-        """메시지가 없으면 보내고, 있으면 고친다."""
+    def _draw(self, intake: dict, column: str, text: str, blocks: list[dict], thread: str | None) -> None:
+        """메시지가 없으면 보내고, 있으면 고친다. thread 가 None 이면 채널에 바로 보낸다."""
         if intake[column] is None:
-            sent = self.client.chat_postMessage(channel=intake["channel"], thread_ts=thread or intake["thread_ts"], text=text, blocks=blocks)
+            sent = self.client.chat_postMessage(channel=intake["channel"], thread_ts=thread, text=text, blocks=blocks)
             intake[column] = sent["ts"]
             self.store.update_intake(intake["run_id"], **{column: sent["ts"]})
             return
@@ -555,8 +719,9 @@ class SlackDoor:
 
     def _members(self) -> set[str]:
         """채널에 있는 사람의 멤버 ID. 알 수 없으면 비어 있고, 그때는 이름이 코드 모양으로 보인다."""
+        #: 몇 초마다 다시 그리는 화면이 쓰므로 매번 Slack 에 묻지 않고 접수할 때 읽은 명단을 쓴다.
         try:
-            return set(self.client.conversations_members(channel=self.channel, limit=200)["members"])
+            return {p["id"] for p in self._people()}
         except SlackApiError:
             log.exception("채널 사람 목록을 읽지 못함")
             return set()
@@ -589,11 +754,14 @@ class SlackDoor:
         #: 초안은 몇 초에서 몇 분, 등록은 수십 초가 걸린다. 버튼을 먼저 치워야 눌렀는데 아무 일도 없는 것처럼 보이지 않는다.
         self._quietly(self.announce, run_id)
         try:
-            self.service.proceed(run_id)
+            with self._alive(self._show_work, run_id):
+                self.service.proceed(run_id)
         except Exception:
             log.exception("실행 %s 이 멈춤", run_id)
-            intake = self.store.get_intake(run_id)
-            self._say(intake["thread_ts"] or intake["intake_ts"], "처리가 중간에 멈췄습니다. 봇을 다시 켜면 멈춘 곳부터 이어 갑니다.")
+            #: 움직이던 줄을 멈춘 모습으로 바꾼다. 그대로 두면 아직 일하는 줄 안다.
+            self._quietly(self._show_work, run_id, 0, None)
+            if intake := self.store.get_intake(run_id):
+                self._say(intake["thread_ts"] or intake["intake_ts"], "처리가 중간에 멈췄습니다. 봇을 다시 켜면 멈춘 곳부터 이어 갑니다.")
             return
         self.announce(run_id)
 
@@ -609,8 +777,11 @@ class SlackDoor:
         intake = run and self.store.get_intake(run["run_id"])
         if not intake or not intake["intake_ts"]:
             return text
-        link = self.client.chat_getPermalink(channel=intake["channel"], message_ts=intake["intake_ts"])["permalink"]
-        return f"{text}\n<{link}|그 회의 보기>"
+        return f"{text}\n<{self._address(intake, intake['intake_ts'])}|그 회의 보기>"
+
+    def _address(self, intake: dict, ts: str) -> str:
+        """메시지 하나의 주소."""
+        return self.client.chat_getPermalink(channel=intake["channel"], message_ts=ts)["permalink"]
 
     def _thread_of(self, file: dict) -> str | None:
         """파일을 올린 메시지의 자리. 찾지 못하면 None 이고, 그때는 채널에 바로 답한다."""
@@ -636,17 +807,14 @@ def real_tools(store: Store) -> tuple[dict[str, Tool], DriveArchive]:
     }, DriveArchive(google)
 
 
-def open_recorder(store: Store, dry: bool) -> tuple[Recorder | None, str]:
+def open_recorder(store: Store) -> tuple[Recorder | None, str]:
     """(녹음을 받아쓰는 것, 켤 때 터미널에 보일 말). 준비가 안 됐으면 None 이고 봇은 전사본만 받는다."""
-    #: ponytail: 실제로 등록하는 봇은 아직 녹음을 받지 않는다. 원본을 Drive 에 보관하지 못하면 초안을 만들지 않기로 했는데(D-051),
-    #: 지금의 보관은 글만 올린다. 큰 파일 올리기가 생기는 다음 묶음에서 이 두 줄을 지운다.
-    if not dry:
-        return None, "녹음은 받지 않습니다. 원본을 Drive 에 보관하는 부분이 아직 없어 연습(--dry)에서만 받습니다."
     try:
         stt = open_transcriber()
     except Refused as e:
         return None, f"녹음은 받지 않습니다. {e} (docs/ACCOUNTS.md 6절)"
-    return Recorder(store, stt, config.MEMBER_DIR / "data" / "recordings"), f"녹음도 받습니다. 받아쓰기는 실제 {stt.name} 를 부르고 사용량이 듭니다. 가상 회의의 녹음만 올려 주세요."
+    #: 연습과 실제가 같은 녹음을 받아도 한쪽이 끝나며 다른 쪽의 사본을 지우지 않게 폴더를 나눈다 (dry · runs).
+    return Recorder(store, stt, store.path.parent / "recordings" / store.path.stem), f"녹음도 받습니다. 받아쓰기는 실제 {stt.name} 를 부르고 사용량이 듭니다. 가상 회의의 녹음만 올려 주세요."
 
 
 def door_client(token: str) -> WebClient:
@@ -680,6 +848,21 @@ def check_tools(tools: dict) -> None:
             raise SystemExit(f"{name} 을 쓸 수 없습니다: {e} (docs/ACCOUNTS.md)")
 
 
+def alone():
+    """이 컴퓨터에서 봇을 하나만 켠다. 이미 켜져 있으면 까닭을 말하고 끝낸다. 돌려준 것을 쥐고 있는 동안 자리가 잠긴다."""
+    #: 둘이 켜지면 Slack 이 이벤트를 나눠 보내, 시험으로 올린 파일이 실제 봇으로 갈 수 있다.
+    #: 잠금은 프로그램이 어떻게 끝나든 운영체제가 푼다. 그래서 갑자기 꺼져도 다음에 못 켜는 일이 없다.
+    #: https://docs.python.org/3/library/fcntl.html#fcntl.flock
+    path = config.DB_PATH.parent / "bot.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock = path.open("w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise SystemExit("봇이 이미 켜져 있습니다. 항상 켜 둔 봇이면 bash members/youngmin/scripts/bot.sh off 로, 터미널에서 켠 봇이면 그 창에서 Ctrl+C 로 먼저 끄세요.")
+    return lock
+
+
 def listen(door: SlackDoor) -> SocketModeHandler:
     """Slack 이 보내는 것을 이 문으로 잇는다. 아직 듣기 시작하지는 않는다."""
     app = App(client=door.client)
@@ -707,6 +890,7 @@ def main() -> None:
     #: httpx 는 요청마다 주소를 한 줄씩 적는다. 할 일이 많으면 볼 것이 묻혀서 줄인다.
     logging.getLogger("httpx").setLevel(logging.WARNING)
     require_env(dry)
+    lock = alone()
 
     path = config.DRY_DB_PATH if dry else config.DB_PATH
     tools, drive = (dry_tools(), None) if dry else real_tools(Store(path))
@@ -715,11 +899,13 @@ def main() -> None:
     service = ApprovalService(tools, path, archive=drive.save if drive else None)
     #: 연습은 채널에 현황판을 만들지 않는다. 연습으로 "등록한" 회의가 실제 할 일처럼 보이면 안 된다.
     board = None if dry else Board(service, config.SLACK_CHANNEL_ID, config.SLACK_CANVAS_ID)
-    recorder, about = open_recorder(service.store, dry)
+    recorder, about = open_recorder(service.store)
     door = SlackDoor(service, door_client(config.SLACK_BOT_TOKEN), config.SLACK_CHANNEL_ID, config.SLACK_APPROVERS, link=None if dry else tools["notion"].page_url, board=board, recorder=recorder)
     handler = listen(door)
 
-    service.recover()
+    #: 꺼지면서 멈춘 회의를 마저 한다. 버튼을 눌렀을 때와 같은 길이라 화면도 함께 움직인다.
+    for run_id in service.store.unfinished():
+        door._advance(run_id)
     if recorder:
         recorder.resume()
     for run_id in service.store.unannounced():

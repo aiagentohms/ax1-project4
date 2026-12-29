@@ -1,7 +1,6 @@
 """Slack 화면: 메시지와 창의 모양(Block Kit)을 만들고, 창에 적힌 값을 읽는다. Slack 을 부르지 않는다."""
 from __future__ import annotations
 
-import re
 from datetime import date
 from typing import Callable
 
@@ -16,11 +15,16 @@ MAX_ELEMENTS = 25
 MAX_OPTION_TEXT = 75
 MAX_TEAM = 20
 MAX_LEFT = 10
+MAX_HOME = 70
+MAX_SQUARES = 60
 
 _NOBODY = "-"
 ADDED = "승인자가 추가"
 
 _KEPT = {"decisions": "등록할 결정", "open_items": "등록할 미결"}
+
+#: 할 일 하나를 네모 하나로 보인다: 완료 · 남은 일 · 기한 지남. 색만으로 알게 하지 않고 옆에 늘 수나 말을 함께 적는다. 네모를 늘어놓는 순서도 이 순서다.
+DONE, LEFT, LATE = SQUARES = "🟩⬜🟥"
 
 OUTSIDE = "외부"
 NO_SLACK = "Slack 을 쓰지 않음"
@@ -77,19 +81,100 @@ def speakers(utterances: list[dict]) -> list[str]:
     return list(dict.fromkeys(u["speaker"] for u in utterances))
 
 
-# ── 접수 ──────────────────────────────────────────────
+def only(text: str) -> list[dict]:
+    """글 한 덩이뿐인 메시지."""
+    return [_section(text)]
 
 
-_WORKING = {
-    "VALIDATED": " 초안을 만드는 중입니다.",
-    "WAITING_APPROVAL": " 초안이 아래에 있습니다. 승인을 기다립니다.",
-    "EXECUTING": " 등록하는 중입니다.",
-    "COMPENSATING": " 등록하다 오류가 나서 만든 것을 되돌리는 중입니다.",
+# ── 기다리는 동안 ─────────────────────────────────────
+
+#: 봇이 일하는 동안에는 메시지를 몇 초마다 고쳐 그린다. 모래시계가 뒤집히고, 초가 올라가고, 막대가 움직인다.
+#: Slack 에는 스스로 도는 표시가 없다. 그래서 움직인다는 것은 곧 봇이 방금 고쳤다는 뜻이고, 멈춰 있으면 정말 멈춘 것이다.
+
+BAR = 10
+
+#: 봇이 하는 일마다 (무엇을 하는 중인가, 보통 얼마나 걸리는가). 여기에 없는 상태는 사람을 기다리는 중이거나 끝난 것이다.
+#: 걸리는 시간은 12-28 ~ 29 실제 실행의 감사 기록에서 쟀다: 초안 7 ~ 15초, 등록 12 ~ 15초, 되돌리기 7 ~ 8초, 파일 넣기 6 ~ 12초.
+_DOING = {
+    "downloading": ("녹음을 내려받는 중입니다", "파일이 크면 몇 분 걸립니다"),
+    "sending": ("녹음을 전사 서비스로 보내는 중입니다", "파일이 크면 몇 분 걸립니다"),
+    "running": ("받아쓰는 중입니다", "전사 서비스가 붐비면 30분이 넘게 걸립니다"),
+    "VALIDATED": ("초안을 만드는 중입니다", "보통 20초 안팎이고 회의가 길면 더 걸립니다"),
+    "EXECUTING": ("등록하는 중입니다", "보통 20초 안팎이고 할 일이 많으면 더 걸립니다"),
+    "COMPENSATING": ("등록하다 오류가 나서 만든 것을 되돌리는 중입니다", "보통 10초 안팎입니다"),
+    "SUCCEEDED": ("등록을 마치고 전사본과 회의록을 Drive 에 넣는 중입니다", "보통 10초 안팎입니다"),
+    "urging": ("남은 일을 알리는 중입니다", "한 사람에 1초 안팎입니다"),
+}
+#: 알림만 확인되지 않은 회의도 등록은 끝난 것이라 파일을 넣는다 (D-045).
+_DOING["MANUAL_REQUIRED"] = _DOING["SUCCEEDED"]
+
+
+def live(doing: str, beat: int = 0, seconds: int | None = 0, progress: tuple[int, int] | None = None) -> list[dict]:
+    """봇이 지금 무엇을 하는지 보이는 움직이는 줄. 봇이 할 일이 없는 상태면 빈 목록이다.
+
+    beat 는 몇 번째로 다시 그리는가, seconds 는 시작하고 지난 초(None 이면 멈춘 것), progress 는 (끝난 수, 전체 수)다.
+    """
+    if doing not in _DOING:
+        return []
+    if seconds is None:
+        return only("⏸️ *멈췄습니다*. 봇을 다시 켜면 멈춘 곳부터 이어 갑니다.")
+    what, usual = _DOING[doing]
+    return [
+        _section(f"{'⏳⌛'[beat % 2]} *{what}* · {_since(seconds)}\n{_bar(beat, progress)}"),
+        _foot(f"{usual}. 초가 올라가는 동안은 일하고 있는 것이니 기다리시면 됩니다. 1분 넘게 그대로면 봇이 꺼진 것입니다. 봇을 켠 사람에게 알려 주세요."),
+    ]
+
+
+def _since(seconds: int) -> str:
+    if not seconds:
+        return "방금 시작"
+    return f"{seconds // 60}분 {seconds % 60}초째" if seconds >= 60 else f"{seconds}초째"
+
+
+def _bar(beat: int, progress: tuple[int, int] | None) -> str:
+    """막대 열 칸. 몇 건인지 알면 끝난 만큼 채우고, 모르면 한 칸이 왼쪽에서 오른쪽으로 되풀이해 간다."""
+    done, total = progress or (0, 0)
+    if total:
+        #: 나머지는 버린다. 다 끝나기 전에 가득 찬 것으로 보이지 않는다.
+        full = done * BAR // total
+        return f"{'🟩' * full}{'⬜' * (BAR - full)} {total}건 가운데 {done}건"
+    return "⬜" * (beat % BAR) + "🟦" + "⬜" * (BAR - 1 - beat % BAR)
+
+
+_STEPS = ("받아쓰기", "접수", "초안", "승인", "등록")
+
+#: 실행 상태 → (몇 번째 단계인가, 그 단계의 표시). ⏳ 는 봇이 일하는 중, 🙋 는 사람을 기다리는 중이다.
+_AT = {
+    "RECEIVED": (1, "🙋"), "VALIDATED": (2, "⏳"), "WAITING_APPROVAL": (3, "🙋"), "REJECTED": (3, "🚫"),
+    "EXECUTING": (4, "⏳"), "COMPENSATING": (4, "⏳"), "SUCCEEDED": (5, ""),
 }
 
 
-def intake_message(run: dict, file_name: str, utterances: list[dict], unread: int, progress: str = "") -> list[dict]:
-    """접수 메시지. progress 는 등록 중일 때만 붙는 "4/10" 이다."""
+def _steps(at: int, mark: str, recorded: bool) -> dict:
+    """어디까지 왔는지 한 줄. at 번째 단계에 mark 를 붙이고, 앞은 끝남(✅), 뒤는 아직(⬜)이다. 녹음에서 온 회의만 받아쓰기 단계가 있다."""
+    marks = ["✅"] * at + [mark] + ["⬜"] * len(_STEPS)
+    steps = [f"{m} *{name}*" if n == at else f"{m} {name}" for n, (m, name) in enumerate(zip(marks, _STEPS))]
+    return _section("  ›  ".join(steps[0 if recorded else 1:]))
+
+
+def _where(run: dict, recorded: bool) -> dict:
+    """이 실행이 어디까지 왔는지 한 줄."""
+    #: 끝내지 못한 실행은 승인을 받았는지로 어느 단계에서 막혔는지 안다.
+    return _steps(*(_AT.get(run["status"]) or (4 if run["decision"] else 2, "⚠️")), recorded)
+
+
+# ── 접수 ──────────────────────────────────────────────
+
+
+_NOTE = {
+    "WAITING_APPROVAL": " 초안이 아래에 있습니다. 승인을 기다립니다.",
+    "EXECUTING": " 등록하는 중입니다. 얼마나 됐는지는 아래 승인 메시지에 보입니다.",
+    "COMPENSATING": " 등록하다 오류가 났습니다. 얼마나 되돌렸는지는 아래 승인 메시지에 보입니다.",
+}
+
+
+def intake_message(run: dict, file_name: str, utterances: list[dict], unread: int, recorded: bool = False, moving: list[dict] | None = None) -> list[dict]:
+    """접수 메시지. recorded 는 녹음에서 온 회의인가, moving 은 봇이 일하는 동안 붙는 움직이는 줄(live)이다."""
     names = speakers(utterances)
     shown = ", ".join(names[:20]) + (f" 외 {len(names) - 20}명" if len(names) > 20 else "")
     text = f"*{esc(file_name)}* 을 받았습니다. 발화 {len(utterances)}개 · 말한 사람 {esc(shown)}"
@@ -97,29 +182,31 @@ def intake_message(run: dict, file_name: str, utterances: list[dict], unread: in
         text += f"\n:warning: `이름: 발언` 모양이 아니어서 읽지 못한 줄이 {unread}개 있습니다. 그 내용은 초안에 들어가지 않습니다."
     if run["status"] == "RECEIVED":
         actions = [_button("open_accept", "접수", run["run_id"], style="primary"), _button("decline", "접수 안 함", run["run_id"])]
-        return [_section(text + "\n회의록을 만들까요?"), {"type": "actions", "elements": actions}]
+        return [_where(run, recorded), _section(text + "\n회의록을 만들까요?"), {"type": "actions", "elements": actions}]
     if run["approver"] is None:
-        return [_section(text + "\n접수하지 않았습니다.")]
-    return [_section(text + f"\n이 회의의 승인자: <@{run['approver']}>.{_WORKING.get(run['status'], '')}{f' ({progress})' if progress else ''}")]
+        return only(text + "\n접수하지 않았습니다.")
+    return [_where(run, recorded), _section(text + f"\n이 회의의 승인자: <@{run['approver']}>.{_NOTE.get(run['status'], '')}"), *(moving or [])]
 
 
-_HEARING = {
-    "waiting": "받아쓸까요? [받아쓰기 시작] 을 누르면 녹음과 채널 참여자의 한글 이름이 바깥 전사 서비스로 나갑니다. 누르기 전에는 나가지 않습니다.",
-    "sending": "녹음을 전사 서비스로 보내는 중입니다.",
-    "running": "받아쓰는 중입니다. 전사 서비스가 붐비면 30분이 넘게 걸릴 수 있습니다.",
-}
+def downloading(file_name: str, beat: int = 0, seconds: int = 0) -> list[dict]:
+    """녹음을 내려받는 동안의 메시지. 다 받으면 같은 자리가 recording_message 로 바뀐다."""
+    return [_steps(0, "⏳", True), _section(f"녹음 *{esc(file_name)}* 이 올라왔습니다."), *live("downloading", beat, seconds)]
 
 
-def recording_message(run: dict, file_name: str, rec: dict) -> list[dict]:
+def recording_message(run: dict, file_name: str, rec: dict, moving: list[dict] | None = None) -> list[dict]:
     """아직 받아쓰지 않은 녹음의 접수 메시지. 다 받아쓰면 같은 자리가 intake_message 로 바뀐다."""
     text = f"녹음 *{esc(file_name)}* 을 받았습니다."
     if run["status"] != "RECEIVED":
-        return [_section(text + "\n접수하지 않았습니다.")]
+        return only(text + "\n접수하지 않았습니다.")
     actions = [_button("decline", "접수 안 함", run["run_id"])]
-    if rec["state"] in ("waiting", "failed"):
-        actions.insert(0, _button("transcribe", "받아쓰기 시작" if rec["state"] == "waiting" else "다시 받아쓰기", run["run_id"], style="primary"))
-    said = _HEARING.get(rec["state"]) or f":warning: 받아쓰지 못했습니다. {esc(rec['reason'] or '')}."
-    return [_section(f"{text}\n{said}"), {"type": "actions", "elements": actions}]
+    if rec["state"] == "waiting":
+        actions.insert(0, _button("transcribe", "받아쓰기 시작", run["run_id"], style="primary"))
+        text += "\n받아쓸까요? [받아쓰기 시작] 을 누르면 녹음과 채널 참여자의 한글 이름이 바깥 전사 서비스로 나갑니다. 누르기 전에는 나가지 않습니다."
+    elif rec["state"] == "failed":
+        actions.insert(0, _button("transcribe", "다시 받아쓰기", run["run_id"], style="primary"))
+        text += f"\n:warning: 받아쓰지 못했습니다. {esc(rec['reason'] or '')}."
+    mark = {"waiting": "🙋", "failed": "⚠️"}.get(rec["state"], "⏳")
+    return [_steps(0, mark, True), _section(text), *(moving or []), {"type": "actions", "elements": actions}]
 
 
 def intake_modal(run_id: str, title: str, day: str, utterances: list[dict], people: list[dict], roles: dict[str, str], before: dict[str, str]) -> dict:
@@ -329,18 +416,64 @@ def _made(counts: dict[str, int]) -> str:
     return " · ".join(text.format(counts[kind]) for kind, text in _COUNTED.items() if counts.get(kind))
 
 
-def approval_message(run: dict, draft: dict, review: dict, counts: dict[str, int], members: frozenset[str] | set[str] = frozenset(), today: date | None = None, heard: bool = False) -> list[dict]:
+def _absent(draft: dict, review: dict) -> list[str]:
+    """회의에 없었지만 일을 받는 사람."""
+    #: 고치기 창에서 이름을 적어 더한 담당자는 접수 창의 불참 수신자 칸에 없다. 참석자가 아니면 모두 불참자다 (D-033).
+    present = {a["name"] for a in review["meeting"]["attendees"]}
+    return list(dict.fromkeys(review.get("absent_recipients", []) + [i["owner"] for i in draft["action_items"] if i["owner"] and i["owner"] not in present]))
+
+
+def _decisions(draft: dict) -> list[dict]:
+    if not draft["decisions"]:
+        return []
+    return [_rich(_line(_t(f"✅ 결정 {len(draft['decisions'])}건", bold=True)), _list([_line(_t(d["text"], bold=True)) for d in draft["decisions"]]))]
+
+
+def _tasks(items: list[dict], review: dict, absent: list[str], members: frozenset[str] | set[str]) -> list[dict]:
+    """사람마다 맡은 할 일. 참석자 명단 → 불참 수신자 → 담당자 없음의 순서이고, 맡은 일이 없는 사람은 적지 않는다."""
+    contacts, people = review.get("contacts", {}), []
+    for name in dict.fromkeys([a["name"] for a in review["meeting"]["attendees"]] + absent + [None]):
+        if mine := [i for i in items if i["owner"] == name]:
+            who = _t("담당자 없음", bold=True) if not name else {"type": "user", "user_id": contacts[name]} if contacts.get(name) in members else _t(name, code=True)
+            people.append([_line(who, _t(f"{_tag(name, contacts, absent) if name else ''} · 할 일 {len(mine)}건")), *_task_lines(mine)])
+    return [_rich(*(line for lines in pack for line in lines)) for pack in _packs(people, MAX_PEOPLE_BLOCKS)]
+
+
+def _open_items(draft: dict) -> list[dict]:
+    if not draft["open_items"]:
+        return []
+    return [_rich(_line(_t(f"미결 {len(draft['open_items'])}건", bold=True)), _list([_line(_t(o["text"])) for o in draft["open_items"]]))]
+
+
+def minutes_message(run: dict, state: dict, link: str | None, thread: str, members: frozenset[str] | set[str] = frozenset()) -> tuple[str, list[dict]]:
+    """채널에 올리는 회의록: 모두가 볼 결정 · 할 일 · 미결. (알림 창에 뜨는 글, 블록) 을 돌려준다. link 는 Notion 회의록, thread 는 승인한 스레드의 주소다."""
+    meeting, draft = state["meeting"], state["draft"]
+    where = " · ".join([f"회의한 날 {_day(meeting['date'])}", f"참석자 {len(meeting['attendees'])}명", *([f"<{link}|Notion 에서 보기>"] if link else []), f"<{thread}|스레드 보기>"])
+    parts = [b for b in (_decisions(draft), _tasks(draft["action_items"], state, _absent(draft, state), members), _open_items(draft)) if b]
+    return f"회의록이 등록됐습니다: {esc(meeting['title'])}", [
+        {"type": "header", "text": _plain(f"회의록 · {meeting['title']}"[:150])}, _section(where), {"type": "divider"},
+        *([b for part in parts for b in part] or only("정한 것과 할 일이 없는 회의입니다.")),
+        _foot(f"<@{run['approver']}> 님이 승인했습니다 · {_when(run)}. 틀린 것이 있으면 승인자에게 알려 주세요. 승인한 때의 내용이고, 그 뒤에 바뀐 것과 진행은 이 채널의 현황판에 있습니다."),
+    ]
+
+
+def _when(run: dict) -> str:
+    return (run["decided_at"] or "")[:16].replace("T", " ")
+
+
+def approval_message(
+    run: dict, draft: dict, review: dict, counts: dict[str, int], members: frozenset[str] | set[str] = frozenset(),
+    today: date | None = None, heard: bool = False, moving: list[dict] | None = None,
+) -> list[dict]:
     """초안 전체와 버튼. run 의 상태가 승인 대기가 아니면 버튼 대신 결과를 적는다.
 
     counts 는 승인하면 만들 것의 수다 (registration.count). members 는 채널에 있는 사람의 멤버 ID 다.
     여기에 있는 사람만 @ 로 부르고, 나머지는 이름을 코드 모양으로 적는다. heard 는 녹음을 받아쓴 글로 만든 초안인가다.
+    moving 은 봇이 일하는 동안 붙는 움직이는 줄(live)이다.
     """
     meeting, contacts = review["meeting"], review.get("contacts", {})
     items, changes = draft["action_items"], review.get("auto_changes") or []
-    #: 고치기 창에서 이름을 적어 더한 담당자는 접수 창의 불참 수신자 칸에 없다. 참석자가 아니면 모두 불참자다 (D-033).
-    present = {a["name"] for a in meeting["attendees"]}
-    absent = list(dict.fromkeys(review.get("absent_recipients", []) + [i["owner"] for i in items if i["owner"] and i["owner"] not in present]))
-    waiting = run["status"] == "WAITING_APPROVAL"
+    absent, waiting = _absent(draft, review), run["status"] == "WAITING_APPROVAL"
     firm = [i for i in items if i["status"] != "확인 필요"]
     weak = [(n, i) for n, i in enumerate(items) if i["status"] == "확인 필요"]
     away = sum(i["owner"] in absent for i in items)
@@ -359,9 +492,6 @@ def approval_message(run: dict, draft: dict, review: dict, counts: dict[str, int
     plan = _made(counts)
     off = counts.get("task", 0) - counts.get("due", 0)
 
-    def who(name: str) -> dict:
-        return {"type": "user", "user_id": contacts[name]} if contacts.get(name) in members else _t(name, code=True)
-
     #: 받아쓴 글은 "2월 5일" 을 다른 말로 적은 적이 있다 (docs/ACCOUNTS.md 6절). 근거도 같은 글에서 오므로 근거만 봐서는 틀린 줄 모른다.
     listened = "\n:studio_microphone: *녹음을 받아쓴 글로 만든 초안입니다.* 이름 · 날짜 · 숫자가 잘못 적혔을 수 있으니 기한과 담당자를 회의 기억과 견줘 주세요." if heard else ""
     blocks = [
@@ -369,22 +499,7 @@ def approval_message(run: dict, draft: dict, review: dict, counts: dict[str, int
         _section(f"<@{run['approver']}> 님, 초안을 확인해 주세요.\n회의한 날 {meeting['date']} · 참석자 {len(meeting['attendees'])}명\n*주의해서 볼 것*: {notice}{listened}"),
         _foot("승인자는 이 초안을 등록할지 정합니다. 결정권자는 회의에서 무엇을 정했는지의 기준이 되는 사람입니다."),
     ]
-    if draft["decisions"]:
-        decided = _list([_line(_t(d["text"], bold=True)) for d in draft["decisions"]])
-        blocks.append(_rich(_line(_t(f"✅ 결정 {len(draft['decisions'])}건", bold=True)), decided))
-    blocks.append({"type": "divider"})
-
-    #: 사람의 순서는 참석자 명단 → 불참 수신자 → 담당자 없음이다. 맡은 일이 없는 사람은 적지 않는다.
-    people = []
-    for name in dict.fromkeys([a["name"] for a in meeting["attendees"]] + absent + [None]):
-        if mine := [i for i in firm if i["owner"] == name]:
-            tag = _tag(name, contacts, absent) if name else ""
-            people.append([_line(who(name) if name else _t("담당자 없음", bold=True), _t(f"{tag} · 할 일 {len(mine)}건")), *_task_lines(mine)])
-    blocks += [_rich(*(line for lines in pack for line in lines)) for pack in _packs(people, MAX_PEOPLE_BLOCKS)]
-
-    if draft["open_items"]:
-        blocks.append(_rich(_line(_t(f"미결 {len(draft['open_items'])}건", bold=True)), _list([_line(_t(o["text"])) for o in draft["open_items"]])))
-
+    blocks += [*_decisions(draft), {"type": "divider"}, *_tasks(firm, review, absent, members), *_open_items(draft)]
     if weak or changes:
         blocks.append({"type": "divider"})
     if weak:
@@ -404,10 +519,9 @@ def approval_message(run: dict, draft: dict, review: dict, counts: dict[str, int
         approved = f"고쳐서 승인했습니다 (고친 곳 {edits})" if edits else "승인했습니다"
         said = {"approve": approved, "reject": "거절했습니다"}.get(run["decision"], "끝났습니다")
         reason = f"\n사유: {esc(run['reason'])}" if run["reason"] else ""
-        when = (run["decided_at"] or "")[:16].replace("T", " ")
-        #: 버튼이 있던 자리에 바로 보여야 한 번 더 누르지 않는다. 실제 등록은 승인 뒤 20초쯤 걸렸다 (12-28).
-        going = "\n등록하는 중입니다. 끝나면 이 스레드에 알립니다." if run["status"] == "EXECUTING" else ""
-        return [*blocks, _section(f"*<@{run['approver']}> 님이 {said}.* {when}{going}{reason}")]
+        #: 버튼이 있던 자리에 바로 보여야 한 번 더 누르지 않는다. 일하는 동안에는 움직이는 줄이, 끝나면 끝났다는 말이 붙는다.
+        end = "" if moving or run["decision"] != "approve" else "\n✅ 끝났습니다. 결과는 아래 글에 있습니다." if run["status"] == "SUCCEEDED" else "\n⚠️ 확인할 것이 있습니다. 아래 글을 봐 주세요."
+        return [*blocks, _section(f"*<@{run['approver']}> 님이 {said}.* {_when(run)}{reason}{end}"), *(moving or [])]
 
     value = f"{run['run_id']}:{run['draft_version']}"
     confirm = {"title": _plain("이대로 승인할까요?"), "text": _plain(f"승인하면 만들 것: {plan}"), "confirm": _plain("승인"), "deny": _plain("더 보기")}
@@ -663,6 +777,11 @@ def _changer(run_id: str, items: list[dict], checks: dict[str, dict]) -> list[di
     return [{**_section("담당자나 기한을 바꾸거나 할 일을 취소할 수 있습니다."), "accessory": _button("open_change", "고치기", run_id)}]
 
 
+def _code(name: str) -> str:
+    """이름을 코드 모양으로. @ 로 부르지 않는 사람에게 쓴다."""
+    return f"`{esc(name).replace('`', chr(39))}`"
+
+
 def _so_far(items: list[dict], checks: dict[str, dict]) -> str:
     done = sum(_is_done(i, checks) for i in items)
     return f"\n{len(items)}건 가운데 {done}건 완료" if done else ""
@@ -710,16 +829,15 @@ def handover_message(data: dict, link: str, checks: dict[str, dict]) -> tuple[st
     def progress(p: dict) -> dict:
         """본인이 체크하는 사람 하나: 얼마나 끝났고 무엇이 남았나. 남은 일이 있으면 [다시 알리기] 를 붙인다."""
         left = [i for i in _by_due(p["items"]) if not _is_done(i, checks)]
-        head = f"`{esc(p['name']).replace('`', chr(39))}` · {len(p['items'])}건 가운데 {len(p['items']) - len(left)}건 완료"
+        head = f"{_code(p['name'])} · {len(p['items'])}건 가운데 {len(p['items']) - len(left)}건 완료"
         if when := data.get("nudged", {}).get(p["contact"]):
             head += f" · {when[5:16].replace('T', ' ')} 에 다시 알림"
         rows = [f"• {esc(_short(i['task']))} · 기한 {_day(i['due'])}{' (바뀜)' if 'first' in i else ''}" for i in left[:MAX_LEFT]] + ([f"• 외 {len(left) - MAX_LEFT}건"] if len(left) > MAX_LEFT else [])
         block = _section("\n".join([head, *rows]))
         if not left:
             return block
-        ask = {"title": _plain("다시 알릴까요?"), "text": _plain(f"열린 일 {len(left)}건을 이 사람에게 새 DM 으로 보냅니다. 같은 날에는 한 번만 보낼 수 있습니다."), "confirm": _plain("보내기"), "deny": _plain("닫기")}
-        #: value 는 이 사람의 할 일 하나의 항목 키다. 어느 회의의 누구인지를 이것으로 안다.
-        return {**block, "accessory": _button("nudge", "다시 알리기", p["items"][0]["key"], confirm=ask)}
+        #: value 는 이 사람의 할 일 하나의 항목 키다. 어느 회의의 누구인지를 이것으로 안다. 확인 창 없이 바로 간다. 잘못 눌러도 DM 한 통이고 하루에 한 번뿐이다.
+        return {**block, "accessory": _button("nudge", "다시 알리기", p["items"][0]["key"])}
 
     def follow(full: bool) -> list[dict]:
         more = [_foot(f"외 {len(team) - MAX_TEAM}명은 채널의 현황판에서 봅니다.")] if len(team) > MAX_TEAM else []
@@ -731,7 +849,7 @@ def handover_message(data: dict, link: str, checks: dict[str, dict]) -> tuple[st
     if unowned:
         parts.append((f"🙋 담당자를 정해 주세요 {len(unowned)}건", "\n맡은 사람이 없어 아무에게도 알리지 않았습니다.", lambda full: _boxes(unowned, checks, full)))
     if team:
-        parts.append((f"👀 팀 진행 확인 {len(team)}명", "\n각자 받은 DM 에서 체크하고, 체크하면 여기에 나타납니다.", follow))
+        parts.append((f"👀 팀 진행 확인 {len(team)}명", "\n각자 받은 DM 에서 체크하고, 체크하면 여기에 나타납니다. [다시 알리기] 를 누르면 남은 일이 바로 DM 으로 갑니다. 모든 회의를 합친 현황은 위의 홈 탭에 있습니다.", follow))
     if cancelled := [{**i, "gone": f"담당자 {i['owner'] or '없음'}"} for i in data.get("cancelled", [])]:
         parts.append((f"🚫 취소한 일 {len(cancelled)}건", "", lambda full: [_struck(cancelled)]))
     change = _changer((everything + cancelled)[0]["key"].split(":")[0], everything + cancelled, checks)
@@ -778,9 +896,13 @@ def _remains(remains: list[tuple[str, str | None]], link_of: Callable[[str], str
 
 def closing(
     run: dict, result: dict | None = None, link: str | None = None, archived: bool = False,
-    link_of: Callable[[str], str | None] = lambda page_id: None,
+    link_of: Callable[[str], str | None] = lambda page_id: None, unfiled: str | None = None, shared: str | None = None,
 ) -> str:
-    """끝난 실행을 접수 스레드에 알리는 말. result 는 승인한 실행의 결과다 (registration.outcome). archived 는 원본을 Drive 에 보관했는가, link_of 는 Notion ID 를 주소로 바꾸는 함수."""
+    """끝난 실행을 접수 스레드에 알리는 말. result 는 승인한 실행의 결과다 (registration.outcome).
+
+    archived 는 원본을 Drive 에 보관했는가, link_of 는 Notion ID 를 주소로 바꾸는 함수, unfiled 는 전사본과 회의록을 Drive 에 넣지 못한 까닭이다.
+    shared 는 채널에 올린 회의록의 주소다. 올릴 회의가 아니면 None, 올렸는지 확인하지 못했으면 빈 글이다.
+    """
     reason = f"\n사유: {esc(run['reason'])}" if run["reason"] else ""
     if result is None:
         #: 등록하지 않았어도 보관본은 남는다. 지우는 것은 사람이 정한다.
@@ -788,7 +910,12 @@ def closing(
         return _CLOSING[run["status"]] + kept + reason
     call = f"<@{run['approver']}> 님, "
     made = _made(result["counts"])
-    minutes = f"\n<{link}|회의록 보기>" if link else ""
+    links = " · ".join(f"<{url}|{name}>" for url, name in ((link, "회의록 보기"), (shared, "채널에 올린 글")) if url)
+    minutes = f"\n{links}" if links else ""
+    if shared == "":
+        minutes += "\n:warning: 회의록을 채널에 올렸는지 확인하지 못했습니다. 채널에 없으면 직접 전해 주세요. 등록은 그대로입니다."
+    if unfiled:
+        minutes += f"\n:warning: 전사본과 회의록을 Drive 에 넣지 못했습니다 ({esc(unfiled)}). 등록은 그대로입니다."
     if run["status"] == "FAILED":
         return call + _NOT_REGISTERED + reason
     if run["status"] == "SUCCEEDED" and not result["dry"]:
@@ -799,3 +926,64 @@ def closing(
         return f"{call}등록은 끝났지만 알림이 갔는지 확인하지 못했습니다: {esc(', '.join(result['untold']))}. 직접 전해 주세요.{minutes}{reason}"
     left = f"\n확인된 것: {made}" if made and not result["dry"] else ""
     return f"{call}{_CLOSING[run['status']]}{left}{minutes}{_remains(result['remains'], link_of)}{reason}"
+
+
+# ── 홈 탭 ─────────────────────────────────────────────
+
+
+def percent(squares: str) -> int:
+    """끝난 일이 몇 퍼센트인가."""
+    #: 나머지는 버린다. 반올림하면 200건 가운데 199건을 끝냈을 때 100% 로 보인다.
+    return squares.count(DONE) * 100 // len(squares)
+
+
+def _progress(squares: str) -> str:
+    """현황 한 줄과 그 아래의 네모."""
+    late = squares.count(LATE)
+    line = f"*{len(squares)}건 중 {squares.count(DONE)}건 완료* ({percent(squares)}%)" + (f" · 기한 지남 {late}건" if late else "")
+    #: 네모가 아주 많으면 그리지 않는다. 글 한 덩이는 3,000자까지이고, Slack 이 네모 하나를 스무 글자 남짓한 이름(:large_green_square:)으로 셀 수도 있다.
+    return line + ("\n" + "".join(s * squares.count(s) for s in SQUARES) if len(squares) <= MAX_SQUARES else "")
+
+
+def home(people: list[dict], waiting: dict[str, list[str]], told: dict[str, dict], user: str, at: str, moving: list[dict] | None = None, said: str = "") -> list[dict]:
+    """승인자가 보는 홈 탭: 전체 현황과 [모두에게 알리기] → 사람마다 현황과 [알리기].
+
+    people 은 board.people, waiting 은 지금 알릴 수 있는 사람(followup.to_urge), told 는 오늘 이미 알린 할 일(followup.told_today)이다.
+    user 는 이 화면을 보는 승인자, at 은 읽은 시각, moving 은 알리는 동안의 움직이는 줄(live), said 는 알린 결과다.
+    """
+    top = [{"type": "header", "text": _plain("할 일 현황")}, *(moving or []), *(only(said) if said else [])]
+    foot = _foot(f"{at} 에 읽은 현황입니다. 이 탭을 다시 열면 새로 읽습니다.")
+    if not people:
+        return [*top, *only("할 일이 없습니다. 회의를 등록하면 사람마다 몇 건 중 몇 건을 끝냈는지 여기에 나타납니다."), foot]
+
+    def person(p: dict) -> dict:
+        who = f"<@{p['contact']}>" if p["member"] else f"{_code(' / '.join(p['names']))} · {OUTSIDE if p['contact'] == OUTSIDE else NO_SLACK}" if p["names"] else "담당자 없음"
+        more = len(p["left"]) - 3
+        rows = [f"{t['square']} {esc(_short(t['task']))} · 기한 {_day(t['due'])}" for t in p["left"][:3]] + ([f"외 {more}건"] if more > 0 else [])
+        block = _section("\n".join([f"{who} · {_progress(p['squares'])}", *rows, *state(p)]))
+        #: 알리는 동안에는 버튼을 치운다. 남아 있으면 가고 있는 것을 또 누르게 된다.
+        return {**block, "accessory": _button("urge", "알리기", p["contact"])} if p["contact"] in waiting and not moving else block
+
+    def state(p: dict) -> list[str]:
+        """버튼이 없는 까닭이나, 오늘 이미 알린 시각."""
+        if not p["left"]:
+            return ["✅ 모두 끝냈습니다."]
+        if p["contact"] == user:
+            return ["내가 맡은 일입니다. 위의 메시지 탭에서 체크해 주세요."]
+        if not p["names"]:
+            return ["🙋 담당자를 정해 주세요. 그 회의의 승인자가 받은 메시지의 [고치기] 에서 정합니다."]
+        if sent := [told[t["key"]] for t in p["left"] if t["key"] in told]:
+            when = max(r["sent_at"] for r in sent)[11:16]
+            if all(r["state"] == "done" for r in sent):
+                return [f"🔔 오늘 {when} 에 알렸습니다."]
+            return ["⏳ 알리는 중입니다."] if moving else [f"⚠️ 오늘 {when} 에 보냈지만 갔는지 확인하지 못했습니다. 직접 확인해 주세요."]
+        return [] if p["contact"] in waiting else ["🗣️ 봇이 알릴 수 없습니다. 직접 전해 주세요."]
+
+    total = _section("전체 " + _progress("".join(p["squares"] for p in people)))
+    if waiting and not moving:
+        total["accessory"] = _button("urge", f"모두에게 알리기 ({len(waiting)}명)", "all", style="primary")
+    return [
+        *top, total, _foot(f"네모 하나가 할 일 하나입니다. {DONE} 완료 · {LEFT} 남은 일 · {LATE} 기한 지남\n버튼을 누르면 남은 일이 바로 DM 으로 갑니다. 같은 일은 하루에 한 번만 알립니다."),
+        {"type": "divider"}, *(person(p) for p in people[:MAX_HOME]),
+        *([_foot(f"외 {len(people) - MAX_HOME}명은 채널의 현황판에서 봅니다. [모두에게 알리기] 는 이 사람들에게도 갑니다.")] if len(people) > MAX_HOME else []), foot,
+    ]

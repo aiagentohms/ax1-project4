@@ -18,6 +18,9 @@ RENEW_DAYS = 60
 RENEW_HOUR = 9
 RENEW_ITEMS = 20
 
+#: 홈 탭에서 보낸 알림에 회의 대신 적는 말. 한 통에 여러 회의의 일이 들어 있다.
+EVERY = "all"
+
 
 class FollowUp:
     """등록이 끝난 할 일을 챙기는 것. 할 일 상태의 기준은 저장소이고 DM 과 Notion 은 그것을 보고 그린 사본이다 (D-007)."""
@@ -192,6 +195,27 @@ class FollowUp:
                 self._redraw(handover)
         return result
 
+    def told_today(self) -> dict[str, dict]:
+        """오늘 승인자가 눌러서 알린 할 일: 항목 키 → 그 알림. 갔는지 모르는 것도 들어 있다."""
+        today = str(self.now().date())
+        return {key: r for r in self.store.reminders() if r["run_id"] and r["sent_at"][:10] == today for key in r["item_keys"]}
+
+    def to_urge(self, people: list[dict], user: str) -> dict[str, list[str]]:
+        """승인자 user 가 지금 알릴 수 있는 사람(멤버 ID) → 그 사람에게 남은 일의 키. people 은 board.people 이다."""
+        told = self.told_today()
+        #: 자기 DM 에서 스스로 체크하는 일만 알린다. 같은 사람이라도 "외부" 로 접수된 회의의 일은 그 회의의 승인자가 체크한다.
+        keys = {p["contact"]: [t["key"] for t in p["left"] if t["checker"] == p["contact"] and t["key"] not in told] for p in people if p["contact"] != user}
+        return {contact: left for contact, left in keys.items() if left}
+
+    def urge(self, contact: str, keys: list[str], user: str) -> str:
+        """승인자가 홈 탭에서 한 사람에게 모든 회의의 남은 일을 알린다. 결과: sent / today / failed / unsure."""
+        results = self._remind_all(contact, keys, EVERY, user)
+        #: 여러 통으로 나눠 보냈으면, 하나라도 가지 않은 쪽을 말한다.
+        result = next(r for r in ("failed", "unsure", "today", "sent") if r in results)
+        for run_id, key in {k.split(":")[0]: k for k in keys}.items():
+            self.store.note(run_id, "nudge", actor=user, item_key=key, result=result)
+        return result
+
     def renew(self) -> None:
         """마지막 알림에서 60일이 지난 열린 일을 받는 사람별로 모아 새로 보낸다. 하루에 한 번만 센다. 문이 10분마다 부른다."""
         now = self.now().astimezone()
@@ -200,8 +224,7 @@ class FollowUp:
         #: 보내다 막혀도 오늘은 다시 하지 않는다. 받지 않는 사람에게 10분마다 보내 보지 않으려는 것이다. 못 간 것은 내일 다시 센다.
         self._renewed_on = now.date()
         for user, keys in self._stale(now - timedelta(RENEW_DAYS)).items():
-            for i in range(0, len(keys), RENEW_ITEMS):
-                self._remind(user, keys[i:i + RENEW_ITEMS])
+            self._remind_all(user, keys)
 
     def _stale(self, before: datetime) -> dict[str, list[str]]:
         """before 뒤로 알린 적이 없는 열린 일. 받는 사람 → 항목 키들."""
@@ -217,6 +240,10 @@ class FollowUp:
                 if key in ids and not _done(checks, key) and not item.get("cancelled") and datetime.fromisoformat(told.get(key) or sent[key]) < before:
                     stale[checker(state, item)].append(key)
         return stale
+
+    def _remind_all(self, user: str, keys: list[str], run_id: str | None = None, asked_by: str | None = None) -> list[str]:
+        """할 일이 많으면 여러 통으로 나눠 보낸다."""
+        return [self._remind(user, keys[i:i + RENEW_ITEMS], run_id, asked_by) for i in range(0, len(keys), RENEW_ITEMS)]
 
     def _remind(self, user: str, keys: list[str], run_id: str | None = None, asked_by: str | None = None) -> str:
         """새 DM 하나를 보낸다. 갔는지 모르면 다시 보내지 않는다 (D-045). 결과: sent / today / failed / unsure."""
@@ -236,7 +263,7 @@ class FollowUp:
     def _reminder(self, user: str, keys: list[str], asked_run: str | None, asked_by: str | None) -> tuple[dict, dict[str, dict]]:
         """등록한 뒤에 보내는 DM 에 그릴 것: (회의마다 할 일, 할 일마다 마지막 체크). 처음 보낼 때와 다시 그릴 때 같은 함수를 쓴다."""
         #: 세 가지 DM 을 저장소의 두 칸으로 가른다. 다시 알리기는 둘 다 있고, 고쳐서 알리는 것은 asked_by 만 있고, 60일 알림은 둘 다 없다.
-        #: 고쳐서 알리는 것에 회의(run_id)를 적으면 "같은 회의의 같은 사람에게 하루 한 번" 에 걸려 새 담당자가 알지 못할 수 있다.
+        #: 고쳐서 알리는 것에 회의(run_id)를 적으면 "같은 할 일은 하루 한 번" 에 걸려 새 담당자가 알지 못할 수 있다.
         changed = bool(asked_by and not asked_run)
         meetings, checks = [], {}
         for run_id in dict.fromkeys(k.split(":")[0] for k in keys):
@@ -255,7 +282,7 @@ class FollowUp:
         run_id = step.key.split(":")[0]
         ids = self._ids(run_id)
         if step.key in ids:
-            nudged = {r["user"]: r["sent_at"] for r in self.store.reminders() if r["run_id"] == run_id and r["state"] == "done"}
+            nudged = {r["user"]: r["sent_at"] for r in self.store.reminders() if r["run_id"] and r["state"] == "done" and any(k.startswith(f"{run_id}:") for k in r["item_keys"])}
             step = replace(step, data={**step.data, "nudged": nudged})
             self._try([step.key], "slack", "redraw", step, ids[step.key], ids, self.store.checks(run_id))
 

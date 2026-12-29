@@ -94,7 +94,7 @@ def test_every_scenario_passes_when_the_agent_behaves(world, name):
     events = [e for e in w.net.events.values() if e.get("status") != "cancelled"]
     full = (4, 3, 3, 1)
     assert (len(pages), len(events), len(w.net.calendars), len(w.dm.sent)) == {"T1": full, "T2": (0,) * 4, "T6": full, "T7": (0,) * 4, "T8": (1, 0, 0, 0)}[name]
-    assert len(w.net.files) == 2
+    assert len(w.net.files) == (5 if records[name]["actual"]["status"] == "SUCCEEDED" else 3)
     #: 다시 보기 전마다 Notion 이 따라잡을 시간을 준다.
     assert w.slept.count(10) == (4 if name == "T1" else 1)
 
