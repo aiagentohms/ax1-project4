@@ -427,13 +427,8 @@ def door_client(token: str) -> WebClient:
     ])
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Slack 봇 켜기")
-    parser.add_argument("--dry", action="store_true", help="연습. 승인해도 Notion · Calendar · 알림에 쓰지 않는다")
-    dry = parser.parse_args().dry
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    #: httpx 는 요청마다 주소를 한 줄씩 적는다. 할 일이 많으면 볼 것이 묻혀서 줄인다.
-    logging.getLogger("httpx").setLevel(logging.WARNING)
+def require_env(dry: bool = False) -> None:
+    """켜는 데 필요한 .env 의 값이 모두 있는가. 없으면 이름을 말하고 끝낸다."""
     #: .env.example 의 `가짜` 가 그대로 남아 있는 것도 채우지 않은 것으로 본다. 진짜 값에는 한글이 없다.
     values = {n: getattr(config, n) for n in _SLACK_KEYS + (() if dry else _REGISTER_KEYS)}
     missing = [n for n, value in values.items() if not value or not str(value).isascii()]
@@ -443,25 +438,46 @@ def main() -> None:
         raise SystemExit(f"members/youngmin/.env 에 채울 것: {', '.join(missing)} (만드는 법: members/youngmin/docs/ 의 SLACK.md 와 ACCOUNTS.md. 등록 없이 켜려면 --dry)")
     require_price(config.OPENAI_MODEL)
 
-    path = config.DRY_DB_PATH if dry else config.DB_PATH
-    tools, drive = (dry_tools(), None) if dry else real_tools(Store(path))
-    #: 켤 때 한 번 읽기만 해서 본다. 승인까지 다 받은 뒤에야 "구글 로그인이 끝났다" 를 알게 되지 않게 하려는 것이다.
-    for name, tool in (tools if dry else {**tools, "drive": drive}).items():
+
+def check_tools(tools: dict) -> None:
+    """도구마다 쓸 준비가 됐는지 읽기만 해서 본다. 안 됐으면 까닭을 말하고 끝낸다."""
+    #: 승인까지 다 받은 뒤에야 "구글 로그인이 끝났다" 를 알게 되지 않게 하려는 것이다.
+    for name, tool in tools.items():
         try:
             tool.check()
         except (Refused, Unclear) as e:
             raise SystemExit(f"{name} 을 쓸 수 없습니다: {e} (docs/ACCOUNTS.md)")
 
-    service = ApprovalService(tools, path, archive=drive.save if drive else None)
-    app = App(client=door_client(config.SLACK_BOT_TOKEN))
-    door = SlackDoor(service, app.client, config.SLACK_CHANNEL_ID, config.SLACK_APPROVERS, link=None if dry else tools["notion"].page_url)
+
+def listen(door: SlackDoor) -> SocketModeHandler:
+    """Slack 이 보내는 것을 이 문으로 잇는다. 아직 듣기 시작하지는 않는다."""
+    app = App(client=door.client)
     door.register(app)
+    return SocketModeHandler(app, config.SLACK_APP_TOKEN)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Slack 봇 켜기")
+    parser.add_argument("--dry", action="store_true", help="연습. 승인해도 Notion · Calendar · 알림에 쓰지 않는다")
+    dry = parser.parse_args().dry
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    #: httpx 는 요청마다 주소를 한 줄씩 적는다. 할 일이 많으면 볼 것이 묻혀서 줄인다.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    require_env(dry)
+
+    path = config.DRY_DB_PATH if dry else config.DB_PATH
+    tools, drive = (dry_tools(), None) if dry else real_tools(Store(path))
+    check_tools(tools if dry else {**tools, "drive": drive})
+
+    service = ApprovalService(tools, path, archive=drive.save if drive else None)
+    door = SlackDoor(service, door_client(config.SLACK_BOT_TOKEN), config.SLACK_CHANNEL_ID, config.SLACK_APPROVERS, link=None if dry else tools["notion"].page_url)
+    handler = listen(door)
 
     service.recover()
     for run_id in service.store.unannounced():
         door.announce(run_id)
     print("연습으로 켰습니다. 승인해도 밖에 쓰지 않습니다." if dry else "켰습니다. 승인하면 Notion · Calendar · Slack 에 실제로 씁니다.")
-    SocketModeHandler(app, config.SLACK_APP_TOKEN).start()
+    handler.start()
 
 
 if __name__ == "__main__":

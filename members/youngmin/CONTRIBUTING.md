@@ -20,7 +20,7 @@
 - 단계 안에서 올리는 묶음(가, 나, 다 …)은 그 브랜치의 **커밋**이다. 묶음마다 브랜치를 따지 않는다
 - 앞 단계 PR 을 `main-youngmin` 에 병합한 뒤, 최신 `main-youngmin` 에서 다음 브랜치를 딴다. 앞 브랜치 위에 이어서 따지 않는다
 - **브랜치를 따기 전에 `main` 을 먼저 가져온다.** `shared/` 가 뒤처진 브랜치에서는 코드가 깨진다. 절차는 [저장소 README](../../README.md) 의 `sync-main` 이다. `verify.sh` 1번이 이것을 확인한다
-- 결과 파일은 그 결과를 낸 코드와 같은 브랜치의 마지막 커밋으로 넣는다
+- 결과 파일은 그 결과를 낸 코드와 같은 브랜치의 마지막 커밋으로 넣는다. 시나리오 기록(`tests/scenarios/`)도 코드를 먼저 커밋한 뒤에 돌린다. 그래야 예상을 결과보다 먼저 정했다는 것이 git 에 남는다
 - 다음 단계의 코드는 앞 단계 PR 을 병합하고 새 브랜치를 딴 뒤에 AI 에게 요청한다. 작업 폴더에 두 단계의 파일이 섞이지 않는다
 
 **PR 본문에 넣는 것**
@@ -55,9 +55,10 @@ verify: (bash members/youngmin/scripts/verify.sh 의 마지막 줄)
 | 의존 방향 여섯 가지 ([ARCHITECTURE.md](ARCHITECTURE.md)) | 없음 | **약속뿐** |
 | 프롬프트는 연습용 회의로만 고친다 | 없음 | **약속뿐** |
 | 승인 뒤에만 등록한다 · 두 번 눌러도 등록은 한 번 | `tests/test_approval.py` · `tests/test_slack.py` (가짜 도구, 가짜 Slack) | 검사됨 (실제 Slack 에서도 두 번째 누름이 거절됨, 12-28) |
-| 등록 도중 꺼지거나 답을 못 받아도 두 번 쓰지 않는다 · 확인되지 않은 것을 성공이라고 하지 않는다 | `tests/test_registration.py` (가짜 도구) · `tests/test_tools.py` (실제 도구, 가짜 서버) | 검사됨 (실제 계정에서 끊김과 꺼짐은 확인 전) |
-| 등록이 막히면 만든 것을 되돌린다 · 모두 없어진 것을 본 뒤에만 되돌렸다고 한다 · 이 실행이 만들지 않은 것은 지우지 않는다 | `tests/test_registration.py` · `tests/test_tools.py` | 검사됨 (실제 계정에서는 확인 전) |
+| 등록 도중 꺼지거나 답을 못 받아도 두 번 쓰지 않는다 · 확인되지 않은 것을 성공이라고 하지 않는다 | `tests/test_registration.py` (가짜 도구) · `tests/test_tools.py` (실제 도구, 가짜 서버) | 검사됨 (답을 잃는 것은 실제 계정에서 T6 으로 확인. 도중에 꺼지는 것은 확인 전) |
+| 등록이 막히면 만든 것을 되돌린다 · 모두 없어진 것을 본 뒤에만 되돌렸다고 한다 · 이 실행이 만들지 않은 것은 지우지 않는다 | `tests/test_registration.py` · `tests/test_tools.py` | 검사됨 (실제 계정에서 T7 · T8 로 확인) |
 | 감사 기록에 회의 내용 · 온전한 ID · 토큰 · 오류 글을 적지 않는다 · 있는 줄을 고치지 않는다 · 기록하지 못해도 등록은 계속한다 | `tests/test_audit.py` | 검사됨 |
+| 고장을 내는 코드는 시나리오 실행기에만 있다 · 예상과 어긋난 실행을 통과라고 하지 않는다 · 시험 기록을 덮어쓰지 않는다 | `tests/test_scenario_run.py` (뒤의 둘. 앞의 것은 약속) | 검사됨 (가짜 서버) |
 | 갔는지 모르는 알림은 다시 보내지 않는다 · 외부 인원에게 직접 보내지 않는다 | `tests/test_tools.py` · `tests/test_registration.py` | 검사됨 |
 | 연습은 실제 저장소를 건드리지 않는다 | `tests/test_slack.py` | 검사됨 |
 | 봇 토큰은 `files.slack.com` 에만 보낸다 | `tests/test_slack.py` | 검사됨 |

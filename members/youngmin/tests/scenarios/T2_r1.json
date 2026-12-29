@@ -1,0 +1,38 @@
+{
+  "scenario": "T2",
+  "run_id": "r_c907328ee0d8",
+  "origin_run_id": null,
+  "input": "shared/eval-set/P2/script.md",
+  "expected": {
+    "status": "REJECTED",
+    "outside": {
+      "archive": 1
+    }
+  },
+  "actual": {
+    "status": "REJECTED",
+    "outside": {}
+  },
+  "checks": {
+    "상태가 같음": true,
+    "밖에 있는 것이 같음": false,
+    "일부러 낸 고장이 모두 일어남": true,
+    "초안에 할 일과 기한이 있음": false
+  },
+  "passed": false,
+  "real": "Slack · LLM · Drive · Notion · Calendar · DM 모두 실제 서비스 호출",
+  "injected": [],
+  "seconds": {
+    "working": 0,
+    "total": 12.4
+  },
+  "log": [
+    {"ts": "2026-12-28T19:15:59.422+09:00", "seq": 1, "event": "status", "status_to": "RECEIVED", "meeting_key": "m_bceb0a287b69"},
+    {"ts": "2026-12-28T19:16:11.844+09:00", "seq": 2, "event": "press", "actor": "…D1PW", "action": "decline", "result": "applied"},
+    {"ts": "2026-12-28T19:16:11.845+09:00", "seq": 3, "event": "status", "status_from": "RECEIVED", "status_to": "REJECTED"}
+  ],
+  "attempt": 1,
+  "recorded_at": "2026-12-28T19:16:23+09:00",
+  "commit": "f9b56e4",
+  "uncommitted_changes": false
+}

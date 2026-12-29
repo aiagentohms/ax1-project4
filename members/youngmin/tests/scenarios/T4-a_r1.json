@@ -1,0 +1,53 @@
+{
+  "scenario": "T4-a",
+  "run_id": "r_edf23f75c40d",
+  "origin_run_id": "r_edf23f75c40d",
+  "input": "shared/eval-set/P2/script.md",
+  "expected": {
+    "status": "SUCCEEDED",
+    "outside": {
+      "minutes:1": 1,
+      "task:1": 1,
+      "task:2": 1,
+      "task:3": 1,
+      "task:4": 1,
+      "task:5": 1,
+      "meeting:1": 1,
+      "due:1": 1,
+      "due:2": 1,
+      "due:3": 1,
+      "handover:1": 1,
+      "archive": 1
+    }
+  },
+  "actual": {
+    "status": "SUCCEEDED",
+    "outside": {
+      "minutes:1": 1,
+      "task:1": 1,
+      "task:2": 1,
+      "task:3": 1,
+      "task:4": 1,
+      "task:5": 1,
+      "meeting:1": 1,
+      "due:1": 1,
+      "due:2": 1,
+      "due:3": 1,
+      "handover:1": 1,
+      "archive": 1
+    }
+  },
+  "checks": {
+    "상태가 같음": true,
+    "밖에 있는 것이 같음": true,
+    "실행이 하나": true,
+    "말없이 넘어감": true
+  },
+  "passed": true,
+  "real": "T1 의 파일 이벤트를 event_id 까지 그대로 다시 넣음",
+  "log": [],
+  "attempt": 1,
+  "recorded_at": "2026-12-28T19:43:19+09:00",
+  "commit": "f9b56e4",
+  "uncommitted_changes": false
+}

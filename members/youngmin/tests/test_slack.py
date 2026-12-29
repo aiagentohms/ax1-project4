@@ -692,6 +692,28 @@ def test_direct_messages_show_what_to_do_first():
     assert "직접 전해" not in str(blocks) and "내가 맡은 일" not in str(blocks) and [b["type"] for b in blocks][-2:] == ["rich_text", "context"]
 
 
+def test_turning_on_needs_keys_and_working_tools(monkeypatch):
+    for name in (*slack_door._SLACK_KEYS, *slack_door._REGISTER_KEYS):
+        monkeypatch.setattr(config, name, "filled")
+    monkeypatch.setenv("OPENAI_API_KEY", "filled")
+    slack_door.require_env()
+    #: .env.example 의 `가짜` 도 채우지 않은 것으로 본다. 연습(dry)에는 Notion 과 Google 의 값이 없어도 된다.
+    monkeypatch.setattr(config, "NOTION_TOKEN", "가짜")
+    slack_door.require_env(dry=True)
+    with pytest.raises(SystemExit, match="NOTION_TOKEN"):
+        slack_door.require_env()
+
+    def closed():
+        raise Refused("닫힘")
+    with pytest.raises(SystemExit, match="notion 을 쓸 수 없습니다: 닫힘"):
+        slack_door.check_tools({"notion": SimpleNamespace(check=closed)})
+
+
+def test_listening_connects_every_button(world, monkeypatch):
+    monkeypatch.setattr(config, "SLACK_APP_TOKEN", "xapp-x")
+    assert len(slack_door.listen(world.door).app._listeners) == len(world.app._listeners) > 0
+
+
 @pytest.mark.parametrize("args, path", [([], "real.db"), (["--dry"], "dry.db")])
 def test_practice_never_touches_the_real_record(tmp_path, monkeypatch, args, path):
     #: 연습과 실제가 한 저장소를 쓰면, 연습으로 "등록한" 회의를 실제로는 등록할 수 없게 된다.
