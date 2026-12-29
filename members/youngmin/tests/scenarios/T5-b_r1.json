@@ -1,0 +1,33 @@
+{
+  "scenario": "T5-b",
+  "run_id": "r_edf23f75c40d",
+  "origin_run_id": "r_edf23f75c40d",
+  "input": "shared/eval-set/P2/script.md",
+  "expected": {
+    "status": "WAITING_APPROVAL",
+    "outside": {
+      "archive": 1
+    }
+  },
+  "actual": {
+    "status": "WAITING_APPROVAL",
+    "outside": {
+      "archive": 1
+    }
+  },
+  "checks": {
+    "상태가 같음": true,
+    "밖에 있는 것이 같음": true,
+    "거부됨": true
+  },
+  "passed": true,
+  "real": "실제로 승인을 기다리는 실행에 요청을 직접 넣음. 멤버 ID 는 지어낸 것이고, 본인에게만 보이는 거부 안내는 보내지 않음",
+  "answer": "이 버튼을 누를 수 있는 사람이 아닙니다. 바뀐 것은 없습니다.",
+  "log": [
+    {"ts": "2026-12-28T19:41:58.556+09:00", "seq": 9, "event": "press", "actor": "…ARIO", "action": "approve", "result": "denied", "version": "111d14d5470d"}
+  ],
+  "attempt": 1,
+  "recorded_at": "2026-12-28T19:42:05+09:00",
+  "commit": "f9b56e4",
+  "uncommitted_changes": false
+}

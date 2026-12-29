@@ -1,0 +1,47 @@
+{
+  "scenario": "T2",
+  "run_id": "r_1564d7f3c249",
+  "origin_run_id": null,
+  "input": "shared/eval-set/P2/script.md",
+  "expected": {
+    "status": "REJECTED",
+    "outside": {
+      "archive": 1
+    }
+  },
+  "actual": {
+    "status": "REJECTED",
+    "outside": {
+      "archive": 1
+    }
+  },
+  "checks": {
+    "상태가 같음": true,
+    "밖에 있는 것이 같음": true,
+    "일부러 낸 고장이 모두 일어남": true,
+    "초안에 할 일과 기한이 있음": true
+  },
+  "passed": true,
+  "real": "Slack · LLM · Drive · Notion · Calendar · DM 모두 실제 서비스 호출",
+  "injected": [],
+  "seconds": {
+    "working": 11.1,
+    "total": 132.0
+  },
+  "log": [
+    {"ts": "2026-12-28T19:19:27.846+09:00", "seq": 1, "event": "status", "status_to": "RECEIVED", "meeting_key": "m_bceb0a287b69"},
+    {"ts": "2026-12-28T19:19:36.986+09:00", "seq": 2, "event": "press", "actor": "…D1PW", "action": "open_accept", "result": "applied"},
+    {"ts": "2026-12-28T19:20:40.369+09:00", "seq": 3, "event": "press", "actor": "…D1PW", "action": "accept", "result": "applied"},
+    {"ts": "2026-12-28T19:20:40.369+09:00", "seq": 4, "event": "status", "status_from": "RECEIVED", "status_to": "VALIDATED"},
+    {"ts": "2026-12-28T19:20:44.102+09:00", "seq": 5, "event": "tool", "tool": "drive", "action": "archive", "result": "ok", "duration_ms": 3445, "external_id": "…DO6n"},
+    {"ts": "2026-12-28T19:20:51.458+09:00", "seq": 6, "event": "llm", "model": "gpt-6-luna", "result": "ok", "attempt": 1, "input_tokens": 2620, "output_tokens": 1228, "cost_usd": 0.00094142},
+    {"ts": "2026-12-28T19:20:51.459+09:00", "seq": 7, "event": "status", "status_from": "VALIDATED", "status_to": "WAITING_APPROVAL"},
+    {"ts": "2026-12-28T19:21:33.380+09:00", "seq": 8, "event": "press", "actor": "…D1PW", "action": "open_reject", "result": "applied", "version": "04339f5e9e29"},
+    {"ts": "2026-12-28T19:21:39.862+09:00", "seq": 9, "event": "press", "actor": "…D1PW", "action": "reject", "result": "applied", "version": "04339f5e9e29"},
+    {"ts": "2026-12-28T19:21:39.862+09:00", "seq": 10, "event": "status", "status_from": "WAITING_APPROVAL", "status_to": "REJECTED"}
+  ],
+  "attempt": 2,
+  "recorded_at": "2026-12-28T19:21:57+09:00",
+  "commit": "f9b56e4",
+  "uncommitted_changes": false
+}
