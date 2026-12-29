@@ -1,4 +1,4 @@
-"""시스템 저장소(SQLite): 실행 상태 · 초안의 판 · 누름 기록 · Slack 접수 · 등록 대장 · 사람별 캘린더 · 할 일의 체크 · 현황판 캔버스 · 다시 보낸 알림. 실행 상태의 기준"""
+"""시스템 저장소(SQLite): 실행 상태 · 초안의 판 · 누름 기록 · Slack 접수 · 등록 대장 · 사람별 캘린더 · 할 일의 체크 · 현황판 캔버스 · 다시 보낸 알림 · 녹음. 실행 상태의 기준"""
 from __future__ import annotations
 import json
 import sqlite3
@@ -116,9 +116,19 @@ CREATE TABLE IF NOT EXISTS changes (
     copied_at  TEXT,
     moved_at   TEXT
 );
+CREATE TABLE IF NOT EXISTS recordings (
+    run_id   TEXT PRIMARY KEY REFERENCES runs(run_id),
+    path     TEXT NOT NULL,
+    state    TEXT NOT NULL,
+    asked_by TEXT,
+    service  TEXT,
+    job      TEXT,
+    reason   TEXT
+);
 """
 
 _PRESS = {
+    "transcribe": ("RECEIVED", "RECEIVED"),
     "open_accept": ("RECEIVED", "RECEIVED"),
     "accept": ("RECEIVED", "VALIDATED"),
     "decline": ("RECEIVED", "REJECTED"),
@@ -157,7 +167,7 @@ class Store:
         db.execute("PRAGMA foreign_keys = ON")
         return db
 
-    def create_run(self, meeting_key: str, approver: str | None = None, material: dict | None = None, intake: dict | None = None) -> str:
+    def create_run(self, meeting_key: str, approver: str | None = None, material: dict | None = None, intake: dict | None = None, recording: dict | None = None) -> str:
         """실행을 하나 만들고 실행 ID 를 돌려준다. 같은 회의가 이미 진행 중이면 AlreadyRunning.
 
         재료(material)까지 있으면 VALIDATED, 없으면 [접수] 를 기다리는 RECEIVED 로 시작한다.
@@ -175,6 +185,9 @@ class Store:
                         "INSERT INTO intakes (run_id, channel, thread_ts, file_name, content) VALUES (:run_id, :channel, :thread_ts, :file_name, :content)",
                         {"run_id": run_id, **intake},
                     )
+                #: 녹음이면 접수 정보와 함께 적는다. 따로 적으면 그 사이에 꺼졌을 때 빈 전사본으로 보인다.
+                if recording:
+                    db.execute("INSERT INTO recordings (run_id, path, state) VALUES (:run_id, :path, :state)", {"run_id": run_id, **recording})
         except sqlite3.IntegrityError as e:
             raise AlreadyRunning(meeting_key) from e
         self.note(run_id, "status", status_to=status, meeting_key=meeting_key)
@@ -444,14 +457,8 @@ class Store:
             rows = db.execute("SELECT * FROM reminders WHERE state != 'failed' ORDER BY reminder_id").fetchall()
         return [{**r, "item_keys": json.loads(r["item_keys"])} for r in map(dict, rows)]
 
-    #: ── 여기부터 등록 뒤 [고치기] 에서 더한 것 ──
-    #: changes 는 승인자가 등록된 할 일을 고칠 때마다 한 줄씩 쌓는다. 한 줄에 고친 뒤의 담당자 · 기한 · 취소가 모두 들어 있어서 마지막 줄이 지금 값이다.
-    #: 승인된 초안(drafts)은 고치지 않는다. 무엇을 승인했고 나중에 무엇이 바뀌었는지가 따로 남는다.
-    #: told_at 은 사람에게 알리기 시작한 시각, copied_at 은 Notion 에, moved_at 은 캘린더에 옮긴 시각이다. 비어 있으면 아직 하지 않은 것이다.
-
     def change(self, run_id: str, item_key: str, user: str, now: dict, was_owner: str | None, seen: int) -> bool:
         """할 일을 now(담당자 · 기한 · 취소)로 고친다. 이미 끝난 일이거나, 창을 연 뒤에 누가 또 고쳤으면 적지 않고 False."""
-        #: 완료와 고치기가 엇갈려 와도 먼저 적힌 쪽만 남는다. 보는 것과 적는 것이 문장 하나이고, SQLite 는 쓰는 문장을 하나씩 처리한다.
         query = """
             INSERT INTO changes (run_id, item_key, user, owner, due, cancelled, was_owner, changed_at)
             SELECT :run_id, :item_key, :user, :owner, :due, :cancelled, :was_owner, :now
@@ -478,3 +485,37 @@ class Store:
         """이 고침의 mark 에 지금 시각을 적는다. 이미 적혀 있으면 False."""
         with closing(self._connect()) as db, db:
             return db.execute(f"UPDATE changes SET {mark} = ? WHERE change_id = ? AND {mark} IS NULL", (_now(), change_id)).rowcount == 1
+
+    #: ── 녹음 받기에서 더한 것 (상태의 뜻은 recorder.py 맨 위) ──
+
+    def recording(self, run_id: str) -> dict | None:
+        """이 실행이 녹음에서 왔으면 그 녹음."""
+        with closing(self._connect()) as db:
+            row = db.execute("SELECT * FROM recordings WHERE run_id = ?", (run_id,)).fetchone()
+        return dict(row) if row else None
+
+    def move_recording(self, run_id: str, expected: tuple[str, ...], state: str, content: str | None = None, **changes) -> bool:
+        """녹음의 상태가 expected 가운데 하나일 때만 state 로 바꾼다. content 는 받아쓴 글이다. 내가 바꿨으면 True."""
+        changes = {"state": state, **changes}
+        columns = ", ".join(f"{name} = ?" for name in changes)
+        with closing(self._connect()) as db, db:
+            marks = ", ".join("?" * len(expected))
+            if db.execute(f"UPDATE recordings SET {columns} WHERE run_id = ? AND state IN ({marks})", (*changes.values(), run_id, *expected)).rowcount != 1:
+                return False
+            if content is not None:
+                db.execute("UPDATE intakes SET content = ? WHERE run_id = ?", (content, run_id))
+            #: "알린 상태" 를 비워 화면을 다시 그리게 한다. 그리기 전에 꺼져도 켤 때 그려진다. 그사이 [접수 안 함] 으로 끝난 회의는 건드리지 않는다.
+            db.execute("UPDATE intakes SET announced = NULL WHERE run_id = ? AND (SELECT status FROM runs WHERE run_id = ?) = 'RECEIVED'", (run_id, run_id))
+        return True
+
+    def transcribing(self) -> list[dict]:
+        """받아쓰다 꺼진 녹음."""
+        with closing(self._connect()) as db:
+            return [dict(r) for r in db.execute("SELECT * FROM recordings WHERE state IN ('sending', 'running') ORDER BY rowid")]
+
+    def heard(self, meeting_key: str) -> str | None:
+        """같은 녹음을 전에 받아쓴 글. 거절한 뒤 다시 올렸을 때 또 맡기지 않는다."""
+        query = "SELECT content FROM recordings JOIN runs USING (run_id) JOIN intakes USING (run_id) WHERE meeting_key = ? AND state = 'done' ORDER BY recordings.rowid DESC"
+        with closing(self._connect()) as db:
+            row = db.execute(query, (meeting_key,)).fetchone()
+        return row["content"] if row else None

@@ -34,9 +34,11 @@ from .gcal import CalendarTool, GoogleAuth
 from .gdrive import DriveArchive
 from .notion import NotionTool
 from .people import Roster
+from .recorder import Recorder
 from .registration import Refused, Tool, Unclear, dry_tools
 from .slack_notice import SlackNotice, notice_client
 from .store import AlreadyRunning, Store
+from .stt import open_transcriber, problem
 from .transcript import parse_transcript
 from .usage import require_price
 
@@ -94,21 +96,42 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def download(url: str, token: str) -> bytes:
-    """Slack 에 있는 파일을 내려받는다. 실패는 모두 OSError 로 낸다."""
+def _open(url: str, token: str):
+    """Slack 에 있는 파일을 연다. 실패는 모두 OSError 로 낸다."""
     parts = urlsplit(url)
     if (parts.scheme, parts.netloc) != ("https", "files.slack.com"):
         raise OSError("Slack 파일 주소가 아님")
     request = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
-    with urllib.request.build_opener(_NoRedirect).open(request, timeout=30) as response:
-        #: 권한이 모자라면 오류 대신 로그인 페이지(HTML)가 올 수 있다. 그것을 전사본으로 읽지 않는다.
-        if response.headers.get_content_type() == "text/html":
-            raise OSError("파일 대신 로그인 페이지가 옴")
+    response = urllib.request.build_opener(_NoRedirect).open(request, timeout=30)
+    #: 권한이 모자라면 오류 대신 로그인 페이지(HTML)가 올 수 있다. 그것을 파일로 읽지 않는다.
+    if response.headers.get_content_type() == "text/html":
+        response.close()
+        raise OSError("파일 대신 로그인 페이지가 옴")
+    return response
+
+
+def download(url: str, token: str) -> bytes:
+    """전사본을 내려받는다. 1MB 를 넘는지 알 수 있게 한 글자 더 읽는다."""
+    with _open(url, token) as response:
         return response.read(MAX_BYTES + 1)
 
 
+def download_to(url: str, token: str, path: Path, size: int) -> str:
+    """녹음을 파일로 내려받고 내용의 해시를 돌려준다. 큰 파일이라 1MB 씩 읽어 쓴다."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    digest = hashlib.sha256()
+    with _open(url, token) as response, path.open("wb") as f:
+        while chunk := response.read(1 << 20):
+            digest.update(chunk)
+            f.write(chunk)
+        #: 도중에 끊기면 오류 없이 짧게 끝날 수 있다. 앞부분만 받아쓰지 않게 크기를 견준다.
+        if f.tell() != size:
+            raise OSError(f"파일이 다 오지 않음 ({f.tell()}/{size})")
+    return digest.hexdigest()
+
+
 class SlackDoor:
-    def __init__(self, service: ApprovalService, client, channel: str, approvers: set[str], fetch=download, link=None, board: Board | None = None):
+    def __init__(self, service: ApprovalService, client, channel: str, approvers: set[str], fetch=download, link=None, board: Board | None = None, recorder: Recorder | None = None, fetch_to=download_to):
         self.service, self.store, self.client = service, service.store, client
         self.channel, self.approvers, self.fetch = channel, approvers, fetch
         #: link 는 회의록 ID 를 주소로 바꾸는 함수다 (NotionTool.page_url). 연습이면 None.
@@ -117,6 +140,10 @@ class SlackDoor:
         self.roster = Roster(client, channel)
         if board:
             self.followup.show = board.draw
+        #: recorder 가 없으면 녹음을 받지 않는다.
+        self.recorder, self.fetch_to = recorder, fetch_to
+        if recorder:
+            recorder.names, recorder.changed = self._names, self._heard
         service.registrar.progress = lambda *args: self._quietly(self._show_progress, *args)
 
     def register(self, app: App) -> None:
@@ -125,6 +152,7 @@ class SlackDoor:
         app.event("file_shared")(self.on_file)
         app.action("open_accept")(self.on_open_accept)
         app.action("decline")(self.on_decline)
+        app.action("transcribe")(self.on_transcribe)
         app.action("open_edit")(self.on_open_edit)
         app.action("open_reject")(self.on_open_reject)
         app.action("approve")(self.on_approve)
@@ -155,6 +183,8 @@ class SlackDoor:
         #: 이벤트에는 파일 ID 만 들어 있다. 이름과 주소, 올린 메시지의 자리는 files.info 로 묻는다.
         file = self.client.files_info(file=event["file_id"])["file"]
         suffix = Path(file["name"]).suffix.lower()
+        if suffix in _RECORDINGS and self.recorder:
+            return self._take_recording(file, suffix)
         if suffix in _RECORDINGS:
             return self._say(self._thread_of(file), "녹음 파일은 아직 받지 않습니다. 전사본(`.txt` · `.md`)을 올려 주세요.")
         if suffix not in ACCEPTED or file.get("is_external"):
@@ -188,6 +218,61 @@ class SlackDoor:
         #: 창은 버튼을 누르고 3초 안에 떠야 한다. 처음 보는 사람의 이름은 여기서 미리 물어 둔다.
         self._quietly(self.roster.refresh)
 
+    def _take_recording(self, file: dict, suffix: str) -> None:
+        """녹음을 이 컴퓨터에 내려받고 받아쓸지 묻는다. 아직 전사 서비스로 보내지 않는다."""
+        thread, folder = self._thread_of(file), self.recorder.folder
+        #: 크기는 내려받기 전에 Slack 이 알려 준다 (docs.slack.dev/reference/objects/file-object).
+        if file.get("is_external"):
+            return
+        if why := problem(self.recorder.stt, file["name"], file["size"]):
+            return self._say(thread, why)
+        part = folder / f"{file['id']}.part"
+        try:
+            key = "m_" + self.fetch_to(file["url_private_download"], self.client.token, part, file["size"])[:12]
+        except OSError:
+            log.exception("녹음 내려받기 실패 %s", file["id"])
+            part.unlink(missing_ok=True)
+            return self._say(thread, "녹음을 내려받지 못했습니다. 다시 올려 주세요.")
+        if self.store.open_run(key):
+            part.unlink()
+            return self._say(thread, self._already(key))
+        path = part.replace(folder / f"{key}{suffix}")
+        before = self.store.heard(key)
+        intake = {"channel": self.channel, "thread_ts": thread, "file_name": file["name"], "content": before or ""}
+        try:
+            run_id = self.store.create_run(key, intake=intake, recording={"path": str(path), "state": "done" if before else "waiting"})
+        except AlreadyRunning:
+            #: 같은 녹음 둘이 거의 동시에 왔다. path 는 먼저 온 회의가 쓰고 있으므로 지우지 않는다.
+            return self._say(thread, self._already(key))
+        self.announce(run_id)
+        self._quietly(self.roster.refresh)
+
+    def on_transcribe(self, ack, body, action) -> None:
+        """[받아쓰기 시작] 이나 [다시 받아쓰기] 를 눌렀다."""
+        ack()
+        run_id = action["value"]
+        if not self._press(body, run_id, "transcribe", allowed=self._is_approver(body)):
+            return
+        if not self.recorder:
+            return self._whisper(body, run_id, "지금 켜진 봇은 녹음을 받아쓰지 않습니다. 봇을 켠 터미널의 안내를 봐 주세요.")
+        if not self.recorder.start(run_id, body["user"]["id"]):
+            return self._whisper(body, run_id, "이미 받아쓰고 있거나 끝났습니다. 바뀐 것은 없습니다.")
+
+    def _names(self) -> list[str]:
+        """전사 서비스에 알려 줄 이름: 채널 참여자. 읽지 못하면 이름 없이 받아쓴다."""
+        self._quietly(self.roster.refresh)
+        return [p["name"] for p in self.roster.people]
+
+    def _heard(self, run_id: str) -> None:
+        """받아쓰기의 상태가 바뀌었다. 접수 메시지를 다시 그리고, 끝났으면 시킨 사람을 부른다."""
+        self._quietly(self.announce, run_id)
+        rec, run = self.store.recording(run_id), self.store.get_run(run_id)
+        #: 고친 메시지는 알림이 가지 않는다. 오래 걸릴 수 있어 끝났을 때만 새 글로 부른다.
+        if run["status"] == "RECEIVED" and rec["state"] in ("done", "failed"):
+            intake = self.store.get_intake(run_id)
+            text = "다 받아썼습니다. 위 메시지에서 [접수] 를 눌러 주세요." if rec["state"] == "done" else "받아쓰지 못했습니다. 위 메시지에 까닭이 있습니다."
+            self._quietly(self._say, intake["thread_ts"] or intake["intake_ts"], f"<@{rec['asked_by']}> 님, {text}")
+
     def on_open_accept(self, ack, body, action) -> None:
         #: 버튼은 3초 안에 ack 하지 않으면 누른 사람에게 오류가 보인다. 그래서 모든 처리의 첫 줄이 ack 다.
         ack()
@@ -201,6 +286,9 @@ class SlackDoor:
                 log.exception("채널 참여자를 읽지 못함")
                 return self._whisper(body, run_id, "채널 참여자를 읽지 못해 창을 열지 않았습니다. 잠시 뒤 다시 눌러 주세요. 계속되면 앱에 `users:read` 권한이 있는지 확인해 주세요 (docs/SLACK.md 1절).")
             utterances = parse_transcript(intake["content"])[0]
+            #: 전사본은 올릴 때 이미 걸렀다. 여기에 걸리는 것은 화자가 너무 잘게 갈린 녹음이다.
+            if len(view.speakers(utterances)) > view.MAX_SPEAKERS:
+                return self._whisper(body, run_id, f"화자가 {view.MAX_SPEAKERS}명을 넘게 나뉘어 접수 창에 담을 수 없습니다. [접수 안 함] 을 누르고 전사본을 올려 주세요.")
             modal = view.intake_modal(run_id, Path(intake["file_name"]).stem, date.today().isoformat(), utterances, people, self.store.known_roles(), self.store.known_contacts())
             self.client.views_open(trigger_id=body["trigger_id"], view=modal)
 
@@ -372,26 +460,31 @@ class SlackDoor:
 
         if run["draft_version"]:
             draft, review = self.store.get_draft(run_id, run["draft_version"]), self.service.review(run_id)
-            text = "회의록 초안의 승인을 기다립니다."
+            text, heard = "회의록 초안의 승인을 기다립니다.", self.store.recording(run_id) is not None
             #: "승인하면 만들 것" 은 등록이 쓰는 것과 같은 함수로 센다. 화면에 적은 수와 실제로 만드는 수가 갈라질 수 없다.
             counts = registration.count(registration.build_plan(run_id, {**review, "draft": draft}))
             #: 처음 보낼 때는 @ 를 빼고 보내고 곧바로 고친다. 이미 있는 메시지는 언제나 지금 상태로 고친다.
             first = intake["approval_ts"] is None
             if first:
-                self._draw(intake, "approval_ts", text, view.approval_message(run, draft, review, counts), thread)
+                self._draw(intake, "approval_ts", text, view.approval_message(run, draft, review, counts, heard=heard), thread)
             if review.get("contacts") or not first:
-                self._draw(intake, "approval_ts", text, view.approval_message(run, draft, review, counts, self._members()), thread)
+                self._draw(intake, "approval_ts", text, view.approval_message(run, draft, review, counts, self._members(), heard=heard), thread)
         if run["status"] == "WAITING_APPROVAL":
             self._schedule_reminder(run, thread)
         elif run["status"] in ("SUCCEEDED", "REJECTED", "FAILED", "COMPENSATED", "MANUAL_REQUIRED"):
             self._cancel_reminder(intake)
             self._say(thread, view.closing(run, *self._outcome(run), archived=bool(self.store.archive(run_id)), link_of=self._link))
+            if self.recorder:
+                self.recorder.drop(run_id)
         self.store.update_intake(run_id, announced=run["status"])
         #: 승인을 기다리는 회의도 현황판에 있으므로, 상태를 알릴 때마다 다시 그린다.
         if self.board:
             self.board.draw(run_id)
 
     def _draw_intake(self, run: dict, intake: dict, progress: str = "") -> None:
+        rec = self.store.recording(run["run_id"])
+        if rec and rec["state"] != "done":
+            return self._draw(intake, "intake_ts", "녹음을 받았습니다. 받아쓸지 골라 주세요.", view.recording_message(run, intake["file_name"], rec))
         blocks = view.intake_message(run, intake["file_name"], *parse_transcript(intake["content"]), progress)
         self._draw(intake, "intake_ts", "전사본을 받았습니다. 접수할지 골라 주세요.", blocks)
 
@@ -543,6 +636,19 @@ def real_tools(store: Store) -> tuple[dict[str, Tool], DriveArchive]:
     }, DriveArchive(google)
 
 
+def open_recorder(store: Store, dry: bool) -> tuple[Recorder | None, str]:
+    """(녹음을 받아쓰는 것, 켤 때 터미널에 보일 말). 준비가 안 됐으면 None 이고 봇은 전사본만 받는다."""
+    #: ponytail: 실제로 등록하는 봇은 아직 녹음을 받지 않는다. 원본을 Drive 에 보관하지 못하면 초안을 만들지 않기로 했는데(D-051),
+    #: 지금의 보관은 글만 올린다. 큰 파일 올리기가 생기는 다음 묶음에서 이 두 줄을 지운다.
+    if not dry:
+        return None, "녹음은 받지 않습니다. 원본을 Drive 에 보관하는 부분이 아직 없어 연습(--dry)에서만 받습니다."
+    try:
+        stt = open_transcriber()
+    except Refused as e:
+        return None, f"녹음은 받지 않습니다. {e} (docs/ACCOUNTS.md 6절)"
+    return Recorder(store, stt, config.MEMBER_DIR / "data" / "recordings"), f"녹음도 받습니다. 받아쓰기는 실제 {stt.name} 를 부르고 사용량이 듭니다. 가상 회의의 녹음만 올려 주세요."
+
+
 def door_client(token: str) -> WebClient:
     """화면을 그리는 연결. 잠깐의 오류는 두 번까지 다시 보낸다."""
     #: 답을 놓친 메시지를 다시 보내면 같은 접수 · 승인 메시지가 둘일 수 있다. 둘 다 같은 실행을 가리키고 승인은 한 번만 되므로 못 보내는 것보다 낫다.
@@ -609,10 +715,13 @@ def main() -> None:
     service = ApprovalService(tools, path, archive=drive.save if drive else None)
     #: 연습은 채널에 현황판을 만들지 않는다. 연습으로 "등록한" 회의가 실제 할 일처럼 보이면 안 된다.
     board = None if dry else Board(service, config.SLACK_CHANNEL_ID, config.SLACK_CANVAS_ID)
-    door = SlackDoor(service, door_client(config.SLACK_BOT_TOKEN), config.SLACK_CHANNEL_ID, config.SLACK_APPROVERS, link=None if dry else tools["notion"].page_url, board=board)
+    recorder, about = open_recorder(service.store, dry)
+    door = SlackDoor(service, door_client(config.SLACK_BOT_TOKEN), config.SLACK_CHANNEL_ID, config.SLACK_APPROVERS, link=None if dry else tools["notion"].page_url, board=board, recorder=recorder)
     handler = listen(door)
 
     service.recover()
+    if recorder:
+        recorder.resume()
     for run_id in service.store.unannounced():
         door.announce(run_id)
     #: 지난번에 Notion 에 옮기지 못한 체크를 마저 옮긴다.
@@ -620,6 +729,7 @@ def main() -> None:
     if board:
         threading.Thread(target=keep, args=(board.refresh, door.followup.renew), daemon=True).start()
     print("연습으로 켰습니다. 승인해도 밖에 쓰지 않습니다." if dry else "켰습니다. 승인하면 Notion · Calendar · Slack 에 실제로 씁니다.")
+    print(about)
     handler.start()
 
 
