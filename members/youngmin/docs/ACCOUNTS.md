@@ -228,6 +228,33 @@ uv run --project members/youngmin python -m meeting_note_agent.scenario_run T3  
 
 T8 의 초안에는 할 일이 4건이었다. 같은 전사본의 다른 네 번(T2 · T7 · T6 · T1)에는 모두 있던 "작년 사진 찾아보기"(확인 필요)가 빠졌다. 판정은 그 초안의 계획과 견주므로 통과가 맞다. **같은 입력에도 초안이 달라지므로 승인할 때 빠진 일이 없는지 본다.**
 
+## 6. 리턴제로 (녹음 받아쓰기)
+
+`stt_run` 에만 필요하다. 비워 두어도 봇은 그대로 켜진다.
+
+1. https://developers.rtzr.ai 에서 가입하고 애플리케이션을 하나 만든다. 처음 600분은 무료이고 계정에 한 번뿐이다
+2. 받은 두 값을 `.env` 의 `RTZR_CLIENT_ID` 와 `RTZR_CLIENT_SECRET` 에 넣는다. 채팅창에는 붙이지 않는다
+3. 가상 회의의 녹음 하나를 넣어 본다
+
+```bash
+uv run --project members/youngmin python -m meeting_note_agent.stt_run members/youngmin/data/recordings/P1-say.m4a --names 배수현,임준혁,노아름
+```
+
+`P1-say.m4a` 는 연습용 회의 P1 의 대본을 맥의 `say` 로 읽은 80초짜리 파일이다. 저장소에는 없고 영민의 맥에만 있다. 다른 사람은 평가셋을 읽은 녹음을 쓴다.
+
+확인할 것:
+
+| 볼 것 | 이렇게 나와야 한다 |
+|---|---|
+| 마지막 줄 | `화자 3명 · 읽지 못한 줄 0` |
+| `data/transcripts/P1-say.txt` | `[00:00] 화자 1: …` 모양이고, 말한 순서가 대본과 같다 |
+| 사람 이름과 날짜 | 배수현 · 임준혁 · 노아름과 날짜가 제대로 적혔다. 이름은 `--names` 로 도왔다 |
+| 한 줄의 길이 | 한 사람이 길게 말해도 한 줄이 몇 분짜리가 되지 않는다. 근거를 줄로 가리키기 때문이다 |
+
+- 실행할 때마다 녹음 길이만큼 사용량이 든다. 도중에 껐으면 화면에 찍힌 작업 번호를 `--job` 에 넣어 결과만 받는다. 3일이 지나면 지워진다
+- 합성 목소리는 실제 회의보다 깨끗하다. 여기서 잘 나와도 실제 녹음의 정확도를 말해 주지 않는다
+- 평가셋과 가상 회의의 녹음만 넣는다. 리턴제로가 녹음을 얼마나 보관하는지는 공식 문서에서 찾지 못했다
+
 ## 안 될 때
 
 | 보이는 것 | 까닭 |
@@ -246,6 +273,9 @@ T8 의 초안에는 할 일이 4건이었다. 같은 전사본의 다른 네 번
 | `calendar 을 쓸 수 없습니다: 403 …` | Google Calendar API 를 켜지 않았다 (2-1 의 2번) |
 | `drive 을 쓸 수 없습니다: 403 …` | Google Drive API 를 켜지 않았다 (2-1 의 2번). 방금 켰으면 몇 분 기다린다 |
 | Slack 에 `Drive 에 원본을 보관하지 못함 (…)` | 괄호 안이 까닭이다. 초안은 만들지 않았고 비용도 쓰지 않았다. 고친 뒤 같은 파일을 다시 올린다 |
+| `리턴제로 키가 없습니다` · `리턴제로 로그인이 맞지 않습니다` | `.env` 의 두 값이 비었거나 틀렸다 (6의 2번) |
+| `리턴제로 사용량을 다 썼습니다` | 무료 600분을 다 썼다. 요금을 보고 더 쓸지 정한다 |
+| `전사가 한 시간 안에 끝나지 않음` | 붐비는 때다. 작업 번호로 나중에 다시 받는다 (`--job`) |
 
 ## 확인한 문서 (2026-12-28)
 
@@ -259,3 +289,4 @@ T8 의 초안에는 할 일이 4건이었다. 같은 전사본의 다른 네 번
 - Drive 권한: https://developers.google.com/workspace/drive/api/guides/api-specific-auth
 - Drive 의 앱 전용 표시와 찾기: https://developers.google.com/workspace/drive/api/guides/properties · https://developers.google.com/workspace/drive/api/guides/search-files
 - Slack 매니페스트: https://docs.slack.dev/reference/app-manifest
+- 리턴제로 (2026-12-29): https://developers.rtzr.ai/docs/authentications/ · https://developers.rtzr.ai/docs/stt-file/ · https://developers.rtzr.ai/docs/en/pricing/

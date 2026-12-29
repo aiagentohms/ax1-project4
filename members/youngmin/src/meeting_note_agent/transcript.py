@@ -33,7 +33,8 @@ class Utterance(TypedDict):
     speaker: str
     text: str
 
-_LINE = re.compile(r"^(?:\[U\d+\]\s*)?(?P<speaker>[^:]{1,20}?)\s*(?:(?<!\d):|:(?!\d))\s*(?P<text>.+)$")
+#: 줄 앞의 `[U01]` 이나 시각 `[00:12]` · `[1:02:03]` 은 떼고 읽는다. 시각은 팀 규약의 전사본 모양이고, LLM 에는 보내지 않는다.
+_LINE = re.compile(r"^(?:\[(?:U\d+|\d{1,2}(?::\d{2}){1,2})\]\s*)?(?P<speaker>[^:]{1,20}?)\s*(?:(?<!\d):|:(?!\d))\s*(?P<text>.+)$")
 
 def parse_transcript(text: str) -> tuple[list[Utterance], int]:
     """전사본에서 (발화 목록, 읽지 못한 줄 수) 를 뽑는다. `## 대본` 제목이 있으면 그 아래만 본다."""

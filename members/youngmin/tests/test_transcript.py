@@ -69,3 +69,10 @@ def test_every_eval_script_reads_the_same_as_before():
         expected = [(m["speaker"].strip(), m["text"].strip()) for m in map(old.match, map(str.strip, body.splitlines())) if m]
         utterances, unread = parse_transcript(text)
         assert [(u["speaker"], u["text"]) for u in utterances] == expected and unread == 0, path
+
+
+def test_time_in_front_of_a_line_is_dropped():
+    #: 팀 규약의 전사본 모양 `[시작 시각] 이름: 내용`.
+    utterances, unread = parse_transcript("[00:12] 가나: 3:30 에 봐요\n[1:02:03] 다라: 네\n[메모] 마바: 네")
+    assert [(u["speaker"], u["text"]) for u in utterances[:2]] == [("가나", "3:30 에 봐요"), ("다라", "네")]
+    assert utterances[2]["speaker"] == "[메모] 마바" and unread == 0
