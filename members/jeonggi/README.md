@@ -1,5 +1,10 @@
 # 정기 — 회의 접수와 승인된 업무 배정
 
+## Google Calendar 읽기 점검
+
+저장소 밖 Calendar 전용 `.env`의 `CALENDAR_CLIENT_ID`, `CALENDAR_CLIENT_SECRET`, `CALENDAR_REFRESH_TOKEN`을 사용합니다. 기존 인증을 덮어쓰지 않습니다.
+설치 환경에서 `python -m jeonggi_workflow.calendar_setup --calendar-env "C:/Private/Calendar/.env"`로 점검합니다. 종료 코드 2는 인증 및 API 읽기 성공·대상 미설정, 0은 앱 전용 보조 캘린더 `CALENDAR_TEST_ID`까지 조회 성공, 1은 실패입니다. 일정은 읽거나 쓰지 않습니다.
+
 ## 실행 방법
 
 Windows에서 `Start-Slack-Review.pyw`는 `%LOCALAPPDATA%/JeonggiSlackPrivateReview/launch.toml`이 있으면 우선 선택합니다. **접수 시작** 후 실제 회의용 비공개 Drive 문구를 확인합니다. 합성 전용 표시가 나오면 실제 녹음을 제출하지 않습니다. 기존 접수는 Slack 앱과의 원래 DM에서 확인하며, 대표 음성 공유와 화자 확인은 별도 버튼입니다.
@@ -178,10 +183,13 @@ Slack에서는 **Drive·로컬 처리 + 내 검토 DM 승인**을 선택합니�
 1. Slack 접수 요청을 검증하고 승인 대기 상태를 기록한 뒤 모달을 엽니다.
 2. 승인된 제출만 Drive에 복사하고, 변경 목록에서 원본을 확인한 뒤 전사·추출합니다.
 3. 로컬 또는 비공개 Slack 시험 검토에서 최신 초안을 별도 승인한 경우에만 테스트 Notion에 반영하고 재조회합니다.
-4. 승인된 Calendar 일정 반영과 최종 담당자 Slack 배정 통지는 후속 단계입니다.
+4. Notion 게시 확인 뒤 개별 배정 승인으로 선택한 일정과 담당자 DM을 처리합니다.
 
 [문제 정의](docs/problem.md) · [아키텍처](docs/architecture.md) · [요구사항](docs/requirements.md) · [산출물](docs/deliverables.md) · [완료 기준](docs/completion-criteria.md)
 
 ## 아직 안 되는 것
 
-`--speaker-review`를 쓰지 않으면 기존대로 로컬 전사까지만 진행합니다. `--slack-review`를 쓰지 않으면 Slack 진행 DM이나 검토는 발송하지 않습니다. 전사 원문의 Drive 보관, API 전사, LangGraph 실행·재개, 최종 담당자 배정 통지, Calendar 등록과 전체 평가 실행은 아직 연결하지 않았습니다.
+`--speaker-review`를 쓰지 않으면 기존대로 로컬 전사까지만 진행합니다. `--slack-review`를 쓰지 않으면 Slack 진행 DM이나 검토는 발송하지 않습니다. 전사 원문의 Drive 보관, API 전사, LangGraph 실행·재개, 전체 평가 실행은 아직 연결하지 않았습니다.
+## 게시 후 개별 배정 (로컬 회귀 검증 범위)
+
+Slack 봇에 `users:read`가 필요합니다. 추가 시 워크스페이스에 재설치하고 실행기를 다시 시작합니다. 기존 관리자 DM에서 **배정 검토** → Slack 수신 계정과 Notion 이름 대조 → 기한·종일 일정 선택 → 미리보기 → **배정 승인** 순서입니다. `%LOCALAPPDATA%/JeonggiCalendarTest/.env`의 전용 대상만 사용하며 참석자는 초대하지 않습니다. 수신자는 본인 DM에서 수락하거나 유형과 사유를 적어 재검토를 요청합니다. 관리자는 **배정 변경**에서 사유를 보고 이 업무만 다시 승인할 수 있습니다. 발송 여부가 불명확하면 재발송하지 말고 개별 기록을 대조합니다.

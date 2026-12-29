@@ -1,10 +1,13 @@
 """지정된 Notion 데이터 소스 한 곳에만 접근하는 REST 어댑터."""
+from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import date
 from http.client import HTTPSConnection, HTTPException
 import json
 import re
 from time import monotonic, sleep
 from typing import Any
+import unicodedata
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -171,7 +174,7 @@ class NotionClient:
         except NotionError:
             raise NotionError("notion_create_response_unverified", uncertain=True) from None
 
-    def _retrieve(self, page_id: str, record: NotionRecord, title_field: str) -> JsonObject:
+    def _target(self, page_id: str, key: str) -> JsonObject:
         # https://developers.notion.com/reference/retrieve-a-page
         page_id = notion_id(page_id)
         page = self._request("GET", f"/pages/{page_id}")
@@ -180,23 +183,140 @@ class NotionClient:
                 or not isinstance(parent, dict) or parent.get("type") != "data_source_id"
                 or notion_id(parent.get("data_source_id")) != self.data_source_id or not isinstance(fields, dict)):
             raise NotionError("notion_target_mismatch")
-        for name, kind, expected in ((title_field, "title", record.title), (_KEY, "rich_text", record.key)):
-            field = fields.get(name)
-            if not isinstance(field, dict) or _plain(field.get(kind)) != expected:
-                raise NotionError("notion_readback_mismatch")
+        field = fields.get(_KEY)
+        if not isinstance(field, dict) or _plain(field.get("rich_text")) != key:
+            raise NotionError("notion_readback_mismatch")
         return page
 
-    def _verify_blocks(self, page_id: str, record: NotionRecord) -> None:
+    def _retrieve(self, page_id: str, record: NotionRecord, title_field: str) -> JsonObject:
+        page = self._target(page_id, record.key)
+        field = page["properties"].get(title_field)
+        if not isinstance(field, dict) or _plain(field.get("title")) != record.title:
+            raise NotionError("notion_readback_mismatch")
+        return page
+
+    def _children(self, page_id: str) -> list[JsonObject]:
         # https://developers.notion.com/reference/get-block-children
         children = self._request("GET", f"/blocks/{page_id}/children?page_size=100")
         blocks = children.get("results")
         if (children.get("object") != "list" or children.get("has_more") is not False
-                or not isinstance(blocks, list) or len(blocks) != len(record.paragraphs)):
+                or not isinstance(blocks, list) or not all(isinstance(b, dict) for b in blocks)):
+            raise NotionError("notion_readback_mismatch")
+        return blocks
+
+    def _verify_blocks(self, page_id: str, record: NotionRecord) -> None:
+        blocks = self._children(page_id)
+        if len(blocks) != len(record.paragraphs):
             raise NotionError("notion_readback_mismatch")
         for block, text in zip(blocks, record.paragraphs):
             if (not isinstance(block, dict) or block.get("type") != "paragraph" or block.get("has_children")
                     or not isinstance(block.get("paragraph"), dict) or _plain(block["paragraph"].get("rich_text")) != text):
                 raise NotionError("notion_readback_mismatch")
+
+    def assignment_url(self, page_id: str, key: str) -> str:
+        if not isinstance(key, str) or not re.fullmatch(r"jp1:[0-9a-f]{32}:[1-9][0-9]{0,2}", key):
+            raise NotionError("notion_invalid_effect_key")
+        page_id = notion_id(page_id)
+        page = self._target(page_id, key)
+        url = _page_url(page.get("url"))
+        if (page.get("in_trash") is not False or page.get("archived") or page.get("public_url") is not None
+                or not url or not re.fullmatch(r"/[a-zA-Z0-9._%~/-]*", urlsplit(url).path)
+                or not url.lower().replace("-", "").endswith(UUID(page_id).hex)):
+            raise NotionError("notion_readback_mismatch")
+        return url
+
+    def _assignment(self, page_id: str, key: str) -> dict[str, str]:
+        self.assignment_url(page_id, key)
+        blocks = self._children(page_id)
+        if len(blocks) not in (3, 4):
+            raise NotionError("notion_readback_mismatch")
+        lines: list[str] = []
+        for block in blocks:
+            paragraph = block.get("paragraph")
+            parent = block.get("parent")
+            if parent is not None and (not isinstance(parent, dict) or parent.get("type") != "page_id"
+                                       or notion_id(parent.get("page_id")) != page_id):
+                raise NotionError("notion_target_mismatch")
+            if (block.get("type") != "paragraph" or block.get("has_children") or block.get("in_trash")
+                    or block.get("archived") or not isinstance(paragraph, dict)):
+                raise NotionError("notion_readback_mismatch")
+            lines.append(_plain(paragraph.get("rich_text")))
+        fields = lines[:-2]
+        if (lines[-2] != f"회의 실행: {key.split(':')[1]}" or not lines[-1].startswith("근거 발화: ")
+                or (len(fields) == 2 and "\n" in fields[0])):
+            raise NotionError("notion_readback_mismatch")
+        if not re.fullmatch(r"담당: [^\r\n]+(?:\n기한: (?:[0-9]{4}-[0-9]{2}-[0-9]{2}|미정))?", "\n".join(fields)):
+            raise NotionError("notion_readback_mismatch")
+        ids = [notion_id(block.get("id")) for block in blocks[:len(fields)]]
+        if len(set(ids)) != len(fields):
+            raise NotionError("notion_readback_mismatch")
+        return dict(zip(ids, fields))
+
+    def _edit_paragraph(self, block_id: str, line: str) -> None:
+        # https://developers.notion.com/reference/update-a-block
+        self._request("PATCH", f"/blocks/{block_id}", {"paragraph": {"rich_text": _text(line)}})
+
+    def change_assignment(self, page_id: str, key: str, owner: str, due: str | None) -> Callable[[], None]:
+        """승인된 업무의 기존 단락만 수정하고 재조회로 확인 가능한 복구 함수를 반환한다."""
+        if (not isinstance(owner, str) or not owner.strip() or owner != " ".join(owner.split())
+                or any(unicodedata.category(c) in {"Cc", "Cf", "Cs"} for c in owner)
+                or len(owner.encode("utf-16-le")) > 3600):
+            raise NotionError("notion_invalid_assignment")
+        try:
+            if due is not None and date.fromisoformat(due).isoformat() != due:
+                raise ValueError
+        except (TypeError, ValueError):
+            raise NotionError("notion_invalid_assignment") from None
+        page_id = notion_id(page_id)
+        before = self._assignment(page_id, key)
+        # 기한 단락이 없으면 담당 단락의 둘째 줄을 사용해 블록 추가·삭제 없이 되돌린다.
+        lines = [f"담당: {owner}"]
+        if len(before) == 2:
+            lines.append(f"기한: {due or '미정'}")
+        elif due:
+            lines[0] += f"\n기한: {due}"
+        expected = before.copy()
+        attempted: list[str] = []
+
+        def restore(*, partial: bool) -> None:
+            try:
+                current = self._assignment(page_id, key)
+                if not partial and current != before and current != expected:
+                    raise NotionError("notion_compensation_changed")
+                for bid in reversed(attempted):
+                    if current.get(bid) == before[bid]:
+                        continue
+                    if current.get(bid) != expected[bid]:
+                        continue  # 사람이 바꾼 값은 덮어쓰지 않는다.
+                    try:
+                        self._edit_paragraph(bid, before[bid])
+                    except NotionError:
+                        pass  # 응답 유실 여부는 재조회로 판별한다.
+                    current = self._assignment(page_id, key)
+                if current != before:
+                    raise NotionError("notion_compensation_changed")
+            except NotionError:
+                raise NotionError("notion_compensation_unverified", uncertain=True) from None
+
+        try:
+            for bid, line in zip(before, lines, strict=True):
+                if line == before[bid]:
+                    continue
+                expected[bid] = line
+                try:
+                    self._edit_paragraph(bid, line)
+                except NotionError as error:
+                    if error.uncertain:
+                        attempted.append(bid)
+                    raise
+                attempted.append(bid)
+                if self._assignment(page_id, key) != expected:
+                    raise NotionError("notion_readback_mismatch")
+        except NotionError as error:
+            if attempted:
+                restore(partial=True)
+            raise NotionError(error.code) from None
+        return lambda: restore(partial=False)
 
     def verify(self, page_id: str, record: NotionRecord, title_field: str) -> VerifiedPage:
         page_id = notion_id(page_id)

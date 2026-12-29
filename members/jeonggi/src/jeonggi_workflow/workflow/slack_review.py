@@ -82,6 +82,9 @@ class SlackReview:
         if publisher and (publisher.approver != self._actor or publisher.store.path != store.path.resolve()):
             raise ValueError("Slack 게시 승인은 같은 SQLite와 명시적으로 지정한 검토 계정이 필요합니다.")
 
+        from .assignments import Assignments
+        self.assignments = Assignments(store, api, publisher, self._actor) if publisher else None
+
     def matches(self, settings: SlackSettings, path: Path, folder_id: str) -> bool:
         return self._actor == slack_actor(settings) and self._store.path.resolve() == path.resolve() and self._store.folder_id == folder_id
 
@@ -273,6 +276,8 @@ class SlackReview:
             stop.wait(1)
 
     def work_once(self) -> bool:
+        if self.assignments and self.assignments.work():
+            return True
         if self._publisher is not None:
             decision = self._store.claim_decision()
             if decision:
@@ -410,4 +415,6 @@ class SlackReview:
         blocks: Blocks = [section(text)]
         if actions:
             blocks.append({"type": "actions", "elements": actions})
+        if outcome and outcome.state == "SUCCEEDED" and self.assignments:
+            blocks.extend(self.assignments.dashboard(run.run_id))
         return text, blocks

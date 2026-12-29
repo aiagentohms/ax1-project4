@@ -188,6 +188,87 @@ class SlackReviewTests(unittest.TestCase):
                     "selected_date": el.get("initial_date"), "selected_option": el.get("initial_option")}}
         return values
 
+    def test_assignment_review_reassign_and_accept(self) -> None:
+        from unittest.mock import Mock
+        self.intake()
+        self.transcribe()
+        self.speaker()
+        _, approval = self.publication()
+        self.upstream.send(approval)
+        self.assertTrue(self.review.work_once())
+        self.review.project_once()
+        self.assertIn("assign_1", str(self.transport.messages[-1]))
+        from typing import Any
+        api: Any = self.transport
+        api.member_dm = Mock(side_effect=lambda uid: "D" + uid)
+        api.send_assignment = Mock(return_value="123.456")
+        api.update_status = Mock()
+        service: Any = self.review.assignments
+        service.calendar = Mock()
+        service.calendar.identity.return_value = "selected"
+        service.calendar.create.return_value = "event"
+        service.notion = Mock()
+        service.notion.assignment_url.return_value = "https://www.notion.so/abc"
+
+        def dispatch(uid: str) -> dict:
+            edit, vid = self.modal("assign_1")
+            data = {"member": {ACTION_ID: {"type": "users_select", "selected_user": uid}},
+                    "owner": {ACTION_ID: {"type": "plain_text_input", "value": "검토자"}},
+                    "due": {ACTION_ID: {"type": "datepicker", "selected_date": "2027-01-06"}},
+                    "schedule": {ACTION_ID: {"type": "checkboxes", "selected_options": [{"value": "yes"}]}},
+                    "note": {ACTION_ID: {"type": "plain_text_input", "value": "담당 확인"}}}
+            result = self.upstream.send(self.submit(edit, vid, data)).payload
+            assert result is not None
+            preview = result["view"]
+            assert isinstance(preview, dict)
+            self.assertEqual(api.send_assignment.call_count, 0 if uid == first else 1)
+            self.assertIn(uid, str(preview))
+            submit = self.submit(preview, vid, {})
+            self.assertEqual(self.upstream.send(submit).status, 200)
+            self.upstream.send(submit)
+            self.assertTrue(self.review.work_once())
+            self.assertFalse(self.review.work_once())
+            return api.send_assignment.call_args.args[-1][-1]["elements"][0]
+
+        def respond(uid: str, action: dict, name: str) -> dict:
+            request = self.button(name)
+            request["actions"][0]["value"] = action["value"]
+            request["user"]["id"] = uid
+            request["channel"]["id"] = request["container"]["channel_id"] = "D" + uid
+            request["message"]["ts"] = request["container"]["message_ts"] = "123.456"
+            return request
+
+        first, second = "U0012345678", "U0023456789"
+        old = dispatch(first)
+        bad = respond(second, old, "job_accept")
+        self.assertEqual(self.upstream.send(bad).status, 403)
+        ack = self.upstream.send(respond(first, old, "job_review"))
+        assert ack.after_ack is not None
+        ack.after_ack()
+        view = self.upstream.slack.views[-1]
+        req = self.submit(view, f"VTEST{len(self.upstream.slack.views)}", {})
+        req["user"]["id"] = first
+        self.assertIn("errors", str(self.upstream.send(req).payload))
+        req["view"]["state"]["values"] = {
+            "reason": {ACTION_ID: {"type": "plain_text_input", "value": "잘못된 배정"}},
+            "category": {ACTION_ID: {"type": "static_select", "selected_option": {"value": "담당자 오류"}}}}
+        self.assertEqual(self.upstream.send(req).status, 200)
+        self.review.work_once()
+        run = self.state.get_dm(self.run_id)
+        assert run is not None
+        self.assertIn("재검토", str(self.review._render(run, self.publisher.status(self.run_id))))
+        self.assertEqual(self.upstream.send(req).status, 403)
+        current = dispatch(second)
+        self.assertIn("이전 배정 취소", str(api.update_status.call_args))
+        self.assertEqual(self.upstream.send(respond(first, old, "job_accept")).status, 403)
+        self.assertEqual(self.upstream.send(respond(second, current, "job_accept")).status, 200)
+        self.review.work_once()
+        self.assertIn("수락 완료", str(self.review._render(run, self.publisher.status(self.run_id))))
+        self.assertEqual(api.send_assignment.call_count, 2)
+        service.calendar.create.assert_called_once()
+        service.calendar.change.assert_called_once()
+        self.assertEqual(len(self.notion.pages), 2)
+
     def test_revise_requires_changed_draft_and_fresh_approval(self) -> None:
         from jeonggi_workflow.storage.notion_publish import PublishError
         self.intake()

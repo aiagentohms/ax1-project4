@@ -101,12 +101,17 @@ class SlackIntake:
         app_id = payload.get("api_app_id")
         if (
             _object(payload.get("team")).get("id") != self._settings.team_id
-            or _object(payload.get("user")).get("id") != self._settings.approver_user_id
             or app_id not in (None, self._settings.app_id)
             or (kind != "shortcut" and app_id != self._settings.app_id)
         ):
             return CallbackResult(HTTPStatus.FORBIDDEN)
         try:
+            if self._review and self._review.assignments and kind != "shortcut":
+                result = self._review.assignments.handle(payload)
+                if result is not None:
+                    return result
+            if _object(payload.get("user")).get("id") != self._settings.approver_user_id:
+                return CallbackResult(HTTPStatus.FORBIDDEN)
             if self._review and (kind == "block_actions" or (kind == "view_submission"
                     and _object(payload.get("view")).get("callback_id") != MODAL_ID)):
                 return self._review.handle(payload)
