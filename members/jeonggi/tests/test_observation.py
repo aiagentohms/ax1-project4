@@ -82,6 +82,41 @@ class ObservationTests(unittest.TestCase):
         self.assertEqual(failure['status']['code'], 2)
         self.assertNotIn('private-data', json.dumps(failure))
 
+    def test_scores_follow_accepted_span_and_retry_independently(self) -> None:
+        self.event('APPROVED', 3)
+        relay = Relay(self.path, self.queue, 2)
+        for run in ('unapproved', self.run_id):
+            relay.samples.put((run, 'llm.inference', 4, 5, False,
+                               {'llm_prefill_milli_tps': 10500, 'llm_decode_milli_tps': 0,
+                                'gpu0.util_bp_max': 8550, 'host.ram_bytes_max': 2**30}))
+        relay.tick(lambda _: (_ for _ in ()).throw(TimeoutError()))
+        def send(batch: list) -> None:
+            self.sent.append(batch)
+            if 'dataType' in batch[0]:
+                raise TimeoutError
+        for _ in range(5):
+            relay.tick(send)
+        spans, scores, retry, final = self.sent
+        self.assertEqual(scores, retry)
+        self.assertEqual(scores, final)
+        self.assertEqual({x['observationId'] for x in scores}, {spans[-1]['spanId']})
+        self.assertEqual({x['name']: x['value'] for x in scores}, {
+            'prefill_tok_s': 10.5, 'decode_tok_s': 0, 'GPU_peak_pct': 85.5, 'RAM_peak_GiB': 1})
+
+    def test_review_recovery_once_even_after_restart(self) -> None:
+        self.event('APPROVED', 3)
+        for at, kind in enumerate(('DRAFT_EXTRACTION_FAILED', 'DRAFT_EXTRACTION_FAILED',
+                                   'DRAFT_EXTRACTION_RETRY_SUCCEEDED', 'SLACK_DRAFT_EDITED',
+                                   'SLACK_DRAFT_EDITED', 'SLACK_PUBLICATION_HELD'), 4):
+            self.event(kind, at)
+        for _ in range(10):
+            Relay(self.path, self.queue, 2).tick(self.sent.append)
+        scores = [x for batch in self.sent for x in batch if 'dataType' in x]
+        self.assertCountEqual([x['name'] for x in scores], ['회의_오류이력', '회의_초안생성',
+                              '회의_초안수정', '이벤트_추출재시도성공', '이벤트_게시보류'])
+        self.assertEqual({x['observationId'] for x in scores}, {self.sent[0][0]['spanId']})
+        self.assertEqual(len({x['id'] for x in scores}), len(scores))
+
     def test_speech_model_and_assignment(self) -> None:
         self.event('APPROVED', 3)
         with self.store._connect() as db:
@@ -91,8 +126,15 @@ class ObservationTests(unittest.TestCase):
             db.execute("INSERT INTO job_versions VALUES(?,1,2,10,11,13,'private-data','REVIEW')", (self.run_id,))
             db.execute("INSERT INTO speech_audit_events VALUES(?,1,'asr','SUCCEEDED',8,500,1000)", (self.run_id,))
             db.execute("INSERT INTO extraction_attempts VALUES(?,1,'SUCCEEDED',8,9,700,100,45,12)", (self.run_id,))
-        Relay(self.path, self.queue, 2).tick(self.sent.append)
+        relay = Relay(self.path, self.queue, 2)
+        for _ in range(5):
+            relay.tick(self.sent.append)
+        self.assertCountEqual([x['name'] for b in self.sent for x in b if 'dataType' in x],
+                              ['배정버전_재배정', '배정버전_발송', '배정버전_재검토요청'])
         raw = json.dumps(self.sent)
+        usage = [json.loads(attr['value']['stringValue']) for batch in self.sent for event in batch
+                 for attr in event.get('attributes', []) if attr['key'] == 'langfuse.observation.usage_details']
+        self.assertEqual(usage, [{'input': 45, 'output': 12}])
         for name in ('speech.asr', 'llm.extract', 'assignment.sent', 'assignment.review', 'assignment.reassigned', 'input_tokens'):
             self.assertIn(name, raw)
         self.assertNotIn('private-data', raw)

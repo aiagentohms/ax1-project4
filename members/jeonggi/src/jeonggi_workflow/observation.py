@@ -2,7 +2,7 @@
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, closing, contextmanager, suppress
 from types import TracebackType
-from datetime import datetime
+from datetime import datetime, timezone
 from hashlib import sha256
 from http.client import HTTPConnection
 import json
@@ -104,6 +104,12 @@ def span(run: str, key: str, name: str, start: float, end: float, failed: bool =
              'langfuse.observation.type': 'generation' if name == 'llm.extract' else 'span'}
     if failed:
         attrs['langfuse.observation.level'] = 'ERROR'
+    # https://langfuse.com/integrations/native/opentelemetry — 추출과 하위 추론의 중복 합산 방지
+    if name == 'llm.extract':
+        usage = {side: count for side in ('input', 'output')
+                 if type(count := metrics.get(side + '_tokens')) is int and 0 <= count < 2**63}
+        if usage:
+            attrs['langfuse.observation.usage_details'] = json.dumps(usage)
     attributes = [{'key': k, 'value': {'stringValue': v}} for k, v in attrs.items()]
     attributes.extend({'key': k, 'value': {'intValue': str(v)}} for k, v in metrics.items()
                       if type(v) is int and 0 <= v < 2**63)
@@ -181,6 +187,71 @@ def stages(db: sqlite3.Connection, since: float) -> Iterator[dict]:
                 yield span(run, key+'m', 'assignment.manual_observed', observed, observed, True, item=item, version=version)
 
 
+class PartialScoresError(OSError):
+    """일부만 수락된 묶음은 자동 재전송하지 않는다."""
+
+
+def inference_scores(record: dict, metrics: dict[str, int]) -> list[dict]:
+    # 설치본 공식 명세 http://127.0.0.1:3000/api/openapi.yaml — POST /api/public/scores
+    units = {
+        'llm_prefill_milli_tps': ('prefill_tok_s', 1000),
+        'llm_decode_milli_tps': ('decode_tok_s', 1000),
+        'llm_prefill_us': ('prefill_s', 1_000_000),
+        'llm_decode_us': ('decode_s', 1_000_000),
+        'gpu0.util_bp_max': ('GPU_peak_pct', 100),
+        'host.cpu_bp_max': ('CPU_peak_pct', 100),
+        'gpu0.vram_bytes_max': ('VRAM_peak_GiB', 2**30),
+        'host.ram_bytes_max': ('RAM_peak_GiB', 2**30),
+        'gpu0.power_mw_max': ('GPU_peak_W', 1000),
+        'gpu0.temp_mc_max': ('GPU_peak_C', 1000),
+    }
+    trace, sid = record['traceId'], record['spanId']
+    end = datetime.fromtimestamp(int(record['endTimeUnixNano']) / 1e9, timezone.utc)
+    return [{'id': sha256((trace + sid + name).encode()).hexdigest()[:32],
+             'traceId': trace, 'observationId': sid, 'name': name, 'value': value / scale,
+             'environment': 'default', 'timestamp': end.isoformat(timespec='milliseconds'),
+             'dataType': 'NUMERIC'} for key, (name, scale) in units.items()
+            if type(value := metrics.get(key)) is int and 0 <= value < 2**63]
+
+
+_COUNTERS = {
+    'draft_extraction_succeeded': '회의_초안생성',
+    'draft_extraction_retry_succeeded': '회의_초안생성',
+    'wait.first_edit': '회의_초안수정', 'slack_draft_edited': '회의_초안수정',
+    'slack_publication_held': '이벤트_게시보류',
+    'assignment.sent': '배정버전_발송', 'assignment.accept': '배정버전_수락',
+    'assignment.review': '배정버전_재검토요청', 'assignment.reassigned': '배정버전_재배정',
+    'assignment.manual_observed': '배정버전_수동확인관측',
+    'publish.notion_compensated': '이벤트_Notion원복성공',
+    'publish.notion_compensation_failed': '이벤트_Notion원복실패',
+    'publish.manual_required': '이벤트_게시수동확인',
+    'drive_copy_manual_required': '이벤트_저장수동확인',
+}
+
+
+def operation_scores(db: sqlite3.Connection, record: dict) -> list[dict]:
+    # 회의별 최초 관측은 재시작 후에도 한 번만 센다. 사유와 업무 내용은 읽지 않는다.
+    trace, sid = record['traceId'], record['spanId']
+    names = [_COUNTERS.get(record['name'])]
+    if record['status']['code'] == 2:
+        names.append('회의_오류이력')
+    if record['name'] == 'draft_extraction_retry_succeeded':
+        names.append('이벤트_추출재시도성공')
+    result = []
+    for name in names:
+        if not name:
+            continue
+        if name.startswith('회의_'):
+            if not db.execute('INSERT OR IGNORE INTO meeting_counts VALUES(?,?)', (trace, name)).rowcount:
+                continue
+        end = datetime.fromtimestamp(int(record['endTimeUnixNano']) / 1e9, timezone.utc)
+        result.append({'id': sha256((trace + sid + name).encode()).hexdigest()[:32],
+                       'traceId': trace, 'observationId': record['parentSpanId'],
+                       'name': name, 'value': 1, 'dataType': 'NUMERIC', 'environment': 'default',
+                       'timestamp': end.isoformat(timespec='milliseconds')})
+    return result
+
+
 class Relay:
     def __init__(self, source: Path, queue: Path, since: float) -> None:
         self.source, self.queue = source, queue
@@ -190,17 +261,23 @@ class Relay:
             db.execute('INSERT OR IGNORE INTO boundary VALUES(1,?)', (since,))
             self.since = db.execute('SELECT since FROM boundary WHERE id=1').fetchone()[0]
             db.execute('CREATE TABLE IF NOT EXISTS pending(id TEXT PRIMARY KEY, body TEXT, tries INTEGER DEFAULT 0)')
+            db.execute('CREATE TABLE IF NOT EXISTS score_queue(id TEXT PRIMARY KEY, body TEXT, tries INTEGER DEFAULT 0)')
+            db.execute('CREATE TABLE IF NOT EXISTS meeting_counts(trace TEXT, name TEXT, PRIMARY KEY(trace,name))')
+            db.execute('CREATE TABLE IF NOT EXISTS performance(id TEXT PRIMARY KEY, prefill INTEGER, decode INTEGER, gpu INTEGER, vram INTEGER, cpu INTEGER, ram INTEGER)')
 
     def tick(self, send: Callable[[list], None], *, scan: bool = True) -> None:
         if scan or not self.samples.empty():
             self.collect()
         self.deliver(send)
+        self.deliver_scores(send)
 
     def collect(self) -> None:
         with closing(sqlite3.connect(self.source.resolve().as_uri()+'?mode=ro', uri=True, timeout=.1)) as src:
             src.execute('BEGIN')
             records = list(stages(src, self.since))
         roots = {s['traceId'] for s in records if s['name'] == 'approved'}
+        perf = []
+        batches = {}
         for _ in range(512):
             try:
                 args, metrics = self._sample()
@@ -209,10 +286,26 @@ class Relay:
                 break
             if record['traceId'] in roots:
                 records.append(record)
+                if record['name'] == 'llm.inference':
+                    if scores := inference_scores(record, metrics):
+                        batches[record['spanId']] = scores
+                    perf.append((record['spanId'], metrics.get('llm_prefill_milli_tps'),
+                                 metrics.get('llm_decode_milli_tps'), metrics.get('gpu0.util_bp_max'),
+                                 metrics.get('gpu0.vram_bytes_max'), metrics.get('host.cpu_bp_max'),
+                                 metrics.get('host.ram_bytes_max')))
         with closing(sqlite3.connect(self.queue, timeout=.2)) as db:
             with db:
-                db.executemany('INSERT OR IGNORE INTO pending(id,body) VALUES(?,?)',
-                               ((s['spanId'], json.dumps(s)) for s in records))
+                for record in records:
+                    sid = record['spanId']
+                    if not db.execute('INSERT OR IGNORE INTO pending(id,body) VALUES(?,?)',
+                                      (sid, json.dumps(record))).rowcount:
+                        continue
+                    scores = batches.get(sid, []) + operation_scores(db, record)
+                    if scores:
+                        db.execute('INSERT INTO score_queue(id,body) VALUES(?,?)', (sid, json.dumps(scores)))
+                if perf:
+                    db.executemany('INSERT OR IGNORE INTO performance VALUES(?,?,?,?,?,?,?)', perf)
+                    db.execute('DELETE FROM performance WHERE rowid IN (SELECT rowid FROM performance ORDER BY rowid DESC LIMIT -1 OFFSET 500)')
 
     def deliver(self, send: Callable[[list], None]) -> None:
         with closing(sqlite3.connect(self.queue, timeout=.2)) as db:
@@ -228,6 +321,30 @@ class Relay:
                 return
             with db:
                 db.executemany('UPDATE pending SET body=NULL WHERE id=?', [(i,) for i,_ in batch])
+
+    def deliver_scores(self, send: Callable[[list], None]) -> None:
+        # 원본 관측이 수락된 뒤에만 전송한다. 재시도 시 ID와 측정 시각을 유지한다.
+        with closing(sqlite3.connect(self.queue, timeout=.2)) as db:
+            with db:
+                db.execute('BEGIN IMMEDIATE')
+                row = db.execute('''SELECT q.id,q.body FROM score_queue q JOIN pending p ON p.id=q.id
+                                    JOIN pending root ON root.id=json_extract(q.body,'$[0].observationId')
+                                    WHERE p.body IS NULL AND root.body IS NULL AND q.tries<3
+                                    ORDER BY q.rowid LIMIT 1''').fetchone()
+                if not row:
+                    return
+                sid, body = row
+                db.execute('UPDATE score_queue SET tries=tries+1 WHERE id=?', (sid,))
+            try:
+                send(json.loads(body))
+            except PartialScoresError:
+                with db:
+                    db.execute('UPDATE score_queue SET tries=3 WHERE id=?', (sid,))
+            except Exception:
+                return
+            else:
+                with db:
+                    db.execute('DELETE FROM score_queue WHERE id=?', (sid,))
 
     def _sample(self) -> tuple:
         run, *values, metrics = self.samples.get_nowait()
@@ -248,6 +365,14 @@ def exporter(env: Path) -> tuple[str, Callable[[list], None]]:
         headers = {'Authorization': 'Bearer '+secret, 'langfuse-project-id':project,
                    'Content-Type':'application/json', 'x-langfuse-ingestion-version':'4'}
         with closing(HTTPConnection('127.0.0.1', 3000, timeout=2)) as conn:
+            if batch and batch[0].get('dataType') == 'NUMERIC':
+                conn.request('POST', '/api/public/scores', json.dumps(batch).encode(), headers)
+                response = conn.getresponse()
+                if response.status == 207:
+                    raise PartialScoresError('scores_partial')
+                if response.status != 202 or response.headers.get_content_type() != 'application/json':
+                    raise OSError('scores_unavailable')
+                return
             conn.request('POST', '/api/public/otel/v1/traces', json.dumps(body).encode(), headers)
             response = conn.getresponse()
             if response.status != 200 or response.headers.get_content_type() != 'application/json':
