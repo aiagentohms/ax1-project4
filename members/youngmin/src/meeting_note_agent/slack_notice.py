@@ -1,4 +1,4 @@
-"""Slack 알림 도구: 담당자에게는 맡은 일을, 승인자에게는 직접 전할 사람의 목록을 DM 으로 보낸다."""
+"""Slack 알림 도구: 담당자에게는 맡은 일을, 승인자에게는 직접 전할 사람의 목록을 DM 으로 보낸다. 현황판 캔버스도 여기서 쓴다."""
 from __future__ import annotations
 
 from http.client import HTTPException
@@ -38,6 +38,25 @@ class SlackNotice:
         #: https://docs.slack.dev/reference/methods/chat.update — DM 은 사람의 ID(U…)가 아니라 보낼 때 받은 대화 ID(D…)로 고친다.
         channel, ts = external_id.split("/")
         self._call(self.client.chat_update, channel=channel, ts=ts, **self._drawn(step, ids, checks))
+
+    #: ── 현황판 캔버스 (board 가 부른다) ──
+
+    def create_canvas(self, channel: str, title: str, text: str) -> str:
+        """채널 탭에 붙는 캔버스를 만들고 ID 를 돌려준다."""
+        #: https://docs.slack.dev/reference/methods/canvases.create — 무료 워크스페이스에서는 channel_id 를 꼭 주어야 하고 채널마다 하나만 된다.
+        content = {"type": "markdown", "markdown": text}
+        return self._call(self.client.canvases_create, title=title, channel_id=channel, document_content=content)["canvas_id"]
+
+    def edit_canvas(self, canvas_id: str, text: str) -> None:
+        """캔버스의 내용을 통째로 바꾼다."""
+        #: https://docs.slack.dev/reference/methods/canvases.edit — section_id 를 주지 않은 replace 는 캔버스 전체를 바꾼다.
+        change = {"operation": "replace", "document_content": {"type": "markdown", "markdown": text}}
+        self._call(self.client.canvases_edit, canvas_id=canvas_id, changes=[change])
+
+    def lock_canvas(self, canvas_id: str, channel: str) -> None:
+        """채널 사람들에게 읽기만 준다."""
+        #: https://docs.slack.dev/reference/methods/canvases.access.set — 유료에서만 된다고 적혀 있다. 되지 않아도 다음 갱신이 전체를 다시 쓴다.
+        self._call(self.client.canvases_access_set, canvas_id=canvas_id, access_level="read", channel_ids=[channel])
 
     def _drawn(self, step: Step, ids: dict[str, str], checks: dict[str, dict]) -> dict:
         draw = view.notice_message if step.kind == "notice" else view.handover_message

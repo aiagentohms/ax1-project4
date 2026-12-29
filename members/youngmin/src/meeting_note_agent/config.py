@@ -36,6 +36,7 @@ LLM_MAX_OUTPUT_TOKENS = 16000
 SLACK_BOT_TOKEN = os.getenv("SLACK_BOT_TOKEN", "")
 SLACK_APP_TOKEN = os.getenv("SLACK_APP_TOKEN", "")
 SLACK_CHANNEL_ID = os.getenv("SLACK_CHANNEL_ID", "")
+SLACK_CANVAS_ID = os.getenv("SLACK_CANVAS_ID", "")
 SLACK_APPROVERS = {u.strip() for u in os.getenv("SLACK_APPROVERS", "").split(",") if u.strip()}
 
 NOTION_TOKEN = os.getenv("NOTION_TOKEN", "")

@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 import urllib.request
 from datetime import date
@@ -26,6 +27,7 @@ from slack_sdk.http_retry.builtin_handlers import ConnectionErrorRetryHandler, R
 
 from . import config, registration, slack_view as view
 from .approval import ApprovalService
+from .board import Board
 from .followup import FollowUp
 from .graph import draft_version
 from .gcal import CalendarTool, GoogleAuth
@@ -79,12 +81,14 @@ def download(url: str, token: str) -> bytes:
 
 
 class SlackDoor:
-    def __init__(self, service: ApprovalService, client, channel: str, approvers: set[str], fetch=download, link=None):
+    def __init__(self, service: ApprovalService, client, channel: str, approvers: set[str], fetch=download, link=None, board: Board | None = None):
         self.service, self.store, self.client = service, service.store, client
         self.channel, self.approvers, self.fetch = channel, approvers, fetch
         #: link 는 회의록 ID 를 주소로 바꾸는 함수다 (NotionTool.page_url). 연습이면 None.
         self.link = link
-        self.followup = FollowUp(service)
+        self.followup, self.board = FollowUp(service), board
+        if board:
+            self.followup.show = board.draw
         service.registrar.progress = lambda *args: self._quietly(self._show_progress, *args)
 
     def register(self, app: App) -> None:
@@ -292,6 +296,9 @@ class SlackDoor:
             self._cancel_reminder(intake)
             self._say(thread, view.closing(run, *self._outcome(run), archived=bool(self.store.archive(run_id)), link_of=self._link))
         self.store.update_intake(run_id, announced=run["status"])
+        #: 승인을 기다리는 회의도 현황판에 있으므로, 상태를 알릴 때마다 다시 그린다.
+        if self.board:
+            self.board.draw(run_id)
 
     def _draw_intake(self, run: dict, intake: dict, progress: str = "") -> None:
         blocks = view.intake_message(run, intake["file_name"], *parse_transcript(intake["content"]), progress)
@@ -497,7 +504,9 @@ def main() -> None:
     check_tools(tools if dry else {**tools, "drive": drive})
 
     service = ApprovalService(tools, path, archive=drive.save if drive else None)
-    door = SlackDoor(service, door_client(config.SLACK_BOT_TOKEN), config.SLACK_CHANNEL_ID, config.SLACK_APPROVERS, link=None if dry else tools["notion"].page_url)
+    #: 연습은 채널에 현황판을 만들지 않는다. 연습으로 "등록한" 회의가 실제 할 일처럼 보이면 안 된다.
+    board = None if dry else Board(service, config.SLACK_CHANNEL_ID, config.SLACK_CANVAS_ID)
+    door = SlackDoor(service, door_client(config.SLACK_BOT_TOKEN), config.SLACK_CHANNEL_ID, config.SLACK_APPROVERS, link=None if dry else tools["notion"].page_url, board=board)
     handler = listen(door)
 
     service.recover()
@@ -505,6 +514,8 @@ def main() -> None:
         door.announce(run_id)
     #: 지난번에 Notion 에 옮기지 못한 체크를 마저 옮긴다.
     door._quietly(door.followup.catch_up)
+    if board:
+        threading.Thread(target=board.keep, daemon=True).start()
     print("연습으로 켰습니다. 승인해도 밖에 쓰지 않습니다." if dry else "켰습니다. 승인하면 Notion · Calendar · Slack 에 실제로 씁니다.")
     handler.start()
 

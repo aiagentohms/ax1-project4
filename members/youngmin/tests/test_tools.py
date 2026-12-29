@@ -143,6 +143,7 @@ class FakeDM:
 
     def __init__(self):
         self.sent, self.redrawn, self.error, self.status = [], [], None, 200
+        self.canvas, self.canvas_calls, self.canvas_error = None, [], None
 
     def auth_test(self):
         return {"ok": True}
@@ -152,6 +153,32 @@ class FakeDM:
 
     def chat_update(self, **args):
         return self._answer(self.redrawn, args)
+
+    def canvases_create(self, **args):
+        return self._canvas("create", args)
+
+    def canvases_edit(self, **args):
+        return self._canvas("edit", args)
+
+    def canvases_access_set(self, **args):
+        return self._canvas("lock", args)
+
+    def _canvas(self, action, args):
+        """무료 워크스페이스의 캔버스: 채널마다 하나, 잠그기는 안 된다. canvas 가 지금 보이는 글이다."""
+        self.canvas_calls.append((action, args))
+        error = self.canvas_error or {
+            "create": "free_team_canvas_tab_already_exists" if self.canvas is not None else None,
+            "edit": "canvas_not_found" if self.canvas is None else None, "lock": "canvas_not_found",
+        }[action]
+        if error:
+            raise SlackApiError("x", SlackResponse(client=None, http_verb="POST", api_url="", req_args={}, data={"ok": False, "error": error}, headers={}, status_code=200))
+        if action == "edit":
+            [change] = args["changes"]
+            assert set(change) == {"operation", "document_content"} and change["operation"] == "replace"
+            args = change
+        assert args["document_content"]["type"] == "markdown"
+        self.canvas = args["document_content"]["markdown"]
+        return {"ok": True, "canvas_id": "F_BOARD"}
 
     def _answer(self, calls, args):
         calls.append(args)
