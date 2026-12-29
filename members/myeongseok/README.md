@@ -29,7 +29,7 @@
 | 실행·시각 표시·서버 관리 | [실행 안내](docs/start_and_timestamps.md) |
 | 프로그램이 어떻게 연결되는지 | [코드 지도와 읽는 순서](docs/CODE_MAP.md) |
 | 어떤 검사를 했고 한계는 무엇인지 | [최종 검증 후보](docs/release_candidate.md) · [누적 검증](docs/verification.md) |
-| 사용자·AI·팀원별 개발 내역 | [개발일지](docs/development_log.md) |
+| 처리 중·사람 확인 대기 표시 | [진행 상태 안내](docs/progress_status.md) |
 | 모든 문서 찾아보기 | [문서 목록](docs/README.md) |
 
 ## 폴더 구성

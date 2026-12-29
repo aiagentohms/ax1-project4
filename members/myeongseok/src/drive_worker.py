@@ -8,6 +8,7 @@ from typing import Any
 import httpx
 from starlette.concurrency import run_in_threadpool
 
+from .archive_names import archive_name, meeting_folder_name
 from .archive_store import ArchiveStore
 from .audio_config import is_audio, maximum, supported
 from .audio_transfer import slack_download, upload_audio
@@ -37,6 +38,21 @@ async def archive_one(archives: ArchiveStore, slack: Any, drive: Any, watcher: A
                 raise ValueError("승인한 Drive 원본이 변경됐습니다.")
             await run_in_threadpool(archives.complete, job["intake"])
             return True
+        if is_audio(row["filename"] or "") and not job["drive_id"]:
+            if not job["folder_id"]:
+                folder = await run_in_threadpool(drive.generate_id)
+                # 폴더 생성 응답이 유실돼도 같은 ID로 재시도한다.
+                with archives.store.connect() as db:
+                    db.execute(
+                        "UPDATE drive_archives SET folder_id=? WHERE intake=? AND status='RUNNING'",
+                        (folder, job["intake"]),
+                    )
+            await run_in_threadpool(
+                drive.create_folder,
+                folder,
+                name=meeting_folder_name(row, job["intake"]),
+                parent=drive.settings.folder_id,
+            )
         await run_in_threadpool(drive.check_folder, folder)
         # 업로드 성공 직후 PC가 종료됐어도 원격 파일을 확인하여 완료 상태를 복구합니다.
         if job["drive_id"]:
@@ -62,6 +78,7 @@ async def archive_one(archives: ArchiveStore, slack: Any, drive: Any, watcher: A
         ):
             raise ValueError("지원 형식 또는 파일 크기를 확인해 주세요.")
         if is_audio(name):
+            stored_name = archive_name(row, job["intake"])
             path = MEMBER / "data" / "audio" / (job["intake"] + ".audio")
             digest = await run_in_threadpool(slack_download, slack, file, path)
             if job["digest"] and job["digest"] != digest:
@@ -71,7 +88,14 @@ async def archive_one(archives: ArchiveStore, slack: Any, drive: Any, watcher: A
                 await run_in_threadpool(archives.prepare, job["intake"], identity, folder, digest)
                 job = await run_in_threadpool(archives.get, job["intake"])
             await run_in_threadpool(
-                upload_audio, drive, job["drive_id"], folder, name, path, job["intake"], digest
+                upload_audio,
+                drive,
+                job["drive_id"],
+                folder,
+                stored_name,
+                path,
+                job["intake"],
+                digest,
             )
             await run_in_threadpool(archives.complete, job["intake"])
             return True

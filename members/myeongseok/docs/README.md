@@ -8,8 +8,6 @@
 - [코드 지도·읽는 순서](CODE_MAP.md)
 - [운영·재현](operations.md), [시연](demo.md)
 - [현재 검증 후보와 한계](release_candidate.md), [누적 검증](verification.md)
-- [개발일지·사용자/AI/팀원 기여](development_log.md)
-- [팀 공유용 오케스트레이션 개발 인사이트](orchestration_insights.md)
 
 ## 설치와 연결
 
@@ -19,6 +17,7 @@
 
 ## 기능별 상세
 
+- [Slack 진행 상태 표시](progress_status.md)
 - [업무 정책·구현 계획](implementation_plan.md)
 - [운영 추출](live_extraction.md), [근거 구간 참조](evidence_references.md)
 - [사람 검토·최종 승인](human_review.md), [본인 전용 DM](test_dm.md)

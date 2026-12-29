@@ -69,3 +69,20 @@ ngrok은 기존 Slack 서버 8000번에만 연결한다. **전사 서버 8100번
 - [PyTorch CUDA 설치](https://pytorch.org/get-started/locally/)
 - [FFmpeg 공식 다운로드](https://ffmpeg.org/download.html), [연결된 Windows 빌드](https://www.gyan.dev/ffmpeg/builds/)
 - [Drive 업로드](https://developers.google.com/workspace/drive/api/guides/manage-uploads), [Slack 파일](https://docs.slack.dev/reference/objects/file-object/)
+## 회의 제목·폴더별 보관
+
+새로 승인하는 Slack 음성은 전용 Drive 폴더 아래 `회의날짜_회의제목_접수ID` 폴더를 만들고, 그 안에 `회의제목_원본_접수ID.m4a`와 `회의제목_전사본_접수ID.txt`를 함께 저장한다. 원본 확장자는 유지한다. 제목의 경로·제어 문자는 제거하며 동일 제목도 접수ID로 구분한다. 생성 전에 폴더ID를 장부에 저장하여 재시도 시 같은 폴더를 사용한다.
+
+이미 저장된 파일·폴더는 자동 이동/변경하지 않는다. Drive 직접 입력 원본은 감시 폴더에 유지하고 전사본도 같은 위치에 제목 기반 이름으로 저장한다. 이 경로의 기존 원본 이동·이름 변경은 포함하지 않는다. 폴더 생성은 기존 회의정보의 보관·분석 승인 이후에만 실행한다.
+## 화자별 음성 샘플로 이름 확인
+
+새 음성의 전사가 끝나면 화자별 발언 하나에서 최대10초를 FFmpeg로 잘라 MP3 샘플을 만든다. 샘플은 원본과 같은 Drive 폴더에 저장하며 파일·폴더의 공유 권한은 변경하지 않는다. Slack 화자 확인 모달에는 기존 텍스트와 샘플 구간, ‘음성 듣기’ 링크 버튼을 함께 표시한다. 버튼은 별도 브라우저의 Drive 미리보기를 열며 Slack 모달 내부 재생기가 아니다. 해당 Drive 파일에 접근 가능한 Google 계정으로 로그인해야 한다.
+
+- 새 LLM·음성 모델 호출은 하지 않는다. 로컬 절단과 작은 Drive 파일 저장만 추가한다.
+- 화자별 샘플 파일 ID·해시를 업로드 전에 장부에 저장하고 최대2회만 시도한다. 응답 유실 후 동일 ID를 재사용한다.
+- 샘플 생성 실패는 본 전사·화자 확인 상태와 분리한다. 실패하면 텍스트 또는 이름 미확인으로 진행할 수 있다.
+- 샘플 준비가 끝나거나 시도 한도에 도달하면 화자 확인 안내를 보낸다. 기존 버튼을 먼저 연 경우 준비 중 표시 후 다시 열 수 있다.
+- 이미 화자 확인·추출을 마친 과거 DONE 작업은 자동 소급 생성하지 않는다. MAPPING 대기 건과 새 음성이 대상이다.
+- 원본과 마찬가지로 샘플도 최종 등록 거절 시 자동 삭제하지 않는다. 생성 후 로컬 MP3 임시 파일은 정리하며 원격 샘플의 보관 정책은 기존 Drive 관리 범위를 따른다.
+
+관련 코드: src/audio_previews.py, src/audio_ui.py, src/audio_store.py, src/audio_worker.py, src/slack_server.py. Slack 버튼 계약: https://docs.slack.dev/reference/block-kit/block-elements/button-element/ . Drive 조각 업로드는 기존 audio_transfer.py의 공식 업로드 API 경로를 재사용한다.
