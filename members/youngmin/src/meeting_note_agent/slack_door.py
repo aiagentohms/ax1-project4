@@ -11,6 +11,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import time
 import urllib.request
 from datetime import date
@@ -25,6 +26,7 @@ from slack_sdk.http_retry.builtin_handlers import ConnectionErrorRetryHandler, R
 
 from . import config, registration, slack_view as view
 from .approval import ApprovalService
+from .followup import FollowUp
 from .graph import draft_version
 from .gcal import CalendarTool, GoogleAuth
 from .gdrive import DriveArchive
@@ -48,6 +50,13 @@ _REFUSED = {
     "unknown": "이 요청의 기록이 없습니다. 파일을 다시 올려 주세요.",
     "unlisted": "승인자 목록에 없어 처리하지 않았습니다. 목록에 있는 다른 분이 [승인 넘겨받기] 를 눌러 주세요.",
     "mine": "이미 이 회의의 승인자입니다.",
+}
+
+#: 할 일의 체크를 받아들이지 않은 까닭.
+_NOT_CHECKED = {
+    "gone": "이 할 일의 기록이 없어 체크를 저장하지 않았습니다. 등록이 취소됐거나 다른 봇이 보낸 메시지입니다.",
+    "denied": "이 할 일을 체크할 수 있는 사람이 아닙니다. 바뀐 것은 없습니다.",
+    "error": "체크를 저장하지 못했습니다. 잠시 뒤에 체크를 원래대로 돌렸다가 다시 눌러 주세요.",
 }
 
 
@@ -75,6 +84,7 @@ class SlackDoor:
         self.channel, self.approvers, self.fetch = channel, approvers, fetch
         #: link 는 회의록 ID 를 주소로 바꾸는 함수다 (NotionTool.page_url). 연습이면 None.
         self.link = link
+        self.followup = FollowUp(service)
         service.registrar.progress = lambda *args: self._quietly(self._show_progress, *args)
 
     def register(self, app: App) -> None:
@@ -88,6 +98,8 @@ class SlackDoor:
         app.action("approve")(self.on_approve)
         app.action("take_over")(self.on_take_over)
         app.action("check")(self.on_check)
+        #: 할 일마다 action_id 가 다르다 (done:항목 키). 앞부분이 같은 것을 모두 한 함수가 받는다.
+        app.action(re.compile("^done:"))(self.on_done)
         app.view("accept")(self.on_accept)
         app.view("edit")(self.on_edit)
         app.view("reject")(self.on_reject)
@@ -238,6 +250,21 @@ class SlackDoor:
         self.announce(run_id)
         self._say(intake["thread_ts"] or intake["intake_ts"], f"<@{user}> 님이 승인을 넘겨받았습니다. <@{run['approver']}> 님은 이 회의를 승인하거나 거절할 수 없습니다.")
 
+    # ── 완료 보고 ─────────────────────────────────────
+
+    def on_done(self, ack, body, action) -> None:
+        """DM 에서 할 일의 체크를 켜거나 껐다."""
+        ack()
+        user = body["user"]["id"]
+        try:
+            result = self.followup.check(action["action_id"].removeprefix("done:"), user, bool(action.get("selected_options")))
+        except Exception:
+            log.exception("체크를 저장하지 못함")
+            result = "error"
+        if result in _NOT_CHECKED:
+            #: 화면의 체크는 이미 켜져 보인다. 저장하지 않았다는 것을 말해 주지 않으면 끝난 줄 안다.
+            self.client.chat_postMessage(channel=user, text=_NOT_CHECKED[result])
+
     # ── 알리기 ────────────────────────────────────────
 
     def announce(self, run_id: str) -> None:
@@ -282,7 +309,7 @@ class SlackDoor:
         try:
             show(*args)
         except Exception:
-            log.exception("진행 표시 실패")
+            log.exception("화면이나 사본을 고치지 못함")
 
     def _outcome(self, run: dict) -> tuple[dict | None, str | None]:
         """(등록한 결과, 회의록 주소). 승인하지 않은 실행이면 둘 다 None."""
@@ -476,6 +503,8 @@ def main() -> None:
     service.recover()
     for run_id in service.store.unannounced():
         door.announce(run_id)
+    #: 지난번에 Notion 에 옮기지 못한 체크를 마저 옮긴다.
+    door._quietly(door.followup.catch_up)
     print("연습으로 켰습니다. 승인해도 밖에 쓰지 않습니다." if dry else "켰습니다. 승인하면 Notion · Calendar · Slack 에 실제로 씁니다.")
     handler.start()
 

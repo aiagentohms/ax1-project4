@@ -1,4 +1,4 @@
-"""시스템 저장소(SQLite): 실행 상태 · 초안의 판 · 누름 기록 · Slack 접수 · 등록 대장 · 사람별 캘린더. 실행 상태의 기준"""
+"""시스템 저장소(SQLite): 실행 상태 · 초안의 판 · 누름 기록 · Slack 접수 · 등록 대장 · 사람별 캘린더 · 할 일의 체크. 실행 상태의 기준"""
 from __future__ import annotations
 import json
 import sqlite3
@@ -78,6 +78,15 @@ CREATE TABLE IF NOT EXISTS calendars (
 CREATE TABLE IF NOT EXISTS calendar_makers (
     name   TEXT PRIMARY KEY,
     run_id TEXT NOT NULL REFERENCES runs(run_id)
+);
+CREATE TABLE IF NOT EXISTS checks (
+    check_id   INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id     TEXT NOT NULL REFERENCES runs(run_id),
+    item_key   TEXT NOT NULL,
+    user       TEXT NOT NULL,
+    done       INTEGER NOT NULL,
+    checked_at TEXT NOT NULL,
+    copied_at  TEXT
 );
 """
 
@@ -321,3 +330,35 @@ class Store:
         """이 실행이 만들었거나 만들려던 캘린더의 이름."""
         with closing(self._connect()) as db:
             return [r["name"] for r in db.execute("SELECT name FROM calendar_makers WHERE run_id = ? ORDER BY rowid", (run_id,))]
+
+    #: ── 여기부터 6단계(완료 보고)에서 더한 것 ──
+    #: checks 는 체크를 켜고 끌 때마다 한 줄씩 쌓는다. 고치지 않으므로 누가 언제 켜고 껐는지가 남고, 할 일의 지금 상태는 마지막 줄이다.
+    #: copied_at 은 그 줄을 Notion 에 옮긴 시각이다. 비어 있으면 아직 옮기지 못한 것이다.
+
+    def check(self, run_id: str, item_key: str, user: str, done: bool) -> bool:
+        """할 일의 완료를 켜거나 끈다. 이미 그 상태면 적지 않고 False."""
+        #: 지금 상태를 보는 것과 적는 것을 문장 하나로 한다. 두 번 눌러도, 두 요청이 겹쳐도 한 줄만 남는다.
+        query = """
+            INSERT INTO checks (run_id, item_key, user, done, checked_at) SELECT :run_id, :item_key, :user, :done, :now
+            WHERE :done != COALESCE((SELECT done FROM checks WHERE item_key = :item_key ORDER BY check_id DESC LIMIT 1), 0)
+        """
+        with closing(self._connect()) as db, db:
+            return db.execute(query, {"run_id": run_id, "item_key": item_key, "user": user, "done": int(done), "now": _now()}).rowcount == 1
+
+    def checks(self, run_id: str) -> dict[str, dict]:
+        """이 실행의 할 일마다 마지막 체크. 한 번도 누르지 않은 할 일은 없다."""
+        #: SQLite 는 MAX 와 함께 고른 다른 칸들을 그 최댓값이 있는 줄에서 가져온다 (https://www.sqlite.org/lang_select.html#bareagg).
+        with closing(self._connect()) as db:
+            rows = db.execute("SELECT *, MAX(check_id) FROM checks WHERE run_id = ? GROUP BY item_key", (run_id,)).fetchall()
+        return {r["item_key"]: dict(r) for r in rows}
+
+    def uncopied(self) -> list[dict]:
+        """마지막 체크를 아직 Notion 에 옮기지 못한 할 일. 방금 누른 것부터."""
+        #: 켰다가 바로 끈 것처럼 뒤의 줄이 있으면 앞의 줄은 옮기지 않는다. 마지막 상태만 맞으면 된다.
+        query = "SELECT * FROM (SELECT *, MAX(check_id) FROM checks GROUP BY item_key) WHERE copied_at IS NULL ORDER BY check_id DESC"
+        with closing(self._connect()) as db:
+            return [dict(r) for r in db.execute(query)]
+
+    def check_copied(self, check_id: int) -> None:
+        with closing(self._connect()) as db, db:
+            db.execute("UPDATE checks SET copied_at = ? WHERE check_id = ?", (_now(), check_id))

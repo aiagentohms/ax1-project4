@@ -60,6 +60,7 @@ verify: (bash members/youngmin/scripts/verify.sh 의 마지막 줄)
 | 감사 기록에 회의 내용 · 온전한 ID · 토큰 · 오류 글을 적지 않는다 · 있는 줄을 고치지 않는다 · 기록하지 못해도 등록은 계속한다 | `tests/test_audit.py` | 검사됨 |
 | 고장을 내는 코드는 시나리오 실행기에만 있다 · 예상과 어긋난 실행을 통과라고 하지 않는다 · 시험 기록을 덮어쓰지 않는다 | `tests/test_scenario_run.py` (뒤의 둘. 앞의 것은 약속) | 검사됨 (가짜 서버) |
 | 갔는지 모르는 알림은 다시 보내지 않는다 · 외부 인원에게 직접 보내지 않는다 | `tests/test_tools.py` · `tests/test_registration.py` | 검사됨 |
+| 완료는 저장소에 먼저 적는다 · DM 을 받은 사람만 체크한다 · 두 번 눌러도 먼저 체크한 때가 바뀌지 않는다 · 사본이 막혀도 체크는 남고 나중에 마지막 상태로 맞춘다 | `tests/test_followup.py` | 검사됨 (가짜 서버. 봇을 켤 때 따라잡는 한 줄은 시험이 없다) |
 | 연습은 실제 저장소를 건드리지 않는다 | `tests/test_slack.py` | 검사됨 |
 | 봇 토큰은 `files.slack.com` 에만 보낸다 | `tests/test_slack.py` | 검사됨 |
 

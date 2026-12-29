@@ -73,7 +73,8 @@ class FakeNet:
             if path.startswith("/v1/pages/"):
                 page = self.pages[parts[3]]
                 if request.method == "PATCH":
-                    page |= body
+                    #: 실은 속성만 바뀌고 싣지 않은 속성은 그대로 남는다.
+                    page |= {**body, "properties": {**page["properties"], **body.get("properties", {})}}
                 key = {"항목 키": {"type": "rich_text", "rich_text": [{"plain_text": prop(page, "항목 키")}]}}
                 return ok({"id": parts[3], "url": f"https://notion.example/{parts[3]}", "in_trash": page.get("in_trash", False), "properties": key})
             extra = {"회의": {"type": "relation", "relation": {"data_source_id": "src-m"}}} if "회의" in self.schemas[parts[3]] else {}
@@ -141,18 +142,24 @@ class FakeDM:
     """알림만 받는 Slack. error 를 주면 그 오류로 답한다."""
 
     def __init__(self):
-        self.sent, self.error, self.status = [], None, 200
+        self.sent, self.redrawn, self.error, self.status = [], [], None, 200
 
     def auth_test(self):
         return {"ok": True}
 
     def chat_postMessage(self, **args):
-        self.sent.append(args)
+        return self._answer(self.sent, args)
+
+    def chat_update(self, **args):
+        return self._answer(self.redrawn, args)
+
+    def _answer(self, calls, args):
+        calls.append(args)
         if isinstance(self.error, Exception):
             raise self.error
         if self.error:
             raise SlackApiError("x", SlackResponse(client=None, http_verb="POST", api_url="", req_args={}, data={"ok": False, "error": self.error}, headers={}, status_code=self.status))
-        return {"channel": "D1", "ts": f"{len(self.sent)}.0"}
+        return {"channel": "D1", "ts": args.get("ts", f"{len(self.sent)}.0")}
 
 
 class World:
