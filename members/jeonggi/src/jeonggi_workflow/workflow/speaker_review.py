@@ -9,6 +9,7 @@ from datetime import date as Date
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
@@ -112,9 +113,19 @@ class ReviewModel:
         return sha256(json.dumps(settings, sort_keys=True).encode("utf-8")).hexdigest()
 
 
+class ReviewQueue(Protocol):
+    path: Path
+
+    def list_reviews(self) -> list[dict[str, str]]: ...
+    def get_review(self, run_id: str) -> ReviewJob | None: ...
+    def confirm_review(self, run_id: str, revision: str, confirmation: str, profile_key: str) -> bool: ...
+    def claim_review(self) -> ReviewJob | None: ...
+    def finish_review(self, run_id: str, *, draft: str | None, error_code: str | None) -> None: ...
+
+
 class SpeakerReview:
     def __init__(
-        self, store: SpeakerReviewStore, runtime_dir: Path, profile: ModelProfile, backend: ExtractionBackend,
+        self, store: ReviewQueue, runtime_dir: Path, profile: ModelProfile, backend: ExtractionBackend,
         *, model_session: Callable[[], AbstractContextManager[None]] | None = None,
         previous_models: tuple[ReviewModel, ...] = (),
     ) -> None:
@@ -269,6 +280,8 @@ class SpeakerReview:
     ) -> Path:
         """별도 운영자가 요청한 복구만 처리한다. 콜백·자동 워커에서는 호출하지 않는다."""
         job = self._get(run_id)
+        if not isinstance(self._store, SpeakerReviewStore):
+            raise ExtractionError("speaker_review_retry_not_allowed")
         if job.status != "FAILED" or job.profile_key != self._profile_key or job.confirmation is None:
             raise ExtractionError("speaker_review_retry_not_allowed")
         original = self._profile

@@ -14,18 +14,23 @@ from threading import Thread
 
 from .config import LOOPBACK
 from .workflow.extract_contract import ExtractionError
+from .workflow.local_meeting import LocalMeeting
 from .workflow.speaker_review import SpeakerReview
+from .workflow.speech import AUDIO_FORMATS, MAX_AUDIO_BYTES, SpeechError
 
-_RUN = re.compile(r"/api/runs/([0-9a-f]{32})(?:/(confirm|samples/([0-9]{1,2})))?")
+_RUN = re.compile(r"/api/runs/([0-9a-f]{32})(?:/(confirm|draft|samples/([0-9]{1,2})))?")
+_UPLOAD = re.compile(r"/api/local-recordings/([a-z0-9]{1,8})")
 _MAX_FORM_BYTES = 256 * 1024
-_CONFLICTS = {"speaker_review_stale", "speaker_review_source_changed", "speaker_review_invalid_sample"}
+_CONFLICTS = {"speaker_review_stale", "speaker_review_source_changed", "speaker_review_invalid_sample",
+              "extract_output_unverified"}
 _PROXY_HEADERS = ("Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Real-IP")
 
 
 class _ReviewHandler(BaseHTTPRequestHandler):
     def __init__(self, request: socket, client_address: tuple[str, int], server: ThreadingHTTPServer,
-                 *, review: SpeakerReview, page: str) -> None:
+                 *, review: SpeakerReview, page: str, intake: LocalMeeting | None) -> None:
         self._review, self._page = review, page
+        self._local = intake
         self._host = f"{LOOPBACK}:{server.server_port}"
         self._origin = f"http://{self._host}"
         request.settimeout(4)
@@ -89,6 +94,12 @@ class _ReviewHandler(BaseHTTPRequestHandler):
             elif (match := _RUN.fullmatch(self.path)) and match[2] != "confirm":
                 if match[3] is not None:
                     self._send(HTTPStatus.OK, self._review.sample(match[1], int(match[3])), "audio/wav")
+                elif match[2] == "draft":
+                    if self._local is None:
+                        raise ExtractionError("speaker_review_not_found")
+                    self._send(HTTPStatus.OK, self._local.draft(match[1]), "application/json; charset=utf-8")
+                elif self._local is not None and (stage := self._local.speech_status(match[1])) is not None:
+                    self._json(HTTPStatus.OK, stage)
                 else:
                     self._json(HTTPStatus.OK, self._review.detail(match[1]))
             else:
@@ -98,8 +109,38 @@ class _ReviewHandler(BaseHTTPRequestHandler):
         except (OSError, sqlite3.Error):
             self._error(HTTPStatus.SERVICE_UNAVAILABLE, "speaker_review_io_failed")
 
+    def _length(self, max_digits: int) -> int | None:
+        values = self.headers.get_all("Content-Length", [])
+        if (self.headers.get("Transfer-Encoding") is not None or len(values) != 1
+                or len(values[0]) > max_digits or not values[0].isascii() or not values[0].isdecimal()):
+            return None
+        return int(values[0])
+
+    def _upload(self, intake: LocalMeeting, suffix: str) -> None:
+        if self.headers.get_content_type() != "application/octet-stream":
+            self._error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "unsupported_audio_input")
+            return
+        length = self._length(9)
+        if length is None or length == 0:
+            self._error(HTTPStatus.BAD_REQUEST, "local_audio_incomplete")
+            return
+        if length > MAX_AUDIO_BYTES:
+            self._error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "audio_too_large")
+            return
+        try:
+            self._json(HTTPStatus.ACCEPTED, intake.submit(suffix, self.rfile, length))
+        except SpeechError as error:
+            status = {"local_intake_busy": HTTPStatus.CONFLICT, "local_audio_timeout": HTTPStatus.REQUEST_TIMEOUT,
+                      "audio_stage_failed": HTTPStatus.SERVICE_UNAVAILABLE}.get(error.code, HTTPStatus.BAD_REQUEST)
+            self._error(status, error.code)
+        except (OSError, sqlite3.Error):
+            self._error(HTTPStatus.SERVICE_UNAVAILABLE, "speaker_review_io_failed")
+
     def do_POST(self) -> None:
         if not self._allowed(mutating=True):
+            return
+        if self._local is not None and (audio := _UPLOAD.fullmatch(self.path)) and f".{audio[1]}" in AUDIO_FORMATS:
+            self._upload(self._local, f".{audio[1]}")
             return
         match = _RUN.fullmatch(self.path)
         if not match or match[2] != "confirm":
@@ -108,12 +149,10 @@ class _ReviewHandler(BaseHTTPRequestHandler):
         if self.headers.get_content_type() != "application/json":
             self._error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "speaker_review_invalid_form")
             return
-        lengths = self.headers.get_all("Content-Length", [])
-        if (self.headers.get("Transfer-Encoding") is not None or len(lengths) != 1 or len(lengths[0]) > 6
-                or not lengths[0].isascii() or not lengths[0].isdecimal()):
+        length = self._length(6)
+        if length is None:
             self._error(HTTPStatus.BAD_REQUEST, "speaker_review_invalid_form")
             return
-        length = int(lengths[0])
         if not 0 < length <= _MAX_FORM_BYTES:
             self._error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "speaker_review_invalid_form")
             return
@@ -135,9 +174,10 @@ class _ReviewHandler(BaseHTTPRequestHandler):
         return
 
 
-def create_review_server(port: int, review: SpeakerReview) -> ThreadingHTTPServer:
+def create_review_server(port: int, review: SpeakerReview, *, intake: LocalMeeting | None = None) -> ThreadingHTTPServer:
     page = files("jeonggi_workflow").joinpath("speaker_review.html").read_text(encoding="utf-8")
-    return ThreadingHTTPServer((LOOPBACK, port), partial(_ReviewHandler, review=review, page=page))
+    page = page.replace("__REVIEW_MODE__", "local" if intake is not None else "sandbox")
+    return ThreadingHTTPServer((LOOPBACK, port), partial(_ReviewHandler, review=review, page=page, intake=intake))
 
 
 @contextmanager
