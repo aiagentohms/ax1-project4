@@ -168,8 +168,11 @@ def _name(step: Step) -> str:
 
 
 def _event_id(step: Step) -> str:
-    """항목 키로 정한 일정 ID. 같은 항목이면 언제나 같다."""
-    return base64.b32hexencode(hashlib.sha256(step.key.encode()).digest()).decode().rstrip("=").lower()
+    """항목 키로 정한 일정 ID. 같은 항목이면 언제나 같다. 등록한 뒤에 고친 일정은 고친 번호까지 넣어 새 ID 가 된다."""
+    #: 구글은 지운 일정을 cancelled 인 채로 들고 있고, 그 ID 를 다시 쓸 수 있는지는 문서에 없다. 담당자를 바꿨다가 되돌리면 그 일이 생기므로 새 ID 를 쓴다.
+    #: https://developers.google.com/workspace/calendar/api/v3/reference/events (id · status)
+    name = f"{step.key}:{step.data['change']}" if "change" in step.data else step.key
+    return base64.b32hexencode(hashlib.sha256(name.encode()).digest()).decode().rstrip("=").lower()
 
 
 def _event(step: Step, link: str) -> dict:

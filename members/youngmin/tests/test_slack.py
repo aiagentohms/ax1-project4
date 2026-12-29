@@ -695,7 +695,7 @@ def test_direct_messages_show_what_to_do_first():
     assert "📌 내가 맡은 일 3건 · 📣 직접 전해 주세요 2명 · 🙋 담당자를 정해 주세요 1건" in seen
     assert seen.index('"먼저"') < seen.index('"나중"') < seen.rindex("담당자를 정해 주세요")
     _, blocks = view.handover_message({"meeting": meeting, "people": [], "mine": [], "unowned": [never]}, link, {})
-    assert "직접 전해" not in str(blocks) and "내가 맡은 일" not in str(blocks) and [b["type"] for b in blocks][-2:] == ["actions", "context"]
+    assert "직접 전해" not in str(blocks) and "내가 맡은 일" not in str(blocks) and [b["type"] for b in blocks][-3:] == ["actions", "section", "context"]
 
 
 def test_turning_on_needs_keys_and_working_tools(monkeypatch):

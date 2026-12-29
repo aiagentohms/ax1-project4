@@ -83,8 +83,9 @@ class Board:
         done = {r["item_key"] for r in self.store.ledger(run_id) if r["state"] == "done"}
         if f"{run_id}:minutes:1" not in done:
             return None
-        state, checks = self.service.review(run_id), self.store.checks(run_id)
-        tasks = [{**s.data["item"], "check": checks.get(s.key)} for s in build_plan(run_id, state) if s.kind == "task" and s.key in done]
+        state, checks = self.service.current(run_id), self.store.checks(run_id)
+        #: 승인자가 취소한 할 일은 싣지 않는다. 무엇을 취소했는지는 승인자의 DM 과 Notion 에 남는다.
+        tasks = [{**s.data["item"], "check": checks.get(s.key)} for s in build_plan(run_id, state) if s.kind == "task" and s.key in done and not s.data["item"].get("cancelled")]
         return {**state["meeting"], "decisions": state["draft"]["decisions"], "tasks": tasks, "contacts": state.get("contacts") or {}}
 
     def _titles(self, status: str, days: int | None = None) -> list[str]:
