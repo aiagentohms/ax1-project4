@@ -33,7 +33,7 @@ class FakeNet:
 
     def __init__(self):
         self.pages, self.calendars, self.events, self.files, self.calls = {}, {}, {}, {}, []
-        self.trouble = {}
+        self.trouble, self.short = {}, None
         self.scope = " ".join(SCOPES)
         self.schemas = {"SRC-M": dict(MINUTES), "SRC-T": dict(TASKS)}
 
@@ -80,6 +80,8 @@ class FakeNet:
             extra = {"회의": {"type": "relation", "relation": {"data_source_id": "src-m"}}} if "회의" in self.schemas[parts[3]] else {}
             return ok({"properties": {n: {"type": t} for n, t in self.schemas[parts[3]].items()} | extra})
         if path.startswith(("/drive/v3/", "/upload/drive/v3/")):
+            if request.method == "PUT" or request.url.params.get("uploadType") == "resumable":
+                return self.piece(request, body)
             return ok(self.drive(request, body))
         if path.endswith("/calendarList"):
             return ok({"items": [{"id": i, **c} for i, c in self.calendars.items()]})
@@ -117,8 +119,12 @@ class FakeNet:
     def drive(self, request, body):
         """files 는 {ID: 정보 + 내용}. trashed 를 달면 사람이 휴지통에 넣은 것이다."""
         if request.method == "GET":
-            mark = re.fullmatch(r"appProperties has \{ key='meetingNotes' and value='(\w+)' \} and trashed = false", request.url.params.get("q", ""))
-            return {"files": [{"id": i} for i, f in self.files.items() if mark and f["appProperties"]["meetingNotes"] == mark[1] and not f.get("trashed")]}
+            asked = request.url.params.get("q", "")
+            mark = re.fullmatch(r"appProperties has \{ key='meetingNotes' and value='(\w+)' \} and trashed = false", asked)
+            place = re.fullmatch(r"'(\w+)' in parents and name = '((?:[^'\\]|\\.)*)' and mimeType = 'application/vnd\.google-apps\.folder' and trashed = false", asked)
+            name = place and re.sub(r"\\(.)", r"\1", place[2])
+            fits = lambda f: mark and f["appProperties"]["meetingNotes"] == mark[1] or place and f.get("parents") == [place[1]] and f["name"] == name
+            return {"files": [{"id": i, "name": f["name"]} for i, f in self.files.items() if fits(f) and not f.get("trashed")]}
         if request.url.params.get("uploadType") == "multipart":
             #: 손으로 만든 본문이 표준 해석기로도 두 조각(정보, 내용)으로 읽히는지 함께 본다.
             about, media = message_from_bytes(b"Content-Type: " + request.headers["content-type"].encode() + b"\r\n\r\n" + request.content).get_payload()
@@ -126,7 +132,29 @@ class FakeNet:
             assert (about.get_content_type(), media.get_content_type()) == ("application/json", "text/plain")
             body = {**json.loads(about.get_payload(decode=True)), "content": media.get_payload(decode=True).decode()}
         self.files[f"f{len(self.files)}"] = body
-        return {"id": f"f{len(self.files) - 1}"}
+        return {"id": f"f{len(self.files) - 1}", "name": body["name"]}
+
+    def piece(self, request, body):
+        """나눠 올리기. session 은 (정보, 받은 바이트). short 를 주면 한 번은 그만큼만 받는다."""
+        if request.method == "POST":
+            self.session, self.total = [body, b""], None
+            return httpx.Response(200, headers={"Location": "https://www.googleapis.com/upload/drive/v3/files?upload_id=x"})
+        about, got = self.session
+        span, total = request.headers["content-range"].removeprefix("bytes ").split("/")
+        #: 전체 크기는 토막마다, 물어볼 때마다 같아야 한다.
+        assert self.total in (None, total)
+        self.total = total
+        if span != "*":
+            first, last = map(int, span.split("-"))
+            assert first == len(got) and last - first + 1 == len(request.content)
+            assert last + 1 == int(total) or len(request.content) % (256 * 1024) == 0
+            got += request.content[:self.short]
+            self.short = None
+            self.session[1] = got
+        if len(got) < int(total):
+            return httpx.Response(308, headers={"Range": f"bytes=0-{len(got) - 1}"} if got else {})
+        self.files[f"f{len(self.files)}"] = {**about, "content": got}
+        return httpx.Response(200, json={"id": f"f{len(self.files) - 1}"})
 
     def count(self, name):
         return sum(called == name for called, _, _ in self.calls)
@@ -442,15 +470,18 @@ def test_google_login_fills_env_without_showing_the_token(tmp_path, monkeypatch,
 def test_original_is_archived_before_the_draft(world):
     run = world.intake()
     meeting = run_meeting(world, run)
-    folder, file = world.net.files.values()
-    assert folder["name"] == FOLDER and folder["mimeType"].endswith(".folder")
+    root, folder, file = world.net.files.values()
+    assert root["name"] == FOLDER and folder["parents"] == ["f0"] and {root["mimeType"], folder["mimeType"]} == {"application/vnd.google-apps.folder"}
     #: 올린 글이 한 글자도 바뀌지 않고, 봇의 폴더 안에, 회의 날짜와 제목의 이름으로 있다.
-    assert file["content"] == "가나: 첫 줄\r\n--다라: \"둘째\" 줄 🙂\n" and file["parents"] == ["f0"] and file["name"] == f"{meeting['date']} {meeting['title']}.md"
-    assert run["status"] == "WAITING_APPROVAL" and world.store.archive(run["run_id"]) == "f1"
+    assert file["content"] == "가나: 첫 줄\r\n--다라: \"둘째\" 줄 🙂\n" and file["parents"] == ["f1"]
+    assert folder["name"] == f"{meeting['date']} {meeting['title']}" and file["name"] == f"{meeting['date'][2:].replace('-', '')} {meeting['title']}.md"
+    assert run["status"] == "WAITING_APPROVAL" and world.store.archive(run["run_id"]) == "f2"
     #: 보관은 등록이 아니다. 대장에 적지 않고, 다른 곳에는 아무것도 쓰지 않는다.
     assert world.store.ledger(run["run_id"]) == [] and world.net.pages == world.net.events == {}
     world.intake("m_2")
-    assert [f["appProperties"]["meetingNotes"] for f in world.net.files.values()] == ["folder", "m_1", "m_2"] and file["parents"] == world.net.files["f2"]["parents"]
+    assert [f["appProperties"]["meetingNotes"] for f in world.net.files.values()] == ["folder", "m_1_folder", "m_1", "m_2_folder", "m_2"]
+    #: 날짜와 제목이 같은 다른 회의는 폴더와 파일의 이름이 모두 다르다.
+    assert world.net.files["f3"]["name"] == folder["name"] + " (2)" and world.net.files["f4"]["name"] == file["name"].replace(".md", " (2).md")
 
 
 def test_same_file_again_uses_the_same_archive(world):
@@ -461,12 +492,12 @@ def test_same_file_again_uses_the_same_archive(world):
     world.llm = fake_ok
     world.start()
     again = world.intake()
-    assert (first["status"], again["status"]) == ("FAILED", "WAITING_APPROVAL") and len(world.net.files) == 2
-    assert world.store.archive(first["run_id"]) == world.store.archive(again["run_id"]) == "f1"
+    assert (first["status"], again["status"]) == ("FAILED", "WAITING_APPROVAL") and len(world.net.files) == 3
+    assert world.store.archive(first["run_id"]) == world.store.archive(again["run_id"]) == "f2"
     #: 사람이 휴지통에 넣은 보관본은 없는 것이다. 폴더는 그대로 쓴다.
     world.service.decide(again["run_id"], "U0BOSS", "reject", again["draft_version"])
-    world.net.files["f1"]["trashed"] = True
-    assert world.store.archive(world.intake()["run_id"]) == "f2" and world.net.files["f2"]["parents"] == ["f0"]
+    world.net.files["f2"]["trashed"] = True
+    assert world.store.archive(world.intake()["run_id"]) == "f3" and world.net.files["f3"]["parents"] == ["f1"]
 
 
 ARCHIVE_WRITES = ["POST /drive/v3/files", "POST /upload/drive/v3/files"]
@@ -476,7 +507,7 @@ ARCHIVE_WRITES = ["POST /drive/v3/files", "POST /upload/drive/v3/files"]
 @pytest.mark.parametrize("what", ["lost", "dropped", 503])
 def test_no_answer_never_archives_twice(world, name, what):
     world.net.trouble[name] = [what]
-    assert world.intake()["status"] == "WAITING_APPROVAL" and len(world.net.files) == 2
+    assert world.intake()["status"] == "WAITING_APPROVAL" and len(world.net.files) == 3
 
 
 @pytest.mark.parametrize("name", ARCHIVE_WRITES)
@@ -486,7 +517,7 @@ def test_turned_off_while_archiving_continues(world, name):
         world.intake()
     world.start()
     [run_id] = world.service.recover()
-    assert world.store.get_run(run_id)["status"] == "WAITING_APPROVAL" and len(world.net.files) == 2
+    assert world.store.get_run(run_id)["status"] == "WAITING_APPROVAL" and len(world.net.files) == 3
 
 
 def test_turned_off_after_archiving_does_not_ask_drive_again(world):
@@ -507,8 +538,9 @@ def test_two_first_intakes_make_one_folder(world):
     answer = world.net.answer
     world.net.answer = lambda *a: time.sleep(0.02) or answer(*a)
     with ThreadPoolExecutor(2) as pool:
-        list(pool.map(lambda key: world.drive.save(key, key, "글"), ["m_1", "m_2"]))
-    assert sorted(f["appProperties"]["meetingNotes"] for f in world.net.files.values()) == ["folder", "m_1", "m_2"]
+        list(pool.map(lambda key: world.drive.save(key, "original", {"title": "회의", "date": "2027-02-01"}, "글"), ["m_1", "m_2"]))
+    assert sorted(f["appProperties"]["meetingNotes"] for f in world.net.files.values()) == ["folder", "m_1", "m_1_folder", "m_2", "m_2_folder"]
+    assert len({f["name"] for f in world.net.files.values()}) == 5
 
 
 def test_no_archive_means_no_llm_call(world):
