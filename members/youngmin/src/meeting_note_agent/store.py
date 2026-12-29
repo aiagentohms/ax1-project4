@@ -1,4 +1,4 @@
-"""시스템 저장소(SQLite): 실행 상태 · 초안의 판 · 누름 기록 · Slack 접수 · 등록 대장 · 사람별 캘린더 · 할 일의 체크. 실행 상태의 기준"""
+"""시스템 저장소(SQLite): 실행 상태 · 초안의 판 · 누름 기록 · Slack 접수 · 등록 대장 · 사람별 캘린더 · 할 일의 체크 · 현황판 캔버스. 실행 상태의 기준"""
 from __future__ import annotations
 import json
 import sqlite3
@@ -87,6 +87,10 @@ CREATE TABLE IF NOT EXISTS checks (
     done       INTEGER NOT NULL,
     checked_at TEXT NOT NULL,
     copied_at  TEXT
+);
+CREATE TABLE IF NOT EXISTS canvases (
+    channel   TEXT PRIMARY KEY,
+    canvas_id TEXT NOT NULL
 );
 """
 
@@ -362,3 +366,25 @@ class Store:
     def check_copied(self, check_id: int) -> None:
         with closing(self._connect()) as db, db:
             db.execute("UPDATE checks SET copied_at = ? WHERE check_id = ?", (_now(), check_id))
+
+    #: ── 여기부터 현황판(캔버스)에서 더한 것 ──
+
+    def runs_in(self, *statuses: str) -> list[dict]:
+        """이 상태들에 있는 실행. 오래된 것부터."""
+        #: 물음표의 수만 코드가 만들고 값은 따로 넘긴다. 값을 글로 이어 붙이지 않는다.
+        with closing(self._connect()) as db:
+            rows = db.execute(f"SELECT * FROM runs WHERE status IN ({', '.join('?' * len(statuses))}) ORDER BY created_at", statuses)
+            return [dict(r) for r in rows]
+
+    def canvas(self, channel: str) -> str | None:
+        """이 채널의 현황판으로 만든 캔버스의 ID."""
+        with closing(self._connect()) as db:
+            row = db.execute("SELECT canvas_id FROM canvases WHERE channel = ?", (channel,)).fetchone()
+        return row and row["canvas_id"]
+
+    def save_canvas(self, channel: str, canvas_id: str | None) -> None:
+        """None 이면 잊는다. 사람이 캔버스를 지웠을 때다."""
+        with closing(self._connect()) as db, db:
+            db.execute("DELETE FROM canvases WHERE channel = ?", (channel,))
+            if canvas_id:
+                db.execute("INSERT INTO canvases VALUES (?, ?)", (channel, canvas_id))
