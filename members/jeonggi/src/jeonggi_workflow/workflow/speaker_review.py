@@ -272,7 +272,7 @@ class SpeakerReview:
         if job.status != "FAILED" or job.profile_key != self._profile_key or job.confirmation is None:
             raise ExtractionError("speaker_review_retry_not_allowed")
         original = self._profile
-        if job.error_code == "extract_invalid_owner":
+        if job.error_code in {"extract_invalid_owner", "basalt_start_exited"}:
             if original.runtime != "basalt" or profile != original:
                 raise ExtractionError("speaker_review_retry_profile_invalid")
         else:

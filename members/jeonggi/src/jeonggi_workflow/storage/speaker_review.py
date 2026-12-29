@@ -117,7 +117,12 @@ class SpeakerReviewStore(DriveStore):
                 JOIN slack_intake_runs r ON r.run_id = a.run_id
                 WHERE a.run_id = ? AND a.source_run_id = a.run_id AND a.profile = ? AND a.trial = 1
                   AND a.status = 'FAILED' AND a.error_code = ? AND a.runtime = 'basalt'
-                  AND a.provider = 'basalt-local' AND a.requested_model = ? AND a.resolved_model = a.requested_model
+                  AND a.requested_model = ?
+                  AND ((a.error_code = 'basalt_start_exited' AND a.provider IS NULL AND a.resolved_model IS NULL
+                        AND a.input_tokens IS NULL AND a.output_tokens IS NULL
+                        AND a.result_sha256 IS NULL AND a.evidence_sha256 IS NULL)
+                    OR (a.error_code <> 'basalt_start_exited' AND a.provider = 'basalt-local'
+                        AND a.resolved_model = a.requested_model))
                   AND a.input_sha256 = ? AND a.transcript_sha256 = ?
                   AND a.prompt_version = ? AND a.schema_version = ?
                   AND t.status = 'SUCCEEDED' AND c.folder_id = ? AND c.status = 'CONFIRMED'

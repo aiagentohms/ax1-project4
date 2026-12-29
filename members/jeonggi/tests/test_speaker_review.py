@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import sqlite3
 from threading import Thread
+from unittest.mock import patch
 import wave
 
 from test_drive_intake import DriveIntakeCase, _FOLDER, _SETTINGS, _URL
@@ -314,6 +315,22 @@ class SpeakerReviewTests(DriveIntakeCase):
                                      (run_id,)).fetchone()
         self.assertEqual(json.loads(settings)["context_tokens"], 49152)
         self.assertIn("/gemma31-long/r1/", str(review.detail(run_id)["draft"]))
+
+    def test_start_exit_retry_requires_unresolved_model_and_same_profile(self) -> None:
+        with patch.object(RetryFixtureLLM, "resolve", side_effect=ExtractionError("basalt_start_exited")):
+            run_id, profile, model = self.failed_basalt_run(error_code="basalt_start_exited")
+        model.error_code = None
+        with self.assertRaisesRegex(ExtractionError, "speaker_review_retry_profile_invalid"):
+            self.review.retry_failed(run_id, profile.model_copy(update={"context_tokens": 32768}), model)
+        self.assertTrue(self.review.retry_failed(run_id, profile, model).is_file())
+        with self.assertRaisesRegex(ExtractionError, "speaker_review_retry_not_allowed"):
+            self.review.retry_failed(run_id, profile, model)
+        self.assertEqual(self.attempt_statuses(run_id), [(1, "FAILED", "basalt_start_exited"), (2, "SUCCEEDED", None)])
+
+    def test_start_exit_after_resolution_is_not_retryable(self) -> None:
+        run_id, profile, model = self.failed_basalt_run(error_code="basalt_start_exited")
+        with self.assertRaisesRegex(ExtractionError, "speaker_review_retry_not_allowed"):
+            self.review.retry_failed(run_id, profile, model)
 
     def test_explicit_basalt_retry_reuses_confirmed_source_and_preserves_failed_attempt(self) -> None:
         run_id, initial, model = self.failed_basalt_run()
