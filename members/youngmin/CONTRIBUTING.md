@@ -62,6 +62,7 @@ verify: (bash members/youngmin/scripts/verify.sh 의 마지막 줄)
 | 갔는지 모르는 알림은 다시 보내지 않는다 · 외부 인원에게 직접 보내지 않는다 | `tests/test_tools.py` · `tests/test_registration.py` | 검사됨 |
 | 완료는 저장소에 먼저 적는다 · DM 을 받은 사람만 체크한다 · 두 번 눌러도 먼저 체크한 때가 바뀌지 않는다 · 사본이 막혀도 체크는 남고 나중에 마지막 상태로 맞춘다 | `tests/test_followup.py` | 검사됨 (가짜 서버) |
 | 현황판에 근거 발화와 부름(`@`)이 없다 · 되돌린 회의의 할 일이 실리지 않는다 · 현황판이 막혀도 등록과 완료 체크는 계속한다 · 연습은 현황판을 만들지 않는다 | `tests/test_board.py` | 검사됨 (가짜 Slack) |
+| [다시 알리기] 는 그 회의의 승인자만, 같은 사람에게 하루 한 번 · 끝난 일과 되돌린 일은 다시 알리지 않는다 · 60일이 지나기 전에는 보내지 않는다 · 한 사람이 막혀도 나머지에게 간다 | `tests/test_nudge.py` | 검사됨 (가짜 Slack, 돌린 시계) |
 | 연습은 실제 저장소를 건드리지 않는다 | `tests/test_slack.py` | 검사됨 |
 | 봇 토큰은 `files.slack.com` 에만 보낸다 | `tests/test_slack.py` | 검사됨 |
 
