@@ -19,3 +19,14 @@ output_tokens = 8192
 timeout_seconds = 120
 temperature = 0.0
 think = false
+
+# 장문 회의에서 첫 추출에 명시적으로 선택한다. 기존 화자 확인의 프로필을 덮어쓰지 않는다.
+[profiles.gemma31-long]
+runtime = "basalt"
+base_url = "http://127.0.0.1:8080"
+model_id = ""
+context_tokens = 49152
+output_tokens = 8192
+timeout_seconds = 480.0
+temperature = 0.0
+think = false
