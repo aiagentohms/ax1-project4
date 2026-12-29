@@ -42,7 +42,7 @@ class Api:
             else:
                 if r.status_code in (429, 529) or (r.status_code == 403 and "ateLimitExceeded" in r.text):
                     if not left:
-                        raise HttpRefused(r.status_code, "요청이 너무 많음")
+                        raise HttpRefused(r.status_code, f"요청이 너무 많음 {_message(r)}".strip())
                     wait = _retry_after(r, wait)
                 elif r.status_code >= 500:
                     if write or not left:
@@ -72,5 +72,8 @@ def _message(r: httpx.Response) -> str:
     except ValueError:
         return ""
     #: Notion: {"message": …} · Google API: {"error": {"message": …}} · Google 토큰: {"error": "invalid_grant", …}
+    #: 리턴제로: {"code": "A0002", "msg": …}
+    if "msg" in body:
+        return f"{body.get('code', '')} {body['msg']}".strip()
     error = body.get("message") or body.get("error") or ""
     return error.get("message", "") if isinstance(error, dict) else str(error)

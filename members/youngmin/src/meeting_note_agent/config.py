@@ -46,3 +46,8 @@ NOTION_TASKS_ID = os.getenv("NOTION_TASKS_ID", "")
 GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "")
 GOOGLE_CLIENT_SECRET = os.getenv("GOOGLE_CLIENT_SECRET", "")
 GOOGLE_REFRESH_TOKEN = os.getenv("GOOGLE_REFRESH_TOKEN", "")
+
+#: 녹음을 받아쓰는 서비스의 이름. 바꾸는 법은 stt.py 맨 위에 있다.
+STT_PROVIDER = os.getenv("STT_PROVIDER", "rtzr")
+RTZR_CLIENT_ID = os.getenv("RTZR_CLIENT_ID", "")
+RTZR_CLIENT_SECRET = os.getenv("RTZR_CLIENT_SECRET", "")
