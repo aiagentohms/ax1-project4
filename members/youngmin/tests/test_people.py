@@ -5,7 +5,7 @@ import pytest
 from slack_sdk.errors import SlackApiError
 
 from meeting_note_agent import slack_view as view
-from meeting_note_agent.people import called, find, guess, is_label, norm, search
+from meeting_note_agent.people import find, guess, is_label, norm, search
 
 from test_slack import BOSS, MEMBER, World, pick
 
@@ -51,11 +51,10 @@ def test_last_meeting_counts_only_while_nobody_else_fits():
     assert guess("지은", [*ALL, person("U5", "이지은")], "U4") is None
 
 
-def test_labels_and_names():
+def test_labels_are_not_names():
     assert all(is_label(n) for n in ("화자 1", "화자2", "참석자 A", "Speaker 3", "SPEAKER_00", "발언자"))
     assert not any(is_label(n) for n in ("이영민", "화자연", "Speakerson", "참석자 대표님들"))
     assert norm(" @이 영민님") == "이영민" and norm("하님") == "하님"
-    assert [called(n, LEE) for n in ("화자 1", "영민", "이영민", "대표", "민")] == ["이영민", "이영민", "이영민", "대표", "민"]
 
 
 def options(world, typed, block_id="who:0"):
@@ -114,7 +113,8 @@ def test_window_fills_only_sure_people(world):
     assert blocks["role:0"]["element"]["initial_value"] == "마케팅팀"
     hint = lambda n: blocks[f"who:{n}"]["hint"]["text"]
     assert "2명" in hint(1) and "비슷한 사람: @김민수, @김민수" in hint(2) and "예산은 제가" in hint(3)
-    assert "name:3" in blocks and "name:0" not in blocks
+    #: "화자 4" 만 이름을 적는 칸이 있고, 비워 두면 Slack 이 창을 내보내지 않는다. 전사본에 있는 이름은 다시 묻지 않는다.
+    assert blocks["name:3"]["optional"] is False and "name:0" not in blocks
     #: 멤버 ID 는 값에만 있고 읽는 글에는 없다.
     assert "U0LEE" not in json.dumps([b.get("hint") for b in blocks.values()])
 
@@ -126,18 +126,33 @@ def test_labels_become_names_and_split_speakers_merge(world, maker):
     world.upload()
     run_id = world.last_button("open_accept")
     who = {"who:0": pick("U0LEE"), "who:1": pick("U0KIM1"), "who:2": pick("U0LEE"), "who:3": pick("U0KIM2"), "who:4": pick("외부")}
-    #: Slack 에서 고르지 않은 "화자 5" 는 이름이 있어야 한다.
-    assert list(accept(world, **who)) == ["name:4"] and list(accept(world, **who, **{"name:4": {"value": "화자 5"}})) == ["name:4"]
-    assert accept(world, **who, **{"name:4": {"value": "최하나"}}, makers={"selected_options": [{"value": maker}]}) == {}
+    named = lambda *names: {f"name:{n}": {"value": name} for n, name in enumerate(names)}
+    #: Slack 에서 골랐어도 이름은 적어야 한다. 비면 Slack 의 이름을 말없이 쓰지 않는다.
+    assert list(accept(world, **who)) == [f"name:{n}" for n in range(5)]
+    assert list(accept(world, **who, **named("영민", "김민수", "영민", "김민수", "화자 5"))) == ["name:4"]
+    #: 같은 사람을 두 이름으로 적으면 두 사람이 되므로 그 칸에서 멈춘다.
+    assert "`영민`" in accept(world, **who, **named("영민", "김민수", "이영민", "김민수", "최하나"))["name:2"]
+    assert accept(world, **who, **named("영민", "김민수", "영민", "김민수", "최하나"), makers={"selected_options": [{"value": maker}]}) == {}
     got = material(world, run_id)
-    assert [u["speaker"] for u in got["utterances"]] == ["이영민", "김민수", "이영민", "김민수 (디자인)", "최하나"]
+    assert [u["speaker"] for u in got["utterances"]] == ["영민", "김민수", "영민", "김민수 (디자인)", "최하나"]
     assert got["meeting"]["attendees"] == [
-        {"name": "이영민", "role": "마케팅팀, 결정권자"}, {"name": "김민수", "role": "영업"},
+        {"name": "영민", "role": "마케팅팀, 결정권자"}, {"name": "김민수", "role": "영업"},
         {"name": "김민수 (디자인)", "role": "디자인"}, {"name": "최하나", "role": "참석자"},
     ]
-    assert got["contacts"] == {"이영민": "U0LEE", "김민수": "U0KIM1", "김민수 (디자인)": "U0KIM2", "최하나": "외부"} and got["links"] == {}
+    assert got["contacts"] == {"영민": "U0LEE", "김민수": "U0KIM1", "김민수 (디자인)": "U0KIM2", "최하나": "외부"} and got["links"] == {}
     #: 올린 원본은 바꾸지 않는다.
     assert "화자 1:" in world.store.get_intake(run_id)["content"]
+
+
+def test_names_in_the_transcript_stay_as_they_are(world):
+    #: Slack 에는 이영민(Andy)이다. 한 사람이 두 이름으로 나오면 먼저 나온 이름으로 합친다.
+    world.content = "영민: 시작하죠\nAndy: 네\n대표님: 좋습니다".encode()
+    world.upload()
+    run_id = world.last_button("open_accept")
+    assert accept(world, **{"who:0": pick("U0LEE"), "who:1": pick("U0LEE"), "who:2": pick("U0KIM1")}) == {}
+    got = material(world, run_id)
+    assert [u["speaker"] for u in got["utterances"]] == ["영민", "영민", "대표님"]
+    assert got["contacts"] == {"영민": "U0LEE", "대표님": "U0KIM1"} and "이영민" not in json.dumps(got["meeting"], ensure_ascii=False)
 
 
 def test_quiet_and_absent_people_come_from_the_channel(world):
@@ -151,9 +166,9 @@ def test_quiet_and_absent_people_come_from_the_channel(world):
     assert "찾을 수 없는" in accept(world, **who, silent=many("U0GONE"))["silent"]
     assert accept(world, **who, silent=many("U0KIM1"), absent=many("U0KIM2"), absent_text={"value": "정다은 / 인쇄 / 외부"}) == {}
     got = material(world, run_id)
-    assert [a["name"] for a in got["meeting"]["attendees"]] == ["이영민", "박하나", "김민수"]
+    assert [a["name"] for a in got["meeting"]["attendees"]] == ["영민", "박하나", "김민수"]
     assert got["absent_recipients"] == ["김민수 (디자인)", "정다은"]
-    #: 전사본의 "영민" 에 누구를 골랐는지는 다음 회의를 위해 따로 남긴다. 등록이 끝난 회의의 것만 쓴다.
+    #: "영민" 에 누구를 골랐는지는 다음 회의를 위해 남긴다. 등록이 끝난 회의의 것만 쓴다.
     assert got["links"] == {"영민": "U0LEE", "박하나": view.NO_SLACK} and "박하나" not in got["contacts"]
     assert world.store.known_contacts() == {}
     world.click("approve", world.last_button("approve"), checks=range(9))

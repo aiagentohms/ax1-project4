@@ -55,7 +55,7 @@ def world(tmp_path, monkeypatch):
 
 def test_approver_sees_everyone_and_tells_one_person_with_one_press(world):
     text, buttons = world.home()
-    assert "전체 *3건 중 0건 완료* (0%)\n⬜⬜⬜" in text and f"<@{MEMBER}> · *1건 중 0건 완료* (0%)\n⬜\n⬜ 견적 받기 · 기한 2027-03-02 (화)" in text and "02-23 14:00 에 읽은 현황" in text
+    assert "전체 *3건 중 0건 완료* (0%)\n⬜⬜⬜" in text and f"`홍나래` <@{MEMBER}> · *1건 중 0건 완료* (0%)\n⬜\n⬜ 견적 받기 · 기한 2027-03-02 (화)" in text and "02-23 14:00 에 읽은 현황" in text
     #: 봇이 알릴 수 없는 사람에게는 버튼 대신 어떻게 할지가 보인다.
     assert buttons == {"all": "모두에게 알리기 (1명)", MEMBER: "알리기"}
     assert "`구본혁` · 외부 · *1건 중 0건 완료*" in text and text.count("직접 전해 주세요") == 1 and "담당자 없음 · *1건 중 0건 완료*" in text and "담당자를 정해 주세요" in text
@@ -253,7 +253,7 @@ def test_the_three_most_urgent_tasks_are_listed():
 
     def rows(*tasks):
         people = by_person(recent([meeting(*({**t, "key": "r:task:1", "checker": MEMBER} for t in tasks), contacts={"홍나래": MEMBER})], NOW.date()))
-        [mine] = [b["text"]["text"] for b in view.home(people, {}, {}, BOSS, "03-01 09:30") if b["type"] == "section" and b["text"]["text"].startswith(f"<@{MEMBER}>")]
+        [mine] = [b["text"]["text"] for b in view.home(people, {}, {}, BOSS, "03-01 09:30") if b["type"] == "section" and b["text"]["text"].startswith(f"`홍나래` <@{MEMBER}>")]
         return mine.split("\n")[2:-1]
 
     assert rows(*tasks) == ["🟥 지난 일 · 기한 2027-02-01 (월)", "⬜ 이번 주 일 · 기한 2027-03-05 (금)", "⬜ 나중에 할 일 · 기한 2027-04-01 (목)", "외 1건"]
@@ -275,7 +275,7 @@ def test_big_teams_fit_and_nobody_is_called():
     assert max(map(len, texts)) <= 3000 and not any("<!" in t for t in texts) and "외 12명은 채널의 현황판에서" in json.dumps(blocks, ensure_ascii=False)
     assert sum("건 완료*" in t for t in texts) == view.MAX_HOME + 1
     #: 급한 셋만 보이고 나머지는 수로 적는다. 네모가 너무 많으면 수만 남는다.
-    [mine] = [t for t in texts if t.startswith(f"<@{MEMBER}>")]
+    [mine] = [t for t in texts if t.startswith(f"`홍나래` <@{MEMBER}>")]
     assert mine.count("⬜") == 3 and "외 87건" in mine and "*90건 중 0건 완료*" in mine
 
 

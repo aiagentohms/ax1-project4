@@ -124,7 +124,8 @@ CREATE TABLE IF NOT EXISTS recordings (
     asked_by TEXT,
     service  TEXT,
     job      TEXT,
-    reason   TEXT
+    reason   TEXT,
+    voices   TEXT
 );
 """
 
@@ -164,6 +165,8 @@ class Store:
             #: CREATE TABLE IF NOT EXISTS 는 이미 있는 표에 칸을 더해 주지 않는다. 전부터 쓰던 저장소에는 여기서 더한다.
             if "minutes_ts" not in [c["name"] for c in db.execute("PRAGMA table_info(intakes)")]:
                 db.execute("ALTER TABLE intakes ADD COLUMN minutes_ts TEXT")
+            if "voices" not in [c["name"] for c in db.execute("PRAGMA table_info(recordings)")]:
+                db.execute("ALTER TABLE recordings ADD COLUMN voices TEXT")
 
     def _connect(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.path, timeout=10)
