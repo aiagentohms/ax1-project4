@@ -61,9 +61,9 @@ def test_checking_reaches_the_store_the_message_and_notion(world):
     day = row["checked_at"][:10]
     assert (row["user"], row["done"]) == (MEMBER, 1) and row["copied_at"]
     assert world.page(box) == ({"name": "완료"}, {"start": day}, {"name": "홍나래"})
-    #: 보낸 DM 하나를 그 자리에서 고친다. 새 메시지는 가지 않는다.
-    [redrawn] = world.dm.redrawn
-    assert (redrawn["channel"], redrawn["ts"], len(world.dm.sent)) == ("D1", "1.0", 2)
+    #: 본인의 DM 과, 그 진행이 보이는 승인자의 DM 을 그 자리에서 고친다. 새 메시지는 가지 않는다.
+    redrawn, watched = world.dm.redrawn
+    assert (redrawn["ts"], watched["ts"], len(world.dm.sent)) == ("1.0", "2.0", 2) and "1건 가운데 1건 완료" in str(watched["blocks"])
     [after] = world.boxes(redrawn)
     assert after["initial_options"] == after["options"] and f"✅ {day[5:]} 완료" in after["options"][0]["description"]["text"]
     assert "모두 끝냈습니다" in str(redrawn["blocks"]) and "1건 가운데 1건 완료" in str(redrawn["blocks"])
@@ -77,7 +77,7 @@ def test_unchecking_opens_it_again(world):
     world.press(box, MEMBER)
     world.press(box, MEMBER, on=False)
     assert world.last(box)["done"] == 0 and world.page(box) == ({"name": "열림"}, None, None)
-    assert "initial_options" not in world.boxes(world.dm.redrawn[-1])[0]
+    assert "initial_options" not in world.boxes(world.dm.redrawn[-2])[0]
     #: 켜고 끈 기록은 둘 다 남는다.
     with sqlite3.connect(world.store.path) as db:
         assert db.execute("SELECT done FROM checks ORDER BY check_id").fetchall() == [(1,), (0,)]
@@ -90,7 +90,7 @@ def test_second_press_changes_nothing(world):
     world.press(box, MEMBER)
     first, calls = world.last(box), len(world.net.calls)
     world.press(box, MEMBER)
-    assert world.last(box) == first and len(world.net.calls) == calls and len(world.dm.redrawn) == 1
+    assert world.last(box) == first and len(world.net.calls) == calls and len(world.dm.redrawn) == 2
     #: 정말 동시에 와도 한 줄만 적힌다.
     key = world.box(BOSS)["options"][0]["value"]
     with ThreadPoolExecutor(8) as pool:
@@ -150,7 +150,8 @@ def test_message_with_an_unknown_place_is_left_alone(world):
     [key] = [r["item_key"] for r in world.store.ledger(world.run_id) if r["external_id"] == "D1/1.0"]
     world.store.ledger_end(key, "unclear")
     world.press(box, MEMBER)
-    assert world.page(box)[0] == {"name": "완료"} and world.dm.redrawn == []
+    #: 승인자의 DM 은 자리를 알아 고친다.
+    assert world.page(box)[0] == {"name": "완료"} and [m["ts"] for m in world.dm.redrawn] == ["2.0"]
 
 
 def test_copies_are_made_one_at_a_time(world, monkeypatch):
@@ -185,7 +186,7 @@ def test_checks_are_in_the_audit_log_without_text(world, monkeypatch):
     notes = []
     monkeypatch.setattr(world.store, "note", lambda run_id, event, **facts: notes.append((event, facts)))
     world.press(world.box(MEMBER), MEMBER)
-    assert [(e, f.get("action"), f["result"]) for e, f in notes] == [("check", None, "applied"), ("tool", "redraw", "ok"), ("tool", "report", "ok")]
+    assert [(e, f.get("action"), f["result"]) for e, f in notes] == [("check", None, "applied"), ("tool", "redraw", "ok"), ("tool", "redraw", "ok"), ("tool", "report", "ok")]
     assert "견적" not in json.dumps(notes, ensure_ascii=False) and "홍나래" not in json.dumps(notes, ensure_ascii=False)
 
 

@@ -251,7 +251,9 @@ def test_everything_lands_where_it_should(world):
     held, due = world.net.events.values()
     assert due["start"] == {"date": item["due"]} and due["end"]["date"] > item["due"] and "https://notion.example/page-0" in due["description"]
     assert "참석자: " in held["description"]
-    [dm] = world.dm.sent
+    #: 담당자의 DM 다음에, 그 진행을 보는 승인자의 DM 이 간다.
+    dm, watched = world.dm.sent
+    assert watched["channel"] == "U0BOSS" and "팀 진행 확인 1명" in str(watched["blocks"])
     assert dm["channel"] == {"노아름": "U0NOH", "임준혁": "U0LIM", "배수현": "U0BAE"}[item["owner"]] and "https://notion.example/page-0" in str(dm["blocks"])
 
 

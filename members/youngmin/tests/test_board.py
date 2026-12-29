@@ -161,9 +161,10 @@ def test_board_is_kept_fresh(world, monkeypatch):
             world.now += timedelta(days=1)
         if len(seen) == 5:
             raise Off
-    monkeypatch.setattr(board.time, "sleep", sleep)
+    monkeypatch.setattr(slack_door.time, "sleep", sleep)
     with pytest.raises(Off):
-        world.board.keep()
+        #: 앞의 일이 실패해도 뒤의 일은 한다.
+        slack_door.keep(lambda: 1 / 0, world.board.refresh)
     assert seen == [1, 2, 2, 3, 3] and world.dm.canvas.startswith("2027-03-02 09:30 갱신")
 
 
@@ -184,18 +185,18 @@ def test_boards_are_written_one_at_a_time(world, monkeypatch):
 
 @pytest.mark.parametrize("args", [[], ["--dry"]])
 def test_turning_on_catches_up_and_practice_has_no_board(world, monkeypatch, args):
-    did, opened = [], threading.Event()
-    door = lambda *a, board=None, **more: SimpleNamespace(followup=SimpleNamespace(catch_up="밀린 체크"), _quietly=did.append, board=board)
+    did, opened, renewed = [], threading.Event(), threading.Event()
+    door = lambda *a, board=None, **more: SimpleNamespace(followup=SimpleNamespace(catch_up="밀린 체크", renew=renewed.set), _quietly=did.append, board=board)
     monkeypatch.setattr("sys.argv", ["slack_door", *args])
     for name, fake in {
         "require_env": lambda dry: None, "real_tools": lambda store: ({"notion": SimpleNamespace(page_url=None)}, SimpleNamespace(save=None)),
         "check_tools": lambda tools: None, "ApprovalService": lambda *a, **more: SimpleNamespace(recover=lambda: None, store=world.store),
-        "SlackDoor": door, "Board": lambda *a: SimpleNamespace(keep=opened.set), "listen": lambda door: SimpleNamespace(start=lambda: did.append(door.board)),
+        "SlackDoor": door, "Board": lambda *a: SimpleNamespace(refresh=opened.set), "listen": lambda door: SimpleNamespace(start=lambda: did.append(door.board)),
     }.items():
         monkeypatch.setattr(slack_door, name, fake)
     monkeypatch.setattr(world.store, "unannounced", lambda: [])
     slack_door.main()
-    assert did[0] == "밀린 체크" and (did[1] is None) == (args == ["--dry"]) and opened.wait(1 if not args else 0) == (not args)
+    assert did[0] == "밀린 체크" and (did[1] is None) == (args == ["--dry"]) and opened.wait(1 if not args else 0) == renewed.wait(1 if not args else 0) == (not args)
 
 
 def test_the_door_connects_the_board(world):

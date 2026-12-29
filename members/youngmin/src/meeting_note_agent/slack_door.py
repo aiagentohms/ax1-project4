@@ -44,6 +44,7 @@ log = logging.getLogger(__name__)
 ACCEPTED = {".txt", ".md"}
 MAX_BYTES = 1_000_000
 REMIND_AFTER_SECONDS = 24 * 60 * 60
+_EVERY_SECONDS = 600
 
 _REFUSED = {
     "denied": "이 버튼을 누를 수 있는 사람이 아닙니다. 바뀐 것은 없습니다.",
@@ -59,6 +60,18 @@ _NOT_CHECKED = {
     "gone": "이 할 일의 기록이 없어 체크를 저장하지 않았습니다. 등록이 취소됐거나 다른 봇이 보낸 메시지입니다.",
     "denied": "이 할 일을 체크할 수 있는 사람이 아닙니다. 바뀐 것은 없습니다.",
     "error": "체크를 저장하지 못했습니다. 잠시 뒤에 체크를 원래대로 돌렸다가 다시 눌러 주세요.",
+}
+
+
+#: [다시 알리기] 가 가지 않은 까닭. 갔으면 말하지 않는다. 누른 DM 에 보낸 시각이 나타난다.
+_NOT_NUDGED = {
+    "gone": "이 할 일의 기록이 없어 알리지 않았습니다. 등록이 취소됐거나 다른 봇이 보낸 메시지입니다.",
+    "denied": "이 회의의 승인자만 다시 알릴 수 있습니다. 보낸 것은 없습니다.",
+    "finished": "이미 모두 끝낸 일이라 알리지 않았습니다.",
+    "today": "이 사람에게는 오늘 이미 다시 알렸습니다. 내일 다시 보낼 수 있습니다.",
+    "failed": "Slack 이 받지 않아 알리지 못했습니다. 직접 전해 주세요.",
+    "unsure": "알림이 갔는지 확인하지 못했습니다. 두 번 가지 않게 다시 보내지 않습니다. 직접 확인해 주세요.",
+    "error": "다시 알리지 못했습니다. 잠시 뒤에 다시 눌러 주세요.",
 }
 
 
@@ -104,6 +117,7 @@ class SlackDoor:
         app.action("check")(self.on_check)
         #: 할 일마다 action_id 가 다르다 (done:항목 키). 앞부분이 같은 것을 모두 한 함수가 받는다.
         app.action(re.compile("^done:"))(self.on_done)
+        app.action("nudge")(self.on_nudge)
         app.view("accept")(self.on_accept)
         app.view("edit")(self.on_edit)
         app.view("reject")(self.on_reject)
@@ -259,15 +273,23 @@ class SlackDoor:
     def on_done(self, ack, body, action) -> None:
         """DM 에서 할 일의 체크를 켜거나 껐다."""
         ack()
-        user = body["user"]["id"]
+        #: 화면의 체크는 이미 켜져 보인다. 저장하지 않았다는 것을 말해 주지 않으면 끝난 줄 안다.
+        self._follow(body, _NOT_CHECKED, self.followup.check, action["action_id"].removeprefix("done:"), body["user"]["id"], bool(action.get("selected_options")))
+
+    def on_nudge(self, ack, body, action) -> None:
+        """승인자가 자기 DM 에서 [다시 알리기] 를 눌렀다."""
+        ack()
+        self._follow(body, _NOT_NUDGED, self.followup.nudge, action["value"], body["user"]["id"])
+
+    def _follow(self, body: dict, texts: dict[str, str], do, *args) -> None:
+        """등록한 뒤의 누름 하나를 처리하고, 하지 못했으면 누른 사람에게 DM 으로 까닭을 말한다."""
         try:
-            result = self.followup.check(action["action_id"].removeprefix("done:"), user, bool(action.get("selected_options")))
+            result = do(*args)
         except Exception:
-            log.exception("체크를 저장하지 못함")
+            log.exception("누름을 처리하지 못함")
             result = "error"
-        if result in _NOT_CHECKED:
-            #: 화면의 체크는 이미 켜져 보인다. 저장하지 않았다는 것을 말해 주지 않으면 끝난 줄 안다.
-            self.client.chat_postMessage(channel=user, text=_NOT_CHECKED[result])
+        if result in texts:
+            self.client.chat_postMessage(channel=body["user"]["id"], text=texts[result])
 
     # ── 알리기 ────────────────────────────────────────
 
@@ -490,6 +512,18 @@ def listen(door: SlackDoor) -> SocketModeHandler:
     return SocketModeHandler(app, config.SLACK_APP_TOKEN)
 
 
+def keep(*jobs) -> None:
+    """켠 직후부터 10분마다 jobs 를 차례로 부른다. 봇이 켜져 있는 동안 끝나지 않는다."""
+    #: 다음 할 때까지 한 번에 자지 않는다. 맥이 잠들면 그동안 시간이 흐르지 않아 늦게 깬다. 할 때가 됐는지는 job 이 스스로 본다.
+    while True:
+        for job in jobs:
+            try:
+                job()
+            except Exception:
+                log.exception("때마다 하는 일이 실패함")
+        time.sleep(_EVERY_SECONDS)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Slack 봇 켜기")
     parser.add_argument("--dry", action="store_true", help="연습. 승인해도 Notion · Calendar · 알림에 쓰지 않는다")
@@ -515,7 +549,7 @@ def main() -> None:
     #: 지난번에 Notion 에 옮기지 못한 체크를 마저 옮긴다.
     door._quietly(door.followup.catch_up)
     if board:
-        threading.Thread(target=board.keep, daemon=True).start()
+        threading.Thread(target=keep, args=(board.refresh, door.followup.renew), daemon=True).start()
     print("연습으로 켰습니다. 승인해도 밖에 쓰지 않습니다." if dry else "켰습니다. 승인하면 Notion · Calendar · Slack 에 실제로 씁니다.")
     handler.start()
 

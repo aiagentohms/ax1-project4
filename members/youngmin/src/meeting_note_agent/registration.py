@@ -82,14 +82,16 @@ def build_plan(run_id: str, state: dict) -> list[Step]:
     direct = [p for p in people if (p["contact"] or "").startswith(("U", "W"))]
     others = [p for p in people if p not in direct]
     approver, unowned = approval.get("approver"), [i for _, i in items if not i["owner"]]
-    mine = [p for p in direct if p["contact"] == approver] if others or unowned else []
+    #: 자기 DM 에서 스스로 체크하는 사람들. 승인자는 이들의 진행을 자기 DM 에서 보고 다시 알릴 수 있다 (D-042).
+    team = [p for p in direct if p["contact"] != approver]
+    mine = [p for p in direct if p["contact"] == approver] if others or unowned or team else []
     return [
         step("minutes", 1, draft=draft, approved_at=approval.get("decided_at")),
         *(step("task", n, item=i) for n, i in items),
         step("meeting", 1),
         *(step("due", n, item=i) for n, i in items if i["owner"] and i["due"]),
         *(step("notice", n, to=p["contact"], people=[p], approver=approver) for n, p in enumerate((p for p in direct if p not in mine), 1)),
-        *([step("handover", 1, to=approver, people=others, mine=mine, unowned=unowned)] if others or unowned else []),
+        *([step("handover", 1, to=approver, people=others, mine=mine, unowned=unowned, team=team)] if others or unowned or team else []),
     ]
 
 
@@ -99,9 +101,14 @@ def minutes_key(step: Step) -> str:
 
 
 def assigned(step: Step) -> list[dict]:
-    """이 DM 에 실린 할 일 전부."""
+    """이 DM 을 받은 사람이 체크하는 할 일 전부."""
     people = step.data["people"] + step.data.get("mine", [])
     return [i for p in people for i in p["items"]] + step.data.get("unowned", [])
+
+
+def shown(step: Step) -> list[dict]:
+    """이 DM 에 보이는 할 일 전부. 승인자의 DM 에는 본인이 체크하는 사람들의 일도 진행만 보인다."""
+    return assigned(step) + [i for p in step.data.get("team", []) for i in p["items"]]
 
 
 def count(steps: list[Step]) -> dict[str, int]:
@@ -286,7 +293,9 @@ class Registrar:
 def _told(step: Step) -> list[str]:
     """이 알림이 가지 않으면 사람이 챙겨야 하는 것."""
     unowned = step.data.get("unowned")
-    return [p["name"] for p in step.data["people"] + step.data.get("mine", [])] + ([f"담당자 없는 일 {len(unowned)}건"] if unowned else [])
+    told = [p["name"] for p in step.data["people"] + step.data.get("mine", [])] + ([f"담당자 없는 일 {len(unowned)}건"] if unowned else [])
+    #: 전할 것 없이 진행만 보이는 DM 도 있다. 이름이 비면 끝 안내가 무엇이 안 갔는지 말하지 못한다.
+    return told or ["팀 진행 확인"]
 
 
 def _label(step: Step) -> str:

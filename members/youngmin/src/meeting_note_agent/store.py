@@ -1,4 +1,4 @@
-"""시스템 저장소(SQLite): 실행 상태 · 초안의 판 · 누름 기록 · Slack 접수 · 등록 대장 · 사람별 캘린더 · 할 일의 체크 · 현황판 캔버스. 실행 상태의 기준"""
+"""시스템 저장소(SQLite): 실행 상태 · 초안의 판 · 누름 기록 · Slack 접수 · 등록 대장 · 사람별 캘린더 · 할 일의 체크 · 현황판 캔버스 · 다시 보낸 알림. 실행 상태의 기준"""
 from __future__ import annotations
 import json
 import sqlite3
@@ -91,6 +91,16 @@ CREATE TABLE IF NOT EXISTS checks (
 CREATE TABLE IF NOT EXISTS canvases (
     channel   TEXT PRIMARY KEY,
     canvas_id TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS reminders (
+    reminder_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user        TEXT NOT NULL,
+    item_keys   TEXT NOT NULL,
+    run_id      TEXT,
+    asked_by    TEXT,
+    state       TEXT NOT NULL,
+    place       TEXT,
+    sent_at     TEXT NOT NULL
 );
 """
 
@@ -388,3 +398,33 @@ class Store:
             db.execute("DELETE FROM canvases WHERE channel = ?", (channel,))
             if canvas_id:
                 db.execute("INSERT INTO canvases VALUES (?, ?)", (channel, canvas_id))
+
+    #: ── 여기부터 다시 알리기에서 더한 것 ──
+    #: reminders 는 등록한 뒤에 새로 보낸 DM 이다. item_keys 는 거기 실린 할 일들, asked_by 는 [다시 알리기] 를 누른 승인자다.
+    #: asked_by 와 run_id 가 비어 있으면 오래 열려 있어 봇이 스스로 보낸 것이고, 여러 회의의 일이 섞일 수 있다.
+
+    def begin_reminder(self, user: str, item_keys: list[str], run_id: str | None = None, asked_by: str | None = None) -> int | None:
+        """보내기 전에 적고 번호를 돌려준다. 사람이 시킨 것이면 같은 회의의 같은 사람에게 하루 한 번이고, 넘으면 None."""
+        #: 보는 것과 적는 것을 문장 하나로 한다. 버튼을 두 번 눌러도 하나만 통과한다. 거절당해 가지 않은 것(failed)은 세지 않는다.
+        #: 봇이 스스로 보내는 것은 run_id 가 비어 있고, SQL 에서 빈 값은 무엇과도 같지 않아 이 막음에 걸리지 않는다.
+        query = """
+            INSERT INTO reminders (user, item_keys, run_id, asked_by, state, sent_at) SELECT :user, :item_keys, :run_id, :asked_by, 'sending', :now
+            WHERE NOT EXISTS (
+                SELECT 1 FROM reminders WHERE user = :user AND run_id = :run_id AND state != 'failed' AND substr(sent_at, 1, 10) = substr(:now, 1, 10)
+            )
+        """
+        values = {"user": user, "item_keys": json.dumps(item_keys), "run_id": run_id, "asked_by": asked_by, "now": _now()}
+        with closing(self._connect()) as db, db:
+            cur = db.execute(query, values)
+            return cur.lastrowid if cur.rowcount == 1 else None
+
+    def end_reminder(self, reminder_id: int, state: str, place: str | None = None) -> None:
+        """보낸 결과를 적는다. place 는 그 DM 의 자리(대화 ID/시각)로, 나중에 고칠 때 쓴다."""
+        with closing(self._connect()) as db, db:
+            db.execute("UPDATE reminders SET state = ?, place = ? WHERE reminder_id = ?", (state, place, reminder_id))
+
+    def reminders(self) -> list[dict]:
+        """다시 보낸 알림 가운데 가지 않은 것이 확실한 것을 뺀 전부. 오래된 것부터."""
+        with closing(self._connect()) as db:
+            rows = db.execute("SELECT * FROM reminders WHERE state != 'failed' ORDER BY reminder_id").fetchall()
+        return [{**r, "item_keys": json.loads(r["item_keys"])} for r in map(dict, rows)]
