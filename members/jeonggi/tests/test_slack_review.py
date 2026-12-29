@@ -102,6 +102,51 @@ class SlackReviewTests(unittest.TestCase):
                 ack.after_ack()
         return req
 
+    def test_alert_excludes_existing_approvals(self) -> None:
+        from jeonggi_workflow.workflow.alerts import Alerts
+        self.intake(copy=False)
+        self.review.project_once()
+        self.transport.messages.clear()
+        alerts = Alerts(self.state, self.transport, lambda: False)
+        for _ in range(4):
+            alerts.tick()
+        self.assertFalse(self.transport.messages)
+
+    def test_alert_outage_and_recovery_once(self) -> None:
+        from jeonggi_workflow.workflow.alerts import Alerts
+        alerts = Alerts(self.state, self.transport, lambda: False)
+        self.intake(copy=False)
+        self.review.project_once()
+        self.transport.messages.clear()
+        alerts.tick()
+        alerts.tick()
+        self.assertFalse(self.transport.messages)
+        alerts.tick()
+        Alerts(self.state, self.transport, lambda: False).tick()
+        self.assertEqual(len(self.transport.messages), 1)
+        self.assertIn('Langfuse', self.transport.messages[-1][1])
+        healthy = Alerts(self.state, self.transport, lambda: True)
+        healthy.tick()
+        healthy.tick()
+        self.assertEqual(len(self.transport.messages), 2)
+        self.assertIn('복구', self.transport.messages[-1][1])
+
+    def test_alert_requires_active_dm_and_never_replays_unknown(self) -> None:
+        from jeonggi_workflow.workflow.alerts import Alerts
+        alerts = Alerts(self.state, self.transport, lambda: True)
+        self.intake(copy=False)
+        with self.state._connect() as db:
+            db.execute("UPDATE drive_copy_jobs SET status='MANUAL_REQUIRED' WHERE run_id=?", (self.run_id,))
+        alerts.tick()
+        self.assertFalse(self.transport.messages)
+        self.review.project_once()
+        self.transport.messages.clear()
+        self.transport.post_response_lost = True
+        alerts.tick()
+        Alerts(self.state, self.transport, lambda: True).tick()
+        self.assertEqual(len(self.transport.messages), 1)
+        self.assertIn('긴급', self.transport.messages[0][1])
+
     def transcribe(self) -> None:
         watch = self.upstream.store.watch_for(_FOLDER)
         assert watch is not None

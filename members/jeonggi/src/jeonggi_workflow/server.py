@@ -268,7 +268,7 @@ def main(argv: list[str] | None = None, *, stop: Event | None = None,
                         )
                     except (SlackRequestError, ValueError) as error:
                         parser.error(f"Slack 검토 설정을 확인하세요: {error}")
-                    slack_ui = slack_review.running()
+                    slack_ui = slack_review.running(alerts=private and os.environ.get("JEONGGI_SLACK_ALERTS") == "1")
             store = reviews if reviews is not None else DriveStore(settings.sqlite_path)
             drive_feed = DriveFeed(store, drive_api, drive_settings.folder_id)
             drive_intake = DriveIntake(store, slack_api, drive_api, drive_settings.folder_id,

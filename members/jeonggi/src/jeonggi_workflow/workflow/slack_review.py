@@ -253,10 +253,13 @@ class SlackReview:
         return CallbackResult()
 
     @contextmanager
-    def running(self) -> Iterator[None]:
+    def running(self, *, alerts: bool = False) -> Iterator[None]:
         stop = Event()
         workers = [Thread(target=self._drain, args=(stop, operation), name=name)
                    for name, operation in (("slack-dm-status", self.project_once), ("slack-review-effects", self.work_once))]
+        if alerts:
+            from .alerts import monitor
+            workers.append(Thread(target=monitor, args=(stop, self._store, self._api), name="review-alerts"))
         for thread in workers:
             thread.start()
         try:
