@@ -7,7 +7,6 @@ from typing import Callable
 
 from .people import called, find, guess, is_label, search
 
-#: Slack 의 한도: 창 하나에 블록 100개, 체크박스 하나에 선택지 10개 (docs.slack.dev/reference/block-kit).
 MAX_MODAL_BLOCKS = 100
 MAX_OPTIONS = 10
 MAX_PEOPLE_BLOCKS = 20
@@ -15,7 +14,6 @@ MAX_CHECKS = 15
 MAX_MESSAGE_BLOCKS = 50
 MAX_ELEMENTS = 25
 MAX_OPTION_TEXT = 75
-#: 팀 진행 확인에 보이는 사람의 수와, 사람마다 보이는 남은 일의 수. 한 메시지 50블록과 한 블록 3,000자에 담으려는 것이다.
 MAX_TEAM = 20
 MAX_LEFT = 10
 
@@ -103,6 +101,25 @@ def intake_message(run: dict, file_name: str, utterances: list[dict], unread: in
     if run["approver"] is None:
         return [_section(text + "\n접수하지 않았습니다.")]
     return [_section(text + f"\n이 회의의 승인자: <@{run['approver']}>.{_WORKING.get(run['status'], '')}{f' ({progress})' if progress else ''}")]
+
+
+_HEARING = {
+    "waiting": "받아쓸까요? [받아쓰기 시작] 을 누르면 녹음과 채널 참여자의 한글 이름이 바깥 전사 서비스로 나갑니다. 누르기 전에는 나가지 않습니다.",
+    "sending": "녹음을 전사 서비스로 보내는 중입니다.",
+    "running": "받아쓰는 중입니다. 전사 서비스가 붐비면 30분이 넘게 걸릴 수 있습니다.",
+}
+
+
+def recording_message(run: dict, file_name: str, rec: dict) -> list[dict]:
+    """아직 받아쓰지 않은 녹음의 접수 메시지. 다 받아쓰면 같은 자리가 intake_message 로 바뀐다."""
+    text = f"녹음 *{esc(file_name)}* 을 받았습니다."
+    if run["status"] != "RECEIVED":
+        return [_section(text + "\n접수하지 않았습니다.")]
+    actions = [_button("decline", "접수 안 함", run["run_id"])]
+    if rec["state"] in ("waiting", "failed"):
+        actions.insert(0, _button("transcribe", "받아쓰기 시작" if rec["state"] == "waiting" else "다시 받아쓰기", run["run_id"], style="primary"))
+    said = _HEARING.get(rec["state"]) or f":warning: 받아쓰지 못했습니다. {esc(rec['reason'] or '')}."
+    return [_section(f"{text}\n{said}"), {"type": "actions", "elements": actions}]
 
 
 def intake_modal(run_id: str, title: str, day: str, utterances: list[dict], people: list[dict], roles: dict[str, str], before: dict[str, str]) -> dict:
@@ -312,11 +329,11 @@ def _made(counts: dict[str, int]) -> str:
     return " · ".join(text.format(counts[kind]) for kind, text in _COUNTED.items() if counts.get(kind))
 
 
-def approval_message(run: dict, draft: dict, review: dict, counts: dict[str, int], members: frozenset[str] | set[str] = frozenset(), today: date | None = None) -> list[dict]:
+def approval_message(run: dict, draft: dict, review: dict, counts: dict[str, int], members: frozenset[str] | set[str] = frozenset(), today: date | None = None, heard: bool = False) -> list[dict]:
     """초안 전체와 버튼. run 의 상태가 승인 대기가 아니면 버튼 대신 결과를 적는다.
 
     counts 는 승인하면 만들 것의 수다 (registration.count). members 는 채널에 있는 사람의 멤버 ID 다.
-    여기에 있는 사람만 @ 로 부르고, 나머지는 이름을 코드 모양으로 적는다.
+    여기에 있는 사람만 @ 로 부르고, 나머지는 이름을 코드 모양으로 적는다. heard 는 녹음을 받아쓴 글로 만든 초안인가다.
     """
     meeting, contacts = review["meeting"], review.get("contacts", {})
     items, changes = draft["action_items"], review.get("auto_changes") or []
@@ -345,9 +362,11 @@ def approval_message(run: dict, draft: dict, review: dict, counts: dict[str, int
     def who(name: str) -> dict:
         return {"type": "user", "user_id": contacts[name]} if contacts.get(name) in members else _t(name, code=True)
 
+    #: 받아쓴 글은 "2월 5일" 을 다른 말로 적은 적이 있다 (docs/ACCOUNTS.md 6절). 근거도 같은 글에서 오므로 근거만 봐서는 틀린 줄 모른다.
+    listened = "\n:studio_microphone: *녹음을 받아쓴 글로 만든 초안입니다.* 이름 · 날짜 · 숫자가 잘못 적혔을 수 있으니 기한과 담당자를 회의 기억과 견줘 주세요." if heard else ""
     blocks = [
         {"type": "header", "text": _plain(f"승인 요청 · {meeting['title']}"[:150])},
-        _section(f"<@{run['approver']}> 님, 초안을 확인해 주세요.\n회의한 날 {meeting['date']} · 참석자 {len(meeting['attendees'])}명\n*주의해서 볼 것*: {notice}"),
+        _section(f"<@{run['approver']}> 님, 초안을 확인해 주세요.\n회의한 날 {meeting['date']} · 참석자 {len(meeting['attendees'])}명\n*주의해서 볼 것*: {notice}{listened}"),
         _foot("승인자는 이 초안을 등록할지 정합니다. 결정권자는 회의에서 무엇을 정했는지의 기준이 되는 사람입니다."),
     ]
     if draft["decisions"]:
