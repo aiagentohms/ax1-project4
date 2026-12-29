@@ -9,7 +9,7 @@ from typing import Literal
 from ..config import SlackSettings
 from .slack_intake import IntakeRun, IntakeStore
 
-ViewKind = Literal["speaker", "notion"]
+ViewKind = Literal["speaker", "notion", "edit"]
 Choice = Literal["approve", "reject"]
 
 
@@ -31,6 +31,7 @@ class DMRun:
     review_error: str | None
     revision: str | None
     decision_pending: int
+    edit_version: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,6 +52,7 @@ _ROWS = """SELECT d.run_id, d.delivery, d.channel, d.message_ts, d.last_render, 
                   d.sample_revision, d.notice, c.status AS copy_state, w.expires_at AS watch_expires,
                   t.status AS speech_state, t.error_code AS speech_error, v.status AS review_state,
                   v.error_code AS review_error, v.revision,
+                  (SELECT count(*) FROM slack_intake_events e WHERE e.run_id = d.run_id AND e.kind = 'SLACK_DRAFT_EDITED') AS edit_version,
                   EXISTS (SELECT 1 FROM slack_review_views x WHERE x.run_id = d.run_id AND x.state IN ('QUEUED', 'RUNNING'))
                       AS decision_pending
            FROM slack_review_dms d JOIN slack_intake_runs r ON r.run_id = d.run_id

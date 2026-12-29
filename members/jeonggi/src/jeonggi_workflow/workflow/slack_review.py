@@ -16,7 +16,8 @@ from ..config import Settings, SlackSettings, read_notion_env
 from ..integrations.notion import NotionClient, NotionError
 from ..integrations.slack import SlackRequestError, SlackWebAPI
 from ..integrations.slack_review import Blocks, Clip, DMShareError, MAX_DM_CLIPS, SlackReviewAPI, SlackReviewWebAPI
-from ..storage.notion_publish import PublishError, PublishOutcome
+from ..storage.notion_publish import NotionPublishStore, PublishError, PublishOutcome
+from .draft_editor import EDIT, EDIT_VIEW, edit_view, parse_edits, FieldError
 from ..storage.slack_review import DMRun, ReviewView, SlackReviewStore, ViewKind
 from .extract_contract import ExtractionError
 from .notion_publish import NotionPublisher
@@ -32,6 +33,8 @@ _RUN = re.compile(r"[a-f0-9]{32}")
 _TICKET = re.compile(r"[a-f0-9]{64}")
 _CODE = re.compile(r"[a-z0-9_]{1,64}")
 _NEXT = {
+    "edit_too_large": "전체 항목을 표시할 수 없어 열지 않았습니다. 원본은 변경되지 않았습니다.",
+    "edit_empty": "추출된 할 일이 없습니다.",
     "publish_stale": "다른 검토가 열렸거나 버전이 바뀌었습니다. DM에서 초안을 다시 열어 확인하세요.",
     "publish_draft_unverified": "로컬 초안과 검증 기록이 일치하지 않아 게시하지 않았습니다. 이 실행의 파일과 감사 기록을 확인하세요.",
     "publish_duplicate_tasks": "같은 할 일·담당·기한이 있습니다. 로컬 게시 검토에서 대상 업무를 선택하세요.",
@@ -74,6 +77,7 @@ class SlackReview:
                  publisher: NotionPublisher | None = None, allow_samples: bool = False) -> None:
         self._store, self._api, self._speaker = store, api, speaker
         self._publisher, self._allow_samples = publisher, allow_samples
+        self._drafts = NotionPublishStore(store.path.parent)
         self._actor = f"slack:{store.team_id}:{store.app_id}:{store.user_id}"
         if publisher and (publisher.approver != self._actor or publisher.store.path != store.path.resolve()):
             raise ValueError("Slack 게시 승인은 같은 SQLite와 명시적으로 지정한 검토 계정이 필요합니다.")
@@ -89,7 +93,7 @@ class SlackReview:
         actions = payload.get("actions")
         action = _object(actions[0]) if isinstance(actions, list) and len(actions) == 1 else {}
         name, run_id = action.get("action_id"), action.get("value")
-        if name not in (OPEN_SPEAKERS, OPEN_DRAFT, SHARE_SAMPLES) or action.get("type") != "button":
+        if name not in (OPEN_SPEAKERS, OPEN_DRAFT, SHARE_SAMPLES, EDIT) or action.get("type") != "button":
             return CallbackResult()
         if not isinstance(run_id, str) or not _RUN.fullmatch(run_id):
             return CallbackResult(HTTPStatus.BAD_REQUEST)
@@ -107,7 +111,9 @@ class SlackReview:
             if run.review_state == "WAITING" and run.revision:
                 self._store.approve_samples(run_id, run.revision)
             return CallbackResult()
-        kind: ViewKind = "speaker" if name == OPEN_SPEAKERS else "notion"
+        kind: ViewKind = "speaker" if name == OPEN_SPEAKERS else "edit" if name == EDIT else "notion"
+        if kind == "edit" and (run.review_state != "SUCCEEDED" or run.decision_pending):
+            return CallbackResult()
         if ((kind == "speaker" and run.review_state != "WAITING")
                 or (kind == "notion" and (not self._publisher or run.review_state != "SUCCEEDED" or run.decision_pending))):
             return CallbackResult()
@@ -127,6 +133,10 @@ class SlackReview:
                 if len(layout) > MAX_MODAL_SPEAKERS:
                     raise PublishError("slack_speaker_limit")
                 view = speaker_view(ticket, layout)
+            elif kind == "edit":
+                draft = self._drafts.draft(run.run_id)
+                view = edit_view(ticket, draft)
+                revision = draft.stamp.key
             else:
                 assert self._publisher is not None
                 plan = self._publisher.preview(run.run_id, self._actor)
@@ -145,14 +155,14 @@ class SlackReview:
     def _submission(self, payload: dict[str, object]) -> CallbackResult:
         view = _object(payload.get("view"))
         callback = view.get("callback_id")
-        if callback not in (SPEAKER_VIEW, NOTION_VIEW):
+        if callback not in (SPEAKER_VIEW, NOTION_VIEW, EDIT_VIEW):
             return CallbackResult()
         ticket = view.get("private_metadata")
         if not isinstance(ticket, str) or not _TICKET.fullmatch(ticket):
             return CallbackResult(HTTPStatus.BAD_REQUEST)
         saved = self._store.get_view(ticket)
         if (not saved or saved.view_id != view.get("id")
-                or callback != (SPEAKER_VIEW if saved.kind == "speaker" else NOTION_VIEW)):
+                or callback != {"speaker": SPEAKER_VIEW, "edit": EDIT_VIEW, "notion": NOTION_VIEW}.get(saved.kind)):
             return CallbackResult(HTTPStatus.FORBIDDEN)
         run = self._store.get_dm(saved.run_id)
         if not run or run.delivery != "ACTIVE":
@@ -160,6 +170,18 @@ class SlackReview:
         if saved.state != "OPEN":
             return CallbackResult()
         values = _object(_object(view.get("state")).get("values"))
+        if saved.kind == "edit":
+            try:
+                draft = self._drafts.draft(run.run_id)
+                if saved.revision != draft.stamp.key or not saved.view_id:
+                    raise PublishError("publish_stale")
+                updated = parse_edits(draft, values)
+                self._drafts.save_actions(run.run_id, ticket, saved.view_id, draft.stamp.key, self._actor, updated)
+            except FieldError as err:
+                return _error(err.block, str(err))
+            except (PublishError, sqlite3.Error):
+                return _error("task_0", "버전이나 게시 상태가 바뀌었거나 시간이 지났습니다. DM에서 다시 여세요.")
+            return CallbackResult()
         anchor = REVIEW_DATE if saved.kind == "speaker" else PUBLISH_DECISION
         if time() >= saved.expires_at:
             return _error(anchor, "검토 시간이 지났습니다. DM에서 새 화면을 여세요.")
@@ -320,11 +342,14 @@ class SlackReview:
                 actions.append({"type": "button", "action_id": "open_verified_notion", "text": plain("Notion 회의록 열기"),
                                 "url": outcome.meeting_url})
         elif run.review_state == "SUCCEEDED":
-            summary = "로컬 초안 검증 완료 · Notion 게시 승인 대기." if self._publisher else "로컬 초안 검증 완료 · Slack 게시 미설정."
             if run.decision_pending:
                 summary = "Notion 게시 결정 기록 완료 · 처리 대기. 오래 지속되면 같은 실행의 승인 기록을 확인하세요."
-            elif self._publisher:
-                actions.append(button(OPEN_DRAFT, "초안 검토", run.run_id))
+            else:
+                summary = f"수정본 {run.edit_version} 저장 완료." if run.edit_version else "로컬 초안 검증 완료."
+                summary += " 저장은 게시 승인이 아닙니다." if self._publisher else " 외부 게시 꺼짐."
+                actions.append(button(EDIT, "할 일 검토·수정", run.run_id))
+                if self._publisher:
+                    actions.append(button(OPEN_DRAFT, "Notion 게시 검토", run.run_id))
         elif run.review_state == "FAILED":
             summary = f"로컬 추출 실패 ({_code(run.review_error)}) · 이 실행의 로컬 초안·감사 기록을 확인하세요. 게시하지 않았습니다."
         elif run.review_state in ("QUEUED", "RUNNING"):

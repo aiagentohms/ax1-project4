@@ -1,7 +1,11 @@
 """초안 참조·Notion 승인·외부 효과 이력을 접수와 같은 SQLite에 둔다."""
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+import json
+from time import time
+
+from shared.schemas.result import ResultFile
 from hashlib import sha256
 from pathlib import Path
 import re
@@ -27,6 +31,12 @@ class DraftStamp:
     result_sha256: str
     evidence_sha256: str
     confirmation_sha256: str
+    edit_version: int = 0
+    edit_digest: str = ""
+
+    @property
+    def key(self) -> str:
+        return sha256(repr(self).encode()).hexdigest()
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,6 +62,10 @@ class NotionPublishStore:
         if self.path.resolve() != self.path or not self.path.is_file():
             raise PublishError("publish_runtime_missing")
         with self._connect() as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS draft_edits (
+                run_id TEXT NOT NULL REFERENCES speaker_review_jobs(run_id), version INTEGER NOT NULL,
+                original_key TEXT NOT NULL, edits TEXT NOT NULL, digest TEXT NOT NULL,
+                actor TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY(run_id, version))""")
             db.execute("""CREATE TABLE IF NOT EXISTS notion_publications (
                 run_id TEXT PRIMARY KEY REFERENCES speaker_review_jobs(run_id),
                 approval_revision TEXT NOT NULL, data_source_id TEXT NOT NULL,
@@ -116,7 +130,46 @@ class NotionPublishStore:
         path = self.runtime / stamp.draft
         result = self._read_file(path, stamp.result_sha256)
         evidence = self._read_file(path.with_name("evidence.json"), stamp.evidence_sha256)
+        edit = db.execute("SELECT * FROM draft_edits WHERE run_id=? ORDER BY version DESC LIMIT 1", (run_id,)).fetchone()
+        if edit:
+            if edit["original_key"] != stamp.key or sha256(edit["edits"].encode()).hexdigest() != edit["digest"]:
+                raise PublishError("publish_draft_unverified")
+            try:
+                content = json.loads(result)
+                for action, fields in zip(content["action_items"], json.loads(edit["edits"]), strict=True):
+                    if set(fields) != {"task", "owner", "due", "status"}:
+                        raise ValueError()
+                    action.update(fields)
+                result = ResultFile.model_validate(content).model_dump_json().encode()
+            except (ValueError, KeyError, TypeError):
+                raise PublishError("publish_draft_unverified") from None
+            stamp = replace(stamp, edit_version=edit["version"], edit_digest=edit["digest"])
         return DraftFiles(stamp, job["confirmation"], result, evidence)
+
+    def save_actions(self, run_id: str, ticket: str, view_id: str, expected: str, actor: str,
+                     updated: ResultFile) -> None:
+        # 동일한 잠금에서 원본·버전·게시 상태·팝업의 일회성을 확인한다.
+        with self._connect(write=True) as db:
+            current = self._draft(db, run_id)
+            row = db.execute("SELECT state FROM notion_publications WHERE run_id=?", (run_id,)).fetchone()
+            if current.stamp.key != expected or (row and row[0] != "WAITING_APPROVAL"):
+                raise PublishError("publish_stale")
+            if not db.execute("""UPDATE slack_review_views SET state='DONE' WHERE ticket=? AND run_id=?
+                    AND view_id=? AND revision=? AND kind='edit' AND state='OPEN' AND expires_at>?
+                    AND NOT EXISTS (SELECT 1 FROM slack_review_views WHERE run_id=? AND state IN ('QUEUED','RUNNING'))""",
+                    (ticket, run_id, view_id, expected, time(), run_id)).rowcount:
+                raise PublishError("publish_stale")
+            before = ResultFile.model_validate_json(current.result)
+            if before.action_items == updated.action_items:
+                return
+            fields = [item.model_dump(mode="json", exclude={"evidence"}) for item in updated.action_items]
+            raw = json.dumps(fields, ensure_ascii=False, sort_keys=True)
+            base = replace(current.stamp, edit_version=0, edit_digest="")
+            db.execute("INSERT INTO draft_edits VALUES(?,?,?,?,?,?,?)", (run_id, current.stamp.edit_version + 1,
+                       base.key, raw, sha256(raw.encode()).hexdigest(), actor, timestamp()))
+            db.execute("INSERT INTO slack_intake_events(run_id,kind,recorded_at) VALUES(?, 'SLACK_DRAFT_EDITED', ?)",
+                       (run_id, time()))
+            db.execute("UPDATE slack_review_dms SET notice=NULL WHERE run_id=?", (run_id,))
 
     def draft(self, run_id: str) -> DraftFiles:
         with self._connect() as db:
@@ -163,7 +216,7 @@ class NotionPublishStore:
                 raise PublishError("publish_stale")
             if row["state"] != "WAITING_APPROVAL":
                 return PublishOutcome(row["state"], row["meeting_page_id"], row["error_code"], row["meeting_url"]), False
-            if decision == "approve" and self._draft(db, run_id).stamp != stamp:
+            if self._draft(db, run_id).stamp != stamp:
                 raise PublishError("publish_stale")
             state = "EXECUTING" if decision == "approve" else "REJECTED"
             now = timestamp()

@@ -25,6 +25,12 @@ def section(text: str) -> dict[str, object]:
 
 def button(action: str, label: str, run_id: str) -> dict[str, object]:
     element: dict[str, object] = {"type": "button", "action_id": action, "text": plain(label), "value": run_id}
+    if action == "edit_actions":
+        element["confirm"] = {
+            "title": plain("Slack에서 초안을 열까요?"),
+            "text": plain("할 일과 인용된 발화, 확인된 이름을 이 Slack 팝업에 표시합니다. DM 본문이나 채널에는 쓰지 않습니다."),
+            "confirm": plain("검토하기"), "deny": plain("취소"),
+        }
     if action == SHARE_SAMPLES:
         # https://docs.slack.dev/reference/block-kit/composition-objects/confirmation-dialog-object/
         element["confirm"] = {

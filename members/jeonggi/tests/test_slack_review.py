@@ -161,6 +161,75 @@ class SlackReviewTests(unittest.TestCase):
             return db.execute("SELECT count(*) FROM slack_intake_events WHERE run_id=? AND kind=?",
                               (self.run_id, kind)).fetchone()[0]
 
+    def test_editor_without_publisher_requires_original_dm(self) -> None:
+        self.review._publisher = None
+        self.intake()
+        self.transcribe()
+        self.speaker()
+        blocks = json.dumps(self.transport.messages[-1][2], ensure_ascii=False)
+        self.assertIn("edit_actions", blocks)
+        self.assertNotIn("review_draft", blocks)
+        self.assertNotIn("자료 정리", blocks)
+        wrong = self.button("edit_actions")
+        wrong["container"]["channel_id"] = "DOTHER"
+        self.assertEqual(self.upstream.send(wrong).status, 403)
+        view, _ = self.modal("edit_actions")
+        self.assertIn("자료 정리", json.dumps(view, ensure_ascii=False))
+        self.assertEqual(self.event_count("SLACK_DRAFT_EDITED"), 0)
+
+    def test_edit_draft_preserves_original_and_blocks_stale_approval(self) -> None:
+        self.intake()
+        self.transcribe()
+        self.speaker()
+        original = self.publisher.store.draft(self.run_id)
+        plan = self.publisher.prepare(self.run_id, _ACTOR)
+        old, old_id = self.modal("edit_actions")
+        view, vid = self.modal("edit_actions")
+        self.assertIn("근거", json.dumps(view, ensure_ascii=False))
+        values = {}
+        for block in view["blocks"]:
+            if block["type"] == "input":
+                el = block["element"]
+                values[block["block_id"]] = {ACTION_ID: {"type": el["type"], "value": el.get("initial_value"),
+                    "selected_date": el.get("initial_date"), "selected_option": el.get("initial_option")}}
+        def errors(payload: dict) -> dict:
+            response = self.upstream.send(payload).payload
+            assert response and isinstance(response["errors"], dict)
+            return response["errors"]
+
+        values["task_0"][ACTION_ID]["value"] = "검토자가 수정한 업무"
+        values["owner_0"][ACTION_ID]["value"] = "미등록"
+        request = self.submit(view, vid, values)
+        self.assertIn("owner_0", errors(request))
+        values["owner_0"][ACTION_ID]["value"] = None
+        values["due_0"][ACTION_ID]["selected_date"] = "2026-12-20"
+        self.assertIn("due_0", errors(request))
+        values["due_0"][ACTION_ID]["selected_date"] = None
+        wrong = deepcopy(request)
+        wrong["view"]["id"] = "VOTHER"
+        self.assertEqual(self.upstream.send(wrong).status, 403)
+        for _ in range(2):
+            self.assertIsNone(self.upstream.send(request).payload)
+        self.assertEqual(self.event_count("SLACK_DRAFT_EDITED"), 1)
+        self.assertIn("task_0", errors(self.submit(old, old_id, values)))
+        updated = self.publisher.store.draft(self.run_id)
+        action = json.loads(updated.result)["action_items"][0]
+        self.assertEqual((action["task"], action["owner"], action["status"]), ("검토자가 수정한 업무", None, "확인 필요"))
+        self.assertEqual(updated.evidence, original.evidence)
+        self.assertEqual((self.publisher.store.runtime / original.stamp.draft).read_bytes(), original.result)
+        from jeonggi_workflow.storage.notion_publish import PublishError
+        with self.assertRaises(PublishError):
+            self.publisher.decide(plan, _ACTOR, "approve")
+        self.assertEqual(self.publisher.preview(self.run_id, _ACTOR).held, plan.held + 1)
+        again, again_id = self.modal("edit_actions")
+        self.assertIn("검토자가 수정한 업무", json.dumps(again, ensure_ascii=False))
+        self.assertIsNone(self.upstream.send(self.submit(again, again_id, values)).payload)
+        self.assertEqual(self.event_count("SLACK_DRAFT_EDITED"), 1)
+        self.assertFalse(self.upstream.review.extract_one())
+        self.assertEqual(self.event_count("DRAFT_EXTRACTION_STARTED"), 1)
+        self.review.project_once()
+        self.assertIn("수정본 1", self.transport.messages[-1][1])
+
     def test_status_sample_speaker_and_publish_use_one_run(self):
         self.intake()
         self.assertEqual(self.transport.messages, [])
