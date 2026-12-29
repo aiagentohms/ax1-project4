@@ -11,7 +11,7 @@ from langgraph.types import Command
 
 from . import audit, config, llm
 from .graph import build_graph
-from .registration import Refused, Registrar, Tool, Unclear, audited
+from .registration import Refused, Registrar, Tool, Unclear, audited, revised
 from .store import Store
 from .transcript import Meeting, Utterance
 
@@ -49,6 +49,10 @@ class ApprovalService:
     def review(self, run_id: str) -> dict:
         """승인 화면에 필요한 그래프 상태: 회의 정보, 자동으로 바꾼 것, 불참 수신자, 읽지 못한 줄 수."""
         return self.graph.get_state(self._thread(run_id)).values
+
+    def current(self, run_id: str) -> dict:
+        """review 에 등록한 뒤 고친 담당자 · 기한 · 취소까지 겹친 것. 등록이 끝난 회의의 지금 할 일은 여기서 본다."""
+        return revised(run_id, self.review(run_id), self.store.changes(run_id))
 
     def recover(self) -> list[str]:
         """꺼져서 멈춘 실행을 잇는다. 이은 실행 ID 들을 돌려준다."""

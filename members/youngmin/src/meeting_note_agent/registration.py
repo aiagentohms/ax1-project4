@@ -66,7 +66,7 @@ _KINDS = {
 def build_plan(run_id: str, state: dict) -> list[Step]:
     """그래프 상태의 초안에서 쓸 것 전부를 순서대로 편다."""
     meeting, draft = state["meeting"], state["draft"]
-    contacts, approval, present = state.get("contacts") or {}, state.get("approval") or {}, {a["name"] for a in meeting["attendees"]}
+    approval = state.get("approval") or {}
 
     def step(kind: str, n: int, **data) -> Step:
         tool, action, _ = _KINDS[kind]
@@ -74,25 +74,47 @@ def build_plan(run_id: str, state: dict) -> list[Step]:
 
     #: key 는 이 할 일의 항목 키다. DM 의 체크박스가 이 값을 싣고 다녀서, 눌렀을 때 어느 할 일인지 안다 (6단계).
     items = [(n, {**item, "key": f"{run_id}:task:{n}"}) for n, item in enumerate(draft["action_items"], 1)]
-    people = [
-        {"name": o, "contact": contacts.get(o), "absent": o not in present, "items": [i for _, i in items if i["owner"] == o]}
-        for o in dict.fromkeys(i["owner"] for _, i in items if i["owner"])
-    ]
-    
-    direct = [p for p in people if (p["contact"] or "").startswith(("U", "W"))]
-    others = [p for p in people if p not in direct]
-    approver, unowned = approval.get("approver"), [i for _, i in items if not i["owner"]]
-    #: 자기 DM 에서 스스로 체크하는 사람들. 승인자는 이들의 진행을 자기 DM 에서 보고 다시 알릴 수 있다 (D-042).
-    team = [p for p in direct if p["contact"] != approver]
-    mine = [p for p in direct if p["contact"] == approver] if others or unowned or team else []
+    approver, groups = approval.get("approver"), by_care(state, [i for _, i in items])
+    #: 승인자에게는 한 통만 보낸다. 챙길 것 없이 자기가 맡은 일만 있으면 담당자의 DM 과 같다 (D-048).
+    alone = not (groups["people"] or groups["unowned"] or groups["team"])
     return [
         step("minutes", 1, draft=draft, approved_at=approval.get("decided_at")),
         *(step("task", n, item=i) for n, i in items),
         step("meeting", 1),
         *(step("due", n, item=i) for n, i in items if i["owner"] and i["due"]),
-        *(step("notice", n, to=p["contact"], people=[p], approver=approver) for n, p in enumerate((p for p in direct if p not in mine), 1)),
-        *([step("handover", 1, to=approver, people=others, mine=mine, unowned=unowned, team=team)] if others or unowned or team else []),
+        *(step("notice", n, to=p["contact"], people=[p], approver=approver) for n, p in enumerate(groups["mine" if alone else "team"], 1)),
+        *([step("handover", 1, to=approver, **groups)] if not alone else []),
     ]
+
+
+def checker(state: dict, item: dict) -> str | None:
+    """이 할 일을 체크하는 사람의 멤버 ID. 담당자가 Slack 을 쓰면 본인이고, 아니면 승인자다."""
+    contact = (state.get("contacts") or {}).get(item["owner"]) or ""
+    return contact if contact.startswith(("U", "W")) else (state.get("approval") or {}).get("approver")
+
+
+def by_care(state: dict, items: list[dict]) -> dict[str, list]:
+    """할 일을 승인자가 챙기는 방법으로 가른다: people(직접 전할 사람) · mine(승인자 자신) · unowned(담당자 없음) · team(자기 DM 에서 체크하는 사람)."""
+    contacts, present = state.get("contacts") or {}, {a["name"] for a in state["meeting"]["attendees"]}
+    approver, groups = (state.get("approval") or {}).get("approver"), {"people": [], "mine": [], "unowned": [i for i in items if not i["owner"]], "team": []}
+    for o in dict.fromkeys(i["owner"] for i in items if i["owner"]):
+        person = {"name": o, "contact": contacts.get(o), "absent": o not in present, "items": [i for i in items if i["owner"] == o]}
+        direct = (person["contact"] or "").startswith(("U", "W"))
+        groups["people" if not direct else "mine" if person["contact"] == approver else "team"].append(person)
+    return groups
+
+
+def revised(run_id: str, state: dict, changes: dict[str, dict]) -> dict:
+    """승인된 초안에, 등록한 뒤 승인자가 고친 것(store.changes)을 겹친 상태. 고친 할 일에는 처음 값(first)과 취소 여부(cancelled)가 붙는다."""
+    #: 취소한 할 일도 목록에서 빼지 않는다. 빼면 뒤의 순서가 당겨져 항목 키가 다른 할 일을 가리킨다.
+    def now(n: int, item: dict) -> dict:
+        change = changes.get(f"{run_id}:task:{n}")
+        if not change:
+            return item
+        return {**item, "owner": change["owner"], "due": change["due"], "cancelled": bool(change["cancelled"]), "first": {"owner": item["owner"], "due": item["due"]}}
+
+    items = [now(n, item) for n, item in enumerate(state["draft"]["action_items"], 1)]
+    return {**state, "draft": {**state["draft"], "action_items": items}}
 
 
 def minutes_key(step: Step) -> str:
@@ -100,15 +122,10 @@ def minutes_key(step: Step) -> str:
     return step.key.split(":")[0] + ":minutes:1"
 
 
-def assigned(step: Step) -> list[dict]:
-    """이 DM 을 받은 사람이 체크하는 할 일 전부."""
-    people = step.data["people"] + step.data.get("mine", [])
-    return [i for p in people for i in p["items"]] + step.data.get("unowned", [])
-
-
 def shown(step: Step) -> list[dict]:
-    """이 DM 에 보이는 할 일 전부. 승인자의 DM 에는 본인이 체크하는 사람들의 일도 진행만 보인다."""
-    return assigned(step) + [i for p in step.data.get("team", []) for i in p["items"]]
+    """이 DM 에 보이는 할 일 전부."""
+    people = [p for group in ("people", "mine", "team") for p in step.data.get(group, [])]
+    return [i for p in people for i in p["items"]] + step.data.get("unowned", []) + step.data.get("cancelled", [])
 
 
 def count(steps: list[Step]) -> dict[str, int]:

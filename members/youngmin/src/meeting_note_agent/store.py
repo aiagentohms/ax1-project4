@@ -102,6 +102,20 @@ CREATE TABLE IF NOT EXISTS reminders (
     place       TEXT,
     sent_at     TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS changes (
+    change_id  INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id     TEXT NOT NULL REFERENCES runs(run_id),
+    item_key   TEXT NOT NULL,
+    user       TEXT NOT NULL,
+    owner      TEXT,
+    due        TEXT,
+    cancelled  INTEGER NOT NULL,
+    was_owner  TEXT,
+    changed_at TEXT NOT NULL,
+    told_at    TEXT,
+    copied_at  TEXT,
+    moved_at   TEXT
+);
 """
 
 _PRESS = {
@@ -349,15 +363,16 @@ class Store:
     #: checks 는 체크를 켜고 끌 때마다 한 줄씩 쌓는다. 고치지 않으므로 누가 언제 켜고 껐는지가 남고, 할 일의 지금 상태는 마지막 줄이다.
     #: copied_at 은 그 줄을 Notion 에 옮긴 시각이다. 비어 있으면 아직 옮기지 못한 것이다.
 
-    def check(self, run_id: str, item_key: str, user: str, done: bool) -> bool:
-        """할 일의 완료를 켜거나 끈다. 이미 그 상태면 적지 않고 False."""
+    def check(self, run_id: str, item_key: str, user: str, done: bool, seen: int = 0) -> bool:
+        """할 일의 완료를 켜거나 끈다. 이미 그 상태거나, seen(마지막으로 본 고침) 뒤에 승인자가 또 고쳤으면 적지 않고 False."""
         #: 지금 상태를 보는 것과 적는 것을 문장 하나로 한다. 두 번 눌러도, 두 요청이 겹쳐도 한 줄만 남는다.
         query = """
             INSERT INTO checks (run_id, item_key, user, done, checked_at) SELECT :run_id, :item_key, :user, :done, :now
             WHERE :done != COALESCE((SELECT done FROM checks WHERE item_key = :item_key ORDER BY check_id DESC LIMIT 1), 0)
+              AND :seen = COALESCE((SELECT MAX(change_id) FROM changes WHERE item_key = :item_key), 0)
         """
         with closing(self._connect()) as db, db:
-            return db.execute(query, {"run_id": run_id, "item_key": item_key, "user": user, "done": int(done), "now": _now()}).rowcount == 1
+            return db.execute(query, {"run_id": run_id, "item_key": item_key, "user": user, "done": int(done), "seen": seen, "now": _now()}).rowcount == 1
 
     def checks(self, run_id: str) -> dict[str, dict]:
         """이 실행의 할 일마다 마지막 체크. 한 번도 누르지 않은 할 일은 없다."""
@@ -428,3 +443,38 @@ class Store:
         with closing(self._connect()) as db:
             rows = db.execute("SELECT * FROM reminders WHERE state != 'failed' ORDER BY reminder_id").fetchall()
         return [{**r, "item_keys": json.loads(r["item_keys"])} for r in map(dict, rows)]
+
+    #: ── 여기부터 등록 뒤 [고치기] 에서 더한 것 ──
+    #: changes 는 승인자가 등록된 할 일을 고칠 때마다 한 줄씩 쌓는다. 한 줄에 고친 뒤의 담당자 · 기한 · 취소가 모두 들어 있어서 마지막 줄이 지금 값이다.
+    #: 승인된 초안(drafts)은 고치지 않는다. 무엇을 승인했고 나중에 무엇이 바뀌었는지가 따로 남는다.
+    #: told_at 은 사람에게 알리기 시작한 시각, copied_at 은 Notion 에, moved_at 은 캘린더에 옮긴 시각이다. 비어 있으면 아직 하지 않은 것이다.
+
+    def change(self, run_id: str, item_key: str, user: str, now: dict, was_owner: str | None, seen: int) -> bool:
+        """할 일을 now(담당자 · 기한 · 취소)로 고친다. 이미 끝난 일이거나, 창을 연 뒤에 누가 또 고쳤으면 적지 않고 False."""
+        #: 완료와 고치기가 엇갈려 와도 먼저 적힌 쪽만 남는다. 보는 것과 적는 것이 문장 하나이고, SQLite 는 쓰는 문장을 하나씩 처리한다.
+        query = """
+            INSERT INTO changes (run_id, item_key, user, owner, due, cancelled, was_owner, changed_at)
+            SELECT :run_id, :item_key, :user, :owner, :due, :cancelled, :was_owner, :now
+            WHERE COALESCE((SELECT done FROM checks WHERE item_key = :item_key ORDER BY check_id DESC LIMIT 1), 0) = 0
+              AND :seen = COALESCE((SELECT MAX(change_id) FROM changes WHERE item_key = :item_key), 0)
+        """
+        values = {"owner": now["owner"], "due": now["due"], "cancelled": int(now["cancelled"]), "was_owner": was_owner, "seen": seen, "now": _now()}
+        with closing(self._connect()) as db, db:
+            return db.execute(query, {"run_id": run_id, "item_key": item_key, "user": user, **values}).rowcount == 1
+
+    def changes(self, run_id: str) -> dict[str, dict]:
+        """이 실행의 할 일마다 마지막으로 고친 값. 고친 적이 없는 할 일은 없다."""
+        with closing(self._connect()) as db:
+            rows = db.execute("SELECT *, MAX(change_id) FROM changes WHERE run_id = ? GROUP BY item_key", (run_id,)).fetchall()
+        return {r["item_key"]: dict(r) for r in rows}
+
+    def pending(self, mark: str) -> list[dict]:
+        """mark(told_at · copied_at · moved_at)가 비어 있는 고침. 오래된 것부터."""
+        #: 칸 이름은 물음표로 넘길 수 없다. 부르는 코드가 정한 이름만 들어오고, 사람이 적은 글은 오지 않는다.
+        with closing(self._connect()) as db:
+            return [dict(r) for r in db.execute(f"SELECT * FROM changes WHERE {mark} IS NULL ORDER BY change_id")]
+
+    def mark(self, change_id: int, mark: str) -> bool:
+        """이 고침의 mark 에 지금 시각을 적는다. 이미 적혀 있으면 False."""
+        with closing(self._connect()) as db, db:
+            return db.execute(f"UPDATE changes SET {mark} = ? WHERE change_id = ? AND {mark} IS NULL", (_now(), change_id)).rowcount == 1

@@ -76,16 +76,21 @@ class NotionTool:
     def tidy(self, run_id: str) -> None:
         pass
 
-    def report(self, page_id: str, done_on: str | None, reporter: str | None) -> None:
-        """할 일 줄의 상태 · 완료일 · 보고자를 고친다. done_on 이 None 이면 다시 연다."""
+    def report(self, page_id: str, item: dict, done_on: str | None, reporter: str | None) -> None:
+        """할 일 줄을 저장소의 지금 값으로 고친다: 상태 · 완료일 · 보고자, 그리고 Slack 에서 고친 적이 있으면 담당자 · 기한."""
         #: 고치기: https://developers.notion.com/reference/patch-page (싣지 않은 속성은 그대로 남는다. Update content 권한)
         #: 비우기: https://developers.notion.com/reference/page-property-values (값의 자리에 null)
-        #: 이 세 칸만 쓴다. 기한이나 담당자는 아직 Slack 에서 고칠 길이 없어, 사람이 Notion 에서 고쳐 둔 것을 되돌리지 않는다 (D-055).
-        self.api.call("PATCH", f"/pages/{page_id}", json={"properties": {
-            "상태": {"select": _option("완료" if done_on else "열림")},
+        status = "취소" if item.get("cancelled") else "완료" if done_on else "열림"
+        properties = {
+            "상태": {"select": _option(status)},
             "완료일": {"date": {"start": done_on} if done_on else None},
             "보고자": {"select": _option(reporter) if done_on and reporter else None},
-        }})
+        }
+        #: 체크만 한 할 일의 담당자와 기한은 싣지 않는다. 사람이 Notion 에서 고쳐 둔 것을 체크 한 번으로 되돌리지 않는다 (D-055).
+        if "first" in item:
+            properties["담당자"] = {"select": _option(item["owner"]) if item["owner"] else None}
+            properties["기한"] = {"date": {"start": item["due"]} if item["due"] else None}
+        self.api.call("PATCH", f"/pages/{page_id}", json={"properties": properties})
 
     def page_url(self, page_id: str) -> str:
         """사람이 열 주소. 캘린더 설명과 Slack 알림에 넣는다."""

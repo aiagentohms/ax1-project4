@@ -341,20 +341,33 @@ def _edit_size(draft: dict) -> int:
 
 def _item_inputs(n: int | str, label: str, item: dict, options: list[dict]) -> list[dict]:
     """할 일 하나의 칸 넷. n 은 초안에서의 순서이고, 더하는 할 일은 "new" 다."""
+    return [
+        _input(f"task:{n}", label, _text(item["task"], multiline=True), optional=n == "new"),
+        *_who_when(n, item, options),
+    ]
+
+
+def _who_when(n: int | str, item: dict, options: list[dict]) -> list[dict]:
+    """담당자와 기한의 칸 셋. 승인 전의 고치기 창과 등록한 뒤의 고치기 창이 함께 쓴다."""
     owner = next((o for o in options if o["value"] == item["owner"]), options[0])
     due = {"type": "datepicker", **({"initial_date": item["due"]} if item["due"] else {})}
     return [
-        _input(f"task:{n}", label, _text(item["task"], multiline=True), optional=n == "new"),
         _input(f"owner:{n}", "담당자", {"type": "static_select", "options": options, "initial_option": owner}),
-        _input(f"other:{n}", "명단에 없는 담당자", {**_text(), "max_length": 75}, "적으면 위에서 고른 사람 대신 이 이름으로 등록하고, 직접 전달 목록에 넣습니다.", optional=True),
+        _input(f"other:{n}", "명단에 없는 담당자", {**_text(), "max_length": 75}, "적으면 위에서 고른 사람 대신 이 이름으로 하고, 직접 전달 목록에 넣습니다.", optional=True),
         _input(f"due:{n}", "기한", due, optional=True),
     ]
 
 
+def _owners(review: dict, *more: str | None) -> list[dict]:
+    """담당자 칸의 선택지: 없음 → 참석자 → 불참 수신자 → more(명단에 없는 지금 담당자)."""
+    names = [a["name"] for a in review["meeting"]["attendees"]] + review.get("absent_recipients", [])
+    names += [n for n in more if n and n not in names]
+    return [{"text": _plain("담당자 없음"), "value": _NOBODY}] + [{"text": _plain(n[:75]), "value": n[:150]} for n in names]
+
+
 def edit_modal(metadata: str, draft: dict, review: dict) -> dict:
     """할 일을 고치거나 빼거나 한 건 더하고, 결정과 미결을 빼는 창."""
-    names = [a["name"] for a in review["meeting"]["attendees"]] + review.get("absent_recipients", [])
-    options = [{"text": _plain("담당자 없음"), "value": _NOBODY}] + [{"text": _plain(n[:75]), "value": n[:150]} for n in names]
+    options = _owners(review)
     firm = {"text": _plain("확정된 일입니다 (끄면 ‘확인 필요’)"), "value": "firm"}
     drop = {"text": _plain("등록하지 않습니다"), "value": "drop"}
     blocks = [_section("고친 내용으로 바로 승인합니다.")]
@@ -373,12 +386,17 @@ def edit_modal(metadata: str, draft: dict, review: dict) -> dict:
 
 
 def _read_item(values: dict, n: int | str, meeting_date: str, errors: dict[str, str]) -> dict:
-    """할 일 하나의 칸들을 읽는다. 기한이 회의한 날보다 앞서면 errors 에 적는다."""
+    """할 일 하나의 칸들을 읽는다."""
+    return {"task": _value(values, f"task:{n}"), **_read_who_when(values, n, meeting_date, errors)}
+
+
+def _read_who_when(values: dict, n: int | str, meeting_date: str, errors: dict[str, str]) -> dict:
+    """담당자와 기한을 읽는다. 기한이 회의한 날보다 앞서면 errors 에 적는다."""
     owner, due = values[f"owner:{n}"]["v"]["selected_option"]["value"], values[f"due:{n}"]["v"]["selected_date"]
     if due and date.fromisoformat(due) < date.fromisoformat(meeting_date):
         errors[f"due:{n}"] = f"회의한 날({meeting_date})보다 앞설 수 없습니다."
     #: 이름을 적었으면 고른 사람보다 앞선다. 명단에 있는 이름을 적었으면 저절로 그 사람이 된다 (사람은 이름으로만 구별한다).
-    return {"task": _value(values, f"task:{n}"), "owner": _value(values, f"other:{n}") or (None if owner == _NOBODY else owner), "due": due}
+    return {"owner": _value(values, f"other:{n}") or (None if owner == _NOBODY else owner), "due": due}
 
 
 def read_edit(values: dict, draft: dict, meeting_date: str) -> tuple[dict, dict[str, str]]:
@@ -415,6 +433,31 @@ def read_edit(values: dict, draft: dict, meeting_date: str) -> tuple[dict, dict[
 # ── 등록한 뒤 ──────────────────────────────────────────
 
 
+def pick_modal(run_id: str, items: list[dict]) -> dict:
+    """등록한 할 일 가운데 고칠 것 하나를 고르는 창."""
+    #: 선택지는 100개까지다 (docs.slack.dev/reference/block-kit/block-elements/select-menu-element).
+    options = [{"text": _plain(_short(("[취소됨] " if i.get("cancelled") else "") + i["task"])), "value": i["key"]} for i in items[:100]]
+    return _modal("pick", "할 일 고치기", "다음", run_id, [_input("item", "고칠 할 일", {"type": "static_select", "options": options}, "끝난 일은 여기에 없습니다. 고치려면 먼저 완료 체크를 끕니다.")])
+
+
+def change_modal(metadata: str, item: dict, review: dict) -> dict:
+    """등록한 할 일 하나의 담당자 · 기한을 바꾸거나 취소하는 창."""
+    cancel = {"text": _plain("이 할 일을 취소합니다"), "value": "cancel"}
+    flags = {"type": "checkboxes", "options": [cancel], **({"initial_options": [cancel]} if item.get("cancelled") else {})}
+    return _modal("change", "할 일 고치기", "저장", metadata, [
+        _rich(_line(_t(item["task"], bold=True))),
+        *_who_when("now", item, _owners(review, item["owner"])),
+        _input("flags", "취소", flags, "하지 않기로 했거나 잘못 등록된 일입니다. 나중에 이 창에서 체크를 끄면 되살아납니다.", optional=True),
+        _foot("저장하면 담당자의 DM · 현황판 · Notion · 캘린더가 함께 바뀌고, 바뀐 사람에게 새 DM 이 갑니다."),
+    ])
+
+
+def read_change(values: dict, meeting_date: str) -> tuple[dict, dict[str, str]]:
+    """고치기 창의 값을 (담당자 · 기한 · 취소, 칸별 오류) 로 읽는다."""
+    errors: dict[str, str] = {}
+    return {**_read_who_when(values, "now", meeting_date, errors), "cancelled": bool(values["flags"]["v"]["selected_options"])}, errors
+
+
 def _by_due(items: list[dict]) -> list[dict]:
     """기한이 빠른 것부터. 기한이 없는 것은 맨 뒤."""
     return sorted(items, key=lambda i: i["due"] or "9999")
@@ -444,7 +487,11 @@ def _is_done(item: dict, checks: dict[str, dict]) -> bool:
 def _box(item: dict, checks: dict[str, dict]) -> dict:
     """할 일 하나의 체크박스. 끝난 일은 켜진 채로, 언제 끝났는지와 함께 보인다."""
     parts = [item["whose"]] if "whose" in item else []
-    parts.append(f"기한 {_day(item['due'])}")
+    #: first 는 승인할 때의 값이다. 고친 할 일에만 있다 (registration.revised).
+    first = item.get("first")
+    if first and item["owner"] and item["owner"] != first["owner"]:
+        parts.append("담당자 바뀜")
+    parts.append(f"기한 {_day(item['due'])}" + (f" (처음 {first['due'] or '없음'})" if first and item["due"] != first["due"] else ""))
     if item["status"] == "확인 필요":
         parts.append("확인 필요")
     done = _is_done(item, checks)
@@ -457,8 +504,9 @@ def _box(item: dict, checks: dict[str, dict]) -> dict:
 
 
 def _boxes(items: list[dict], checks: dict[str, dict], full: bool) -> list[dict]:
-    """할 일마다 체크박스 한 칸과 근거 발화. full 이 아니면 근거를 빼고 한 블록에 여럿 담는다."""
-    blocks = []
+    """할 일마다 체크박스 한 칸과 근거 발화. full 이 아니면 근거를 빼고 한 블록에 여럿 담는다. 이제 이 사람의 일이 아닌 것(gone)은 맨 아래에 줄을 그어 보인다."""
+    blocks, gone = [], [i for i in items if "gone" in i]
+    items = _mine(items)
     #: 메시지를 고칠 때는 block_id 를 새로 써야 한다 (docs.slack.dev/reference/block-kit/blocks/actions-block).
     #: 그대로 두면 화면에 남은 옛 체크가 계속 보일 수 있다. 그래서 이 회의에서 마지막으로 누른 체크의 번호를 붙인다.
     last = max((c["check_id"] for c in checks.values()), default=0)
@@ -470,7 +518,16 @@ def _boxes(items: list[dict], checks: dict[str, dict], full: bool) -> list[dict]
             quote = [{"type": "rich_text_preformatted", "elements": [_t(item["evidence"][:200])]}] if item["evidence"] and not _is_done(item, checks) else []
             if whole or quote:
                 blocks.append(_rich(*whole, *quote))
-    return blocks
+    return blocks + ([_struck(gone)] if gone else [])
+
+
+def _mine(items: list[dict]) -> list[dict]:
+    """받는 사람이 지금 체크하는 일만."""
+    return [i for i in items if "gone" not in i]
+
+
+def _struck(items: list[dict]) -> dict:
+    return _rich(_list([_line(_t(_short(i["task"]), strike=True), _t(f" · {i['gone']}")) for i in items]))
 
 
 def _chunks(rows: list, size: int) -> list[list]:
@@ -481,6 +538,13 @@ def _fit(draw: Callable[[bool], list[dict]]) -> list[dict]:
     """근거까지 그려 보고, 메시지 하나에 담기지 않으면 근거를 뺀다."""
     blocks = draw(True)
     return blocks if len(blocks) <= MAX_MESSAGE_BLOCKS else draw(False)
+
+
+def _changer(run_id: str, items: list[dict], checks: dict[str, dict]) -> list[dict]:
+    """승인자의 DM 맨 아래에 붙는 [고치기]. 고칠 수 있는 일이 하나도 없으면 붙이지 않는다."""
+    if all(_is_done(i, checks) for i in items):
+        return []
+    return [{**_section("담당자나 기한을 바꾸거나 할 일을 취소할 수 있습니다."), "accessory": _button("open_change", "고치기", run_id)}]
 
 
 def _so_far(items: list[dict], checks: dict[str, dict]) -> str:
@@ -494,18 +558,21 @@ _HOW = "끝난 일은 체크해 주세요. 잘못 눌렀으면 체크를 끄면 
 def notice_message(data: dict, link: str, checks: dict[str, dict]) -> tuple[str, list[dict]]:
     """담당자에게 가는 DM: 내 할 일. (알림 창에 뜨는 글, 블록) 을 돌려준다. checks 는 할 일마다 마지막 체크다 (store.checks)."""
     [person] = data["people"]
-    items = _by_due(person["items"])
+    every = _by_due(person["items"])
+    items = _mine(every)
     left = [i for i in items if not _is_done(i, checks)]
     text = f"{esc(data['meeting']['title'])}: 맡은 일이 {len(items)}건 있습니다."
-    summary = f"*가장 빠른 기한*: {_day(left[0]['due'])}" if left else "*모두 끝냈습니다.*"
+    summary = f"*가장 빠른 기한*: {_day(left[0]['due'])}" if left else "*모두 끝냈습니다.*" if items else "*지금 맡은 일이 없습니다.*"
     summary += _so_far(items, checks) + ("\n회의에 참석하지 않았지만 배정된 일입니다." if person["absent"] else "")
     top = _dm_top(f"내 할 일 {len(items)}건", data, link, summary)
     foot = _foot(f"{_HOW}\n<@{data['approver']}> 님이 승인했습니다. 틀린 것이 있으면 알려 주세요. 이 DM 의 답장은 봇이 읽지 않습니다.")
-    return text, _fit(lambda full: [*top, *_boxes(items, checks, full), foot])
+    #: 승인자가 맡은 일만 있는 회의는 이 DM 한 통이 전부라 [고치기] 도 여기에 둔다.
+    change = _changer(every[0]["key"].split(":")[0], every, checks) if person["contact"] == data["approver"] else []
+    return text, _fit(lambda full: [*top, *_boxes(every, checks, full), *change, foot])
 
 
 def handover_message(data: dict, link: str, checks: dict[str, dict]) -> tuple[str, list[dict]]:
-    """승인자에게 가는 DM: 승인한 뒤에 할 일. 내가 맡은 일 → 직접 전할 사람 → 담당자를 정할 일 → 본인이 체크하는 사람의 진행. 없는 칸은 적지 않는다."""
+    """승인자에게 가는 DM: 승인한 뒤에 할 일. 내가 맡은 일 → 직접 전할 사람 → 담당자를 정할 일 → 본인이 체크하는 사람의 진행 → 취소한 일. 없는 칸은 적지 않는다."""
     mine, unowned = _by_due([i for p in data["mine"] for i in p["items"]]), _by_due(data["unowned"])
     #: 급한 사람부터 전하도록 가장 빠른 기한의 순서로 놓는다.
     people = sorted(data["people"], key=lambda p: _by_due(p["items"])[0]["due"] or "9999")
@@ -530,7 +597,7 @@ def handover_message(data: dict, link: str, checks: dict[str, dict]) -> tuple[st
         head = f"`{esc(p['name']).replace('`', chr(39))}` · {len(p['items'])}건 가운데 {len(p['items']) - len(left)}건 완료"
         if when := data.get("nudged", {}).get(p["contact"]):
             head += f" · {when[5:16].replace('T', ' ')} 에 다시 알림"
-        rows = [f"• {esc(_short(i['task']))} · 기한 {_day(i['due'])}" for i in left[:MAX_LEFT]] + ([f"• 외 {len(left) - MAX_LEFT}건"] if len(left) > MAX_LEFT else [])
+        rows = [f"• {esc(_short(i['task']))} · 기한 {_day(i['due'])}{' (바뀜)' if 'first' in i else ''}" for i in left[:MAX_LEFT]] + ([f"• 외 {len(left) - MAX_LEFT}건"] if len(left) > MAX_LEFT else [])
         block = _section("\n".join([head, *rows]))
         if not left:
             return block
@@ -549,21 +616,25 @@ def handover_message(data: dict, link: str, checks: dict[str, dict]) -> tuple[st
         parts.append((f"🙋 담당자를 정해 주세요 {len(unowned)}건", "\n맡은 사람이 없어 아무에게도 알리지 않았습니다.", lambda full: _boxes(unowned, checks, full)))
     if team:
         parts.append((f"👀 팀 진행 확인 {len(team)}명", "\n각자 받은 DM 에서 체크하고, 체크하면 여기에 나타납니다.", follow))
+    if cancelled := [{**i, "gone": f"담당자 {i['owner'] or '없음'}"} for i in data.get("cancelled", [])]:
+        parts.append((f"🚫 취소한 일 {len(cancelled)}건", "", lambda full: [_struck(cancelled)]))
+    change = _changer((everything + cancelled)[0]["key"].split(":")[0], everything + cancelled, checks)
     text = f"{esc(data['meeting']['title'])}: 승인한 뒤 할 일이 있습니다."
     top = _dm_top("승인한 뒤 할 일", data, link, " · ".join(title for title, _, _ in parts) + _so_far(everything, checks))
     foot = _foot(f"{_HOW if to_check else ''} 이 메시지는 승인자에게만 갑니다.".strip())
 
     def draw(full: bool) -> list[dict]:
         blocks = [b for title, note, body in parts for b in (_section(f"*{title}*{note}"), *body(full), {"type": "divider"})]
-        return [*top, *blocks[:-1], foot]
+        return [*top, *blocks[:-1], *change, foot]
 
     return text, _fit(draw)
 
 
 def reminder_message(data: dict, links: list[str], checks: dict[str, dict]) -> tuple[str, list[dict]]:
     """열린 일을 다시 알리는 DM. 체크박스는 처음 DM 의 것과 같은 할 일을 가리켜서 어느 쪽에서 체크해도 된다."""
-    left = [i for g in data["meetings"] for i in g["items"] if not _is_done(i, checks)]
-    why = f"<@{data['asked_by']}> 님이 다시 알렸습니다." if data["asked_by"] else f"알린 지 {data['days']}일이 지나 다시 보냅니다. 오래된 메시지는 Slack 에서 보이지 않게 될 수 있습니다."
+    mine = [i for g in data["meetings"] for i in _mine(g["items"])]
+    left = [i for i in mine if not _is_done(i, checks)]
+    why = f"<@{data['asked_by']}> 님이 {'할 일을 고쳤습니다' if data.get('changed') else '다시 알렸습니다'}." if data["asked_by"] else f"알린 지 {data['days']}일이 지나 다시 보냅니다. 오래된 메시지는 Slack 에서 보이지 않게 될 수 있습니다."
 
     def draw(full: bool) -> list[dict]:
         groups = [
@@ -572,10 +643,10 @@ def reminder_message(data: dict, links: list[str], checks: dict[str, dict]) -> t
         ]
         return [b for group in groups for b in group]
 
-    title = f"아직 열려 있는 일 {len(left)}건" if left else "모두 끝냈습니다"
+    title = "할 일이 바뀌었습니다" if data.get("changed") else f"아직 열려 있는 일 {len(left)}건" if left else "모두 끝냈습니다" if mine else "지금 맡은 일이 없습니다"
     top = [{"type": "header", "text": _plain(title)}, _section(why), {"type": "divider"}]
-    foot = _foot(f"{_HOW} 전에 받은 메시지에서 체크해도 됩니다. 이 DM 의 답장은 봇이 읽지 않습니다.")
-    return f"아직 열려 있는 일이 {len(left)}건 있습니다.", _fit(lambda full: [*top, *draw(full), foot])
+    foot = _foot((f"{_HOW} 전에 받은 메시지에서 체크해도 됩니다. " if mine else "") + "이 DM 의 답장은 봇이 읽지 않습니다.")
+    return "할 일이 바뀌었습니다." if data.get("changed") else f"아직 열려 있는 일이 {len(left)}건 있습니다.", _fit(lambda full: [*top, *draw(full), foot])
 
 
 def _remains(remains: list[tuple[str, str | None]], link_of: Callable[[str], str | None]) -> str:

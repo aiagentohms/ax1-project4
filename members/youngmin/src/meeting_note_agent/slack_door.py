@@ -58,7 +58,8 @@ _REFUSED = {
 #: 할 일의 체크를 받아들이지 않은 까닭.
 _NOT_CHECKED = {
     "gone": "이 할 일의 기록이 없어 체크를 저장하지 않았습니다. 등록이 취소됐거나 다른 봇이 보낸 메시지입니다.",
-    "denied": "이 할 일을 체크할 수 있는 사람이 아닙니다. 바뀐 것은 없습니다.",
+    "denied": "이 할 일을 체크할 수 있는 사람이 아닙니다. 담당자가 바뀌었을 수 있습니다. 바뀐 것은 없습니다.",
+    "cancelled": "취소된 할 일이라 체크를 저장하지 않았습니다. 하지 않으셔도 됩니다.",
     "error": "체크를 저장하지 못했습니다. 잠시 뒤에 체크를 원래대로 돌렸다가 다시 눌러 주세요.",
 }
 
@@ -72,6 +73,17 @@ _NOT_NUDGED = {
     "failed": "Slack 이 받지 않아 알리지 못했습니다. 직접 전해 주세요.",
     "unsure": "알림이 갔는지 확인하지 못했습니다. 두 번 가지 않게 다시 보내지 않습니다. 직접 확인해 주세요.",
     "error": "다시 알리지 못했습니다. 잠시 뒤에 다시 눌러 주세요.",
+}
+
+
+#: [고치기] 를 하지 못한 까닭. 했으면 말하지 않는다. 누른 DM 이 고친 대로 바뀐다.
+_NOT_CHANGED = {
+    "gone": "이 회의의 등록 기록이 없어 고칠 수 없습니다. 등록이 취소됐거나 다른 봇이 보낸 메시지입니다.",
+    "denied": "이 회의의 승인자만 고칠 수 있습니다. 바뀐 것은 없습니다.",
+    "finished": "이미 끝난 일이라 고치지 않았습니다. 고치려면 먼저 완료 체크를 끕니다.",
+    "stale": "창을 열어 둔 사이에 이 할 일이 바뀌어 저장하지 않았습니다. [고치기] 를 다시 눌러 지금 내용을 확인해 주세요.",
+    "untold": "고친 내용은 저장했지만 바뀐 사람에게 알림이 갔는지 확인하지 못했습니다. 직접 전해 주세요.",
+    "error": "고치기를 끝내지 못했습니다. [고치기] 를 다시 눌러 지금 내용을 확인해 주세요.",
 }
 
 
@@ -118,9 +130,12 @@ class SlackDoor:
         #: 할 일마다 action_id 가 다르다 (done:항목 키). 앞부분이 같은 것을 모두 한 함수가 받는다.
         app.action(re.compile("^done:"))(self.on_done)
         app.action("nudge")(self.on_nudge)
+        app.action("open_change")(self.on_open_change)
         app.view("accept")(self.on_accept)
         app.view("edit")(self.on_edit)
         app.view("reject")(self.on_reject)
+        app.view("pick")(self.on_pick)
+        app.view("change")(self.on_change)
 
     # ── 올리기와 접수 ──────────────────────────────────
 
@@ -280,6 +295,32 @@ class SlackDoor:
         """승인자가 자기 DM 에서 [다시 알리기] 를 눌렀다."""
         ack()
         self._follow(body, _NOT_NUDGED, self.followup.nudge, action["value"], body["user"]["id"])
+
+    def on_open_change(self, ack, body, action) -> None:
+        """승인자가 자기 DM 에서 [고치기] 를 눌렀다. 고칠 할 일을 고르는 창을 연다."""
+        ack()
+        self._follow(body, _NOT_CHANGED, self._open_change, body, action["value"])
+
+    def _open_change(self, body: dict, run_id: str) -> str | None:
+        items = self.followup.changeable(run_id, body["user"]["id"])
+        if isinstance(items, str):
+            return items
+        self.client.views_open(trigger_id=body["trigger_id"], view=view.pick_modal(run_id, items))
+
+    def on_pick(self, ack, body) -> None:
+        """고칠 할 일을 골랐다. 같은 창을 그 할 일의 내용으로 바꾼다."""
+        key = body["view"]["state"]["values"]["item"]["v"]["selected_option"]["value"]
+        #: https://docs.slack.dev/surfaces/modals — 제출에 대한 답으로 update 를 주면 창이 닫히지 않고 다음 화면이 된다.
+        ack(response_action="update", view=view.change_modal(*self.followup.to_change(key)))
+
+    def on_change(self, ack, body) -> None:
+        """고친 담당자 · 기한 · 취소를 저장한다."""
+        metadata = body["view"]["private_metadata"]
+        now, errors = view.read_change(body["view"]["state"]["values"], self.service.review(metadata.split(":")[0])["meeting"]["date"])
+        if errors:
+            return ack(response_action="errors", errors=errors)
+        ack()
+        self._follow(body, _NOT_CHANGED, self.followup.change, metadata, body["user"]["id"], now)
 
     def _follow(self, body: dict, texts: dict[str, str], do, *args) -> None:
         """등록한 뒤의 누름 하나를 처리하고, 하지 못했으면 누른 사람에게 DM 으로 까닭을 말한다."""
