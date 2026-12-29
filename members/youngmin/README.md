@@ -15,6 +15,8 @@
 | 헷갈리는 말 | [docs/GLOSSARY.md](docs/GLOSSARY.md) |
 | Slack 앱을 만들고 켜는 법 | [docs/SLACK.md](docs/SLACK.md) |
 | 등록할 Notion · Google 을 준비하는 법 | [docs/ACCOUNTS.md](docs/ACCOUNTS.md) |
+| 멈췄거나 되돌리지 못했을 때 사람이 할 일 | [docs/runbook.md](docs/runbook.md) |
+| 돌려 본 결과와 지표, 어디까지 쓸 수 있나 | [report.md](report.md) |
 
 팀 공통 규칙은 저장소 루트의 [CONVENTION.md](../../CONVENTION.md) 와 [AGENTS.md](../../AGENTS.md), 채점 기준은 [평가셋 README](../../shared/eval-set/README.md) 에 있습니다.
 
@@ -45,12 +47,16 @@ uv run --project members/youngmin python -m meeting_note_agent.approval_run reco
 uv run --project members/youngmin python -m meeting_note_agent.audit                                           # 마지막 실행의 감사 기록 보기 (읽기만 한다)
 uv run --project members/youngmin python -m meeting_note_agent.audit <실행ID> --dry                             # 실행을 골라서. --dry 는 연습의 기록
 
+uv run --project members/youngmin python -m meeting_note_agent.hide                                            # 등록한 회의 목록. 지운 회의를 현황에서 빼기 (docs/SLACK.md 5절)
+uv run --project members/youngmin python -m meeting_note_agent.hide --before "2026-12-29 15:00"                # 이 시각 전에 접수한 회의를 모두 빼기. 되돌리기는 --undo <실행ID>
+
 uv run --project members/youngmin python -m meeting_note_agent.scenario_run T3                                 # 발제 시험. T3 은 가짜 LLM 이라 계정이 필요 없다
 uv run --project members/youngmin python -m meeting_note_agent.scenario_run T7                                 # T1 · T2 · T6 · T7 · T8 은 실제로 쓴다 (먼저 docs/ACCOUNTS.md 5절)
 
 uv run --project members/youngmin python -m meeting_note_agent.stt_run 녹음.m4a --names 배수현,노아름            # 녹음 하나 받아쓰기 (실제 호출, 먼저 docs/ACCOUNTS.md 6절)
 
 bash members/youngmin/scripts/verify.sh                                                # 올리기 전 확인 (API 호출 없음)
+python3 members/youngmin/scoring/score.py ai1 ai2                                      # 27회의 점수와 판정이 갈린 것 (API 호출 없음)
 ```
 
 - 결과는 `results/youngmin/<회의ID>_transcript_r<회차>.json` 에 씁니다. 녹음부터 돌리면 `<회의ID>_audio_r<회차>.json` 이고, 이름을 붙인 전사본 `<회의ID>_audio_r<회차>.transcript.txt` 가 옆에 생깁니다. 연습용(P1 ~ P3)은 `results/youngmin/practice/` 아래입니다.
@@ -165,6 +171,7 @@ flowchart TB
 - 사람별 캘린더의 공유. 사람이 손으로 합니다 (D-045)
 - 결정 · 할 일 · 미결을 합쳐 90건 남짓을 넘는 회의의 등록. 쓰기 전에 거절합니다
 - 성공한 등록을 통째로 취소하는 것. 만들지 않습니다 (D-023)
+- 사람이 정리를 끝낸 `MANUAL_REQUIRED` 회의를 풀어 주는 명령. 같은 파일은 계속 막힙니다 ([docs/runbook.md](docs/runbook.md) 4-5)
 - 현황판의 할 일에서 그 DM 이나 Notion 으로 바로 가는 링크
 - 등록한 뒤에 할 일의 내용(글)을 고치거나 할 일을 더하는 것. [고치기] 는 담당자 · 기한 · 취소만 바꿉니다 (D-058)
 - 체크를 끄는 것과 [다시 알리기], [고치기] 가 실제 Slack · Notion · Google 에서 도는지. 가짜 서버로만 시험했습니다 ([docs/ACCOUNTS.md](docs/ACCOUNTS.md) 4절 16번, 18 ~ 27번)
@@ -175,10 +182,10 @@ flowchart TB
 - 실제 Slack 에서 아직 확인하지 못한 것 (봇을 끈 동안 올린 파일, 채널에 있는 사람의 `@` 등): [docs/SLACK.md](docs/SLACK.md) 4절
 - 승인 화면에서 빠진 할 일을 두 건 이상 더하거나, 규칙 검사가 뺀 결정을 되살리는 것
 - 접수 창의 [▶ 듣기] 와 스레드의 소리 파일이 실제 Slack 에서 재생되는지. 앱에 `files:write` 권한을 더해 다시 설치해야 합니다 ([docs/SLACK.md](docs/SLACK.md) 1절 4번, 4절 30 ~ 32번)
-- 녹음부터 돌리는 `audio` 방식의 정확도. 합성 녹음 P1 · P2 로 한 번씩 실제로 돌렸고, 두 번 다 할 일 하나의 담당자가 틀렸습니다. 그 뒤에 고친 이름 붙이기 프롬프트로는 아직 돌리지 않았습니다 (D-069). 사람이 읽은 녹음은 아직 없습니다 ([docs/ACCOUNTS.md](docs/ACCOUNTS.md) 6절)
-- 최종용 27회의 채점과 보고서. 프롬프트는 연습용 P1 · P2 로 고친 뒤 `8c69deb` 에서 고정했습니다 (D-037)
+- 녹음부터 돌리는 `audio` 방식의 정확도. 합성 녹음 P1 · P2 로 두 번씩 실제로 돌렸습니다. 이름 붙이기 프롬프트를 고친 뒤 P1 의 담당자는 맞았고, P2 는 전사 서비스가 두 사람을 한 화자로 묶어 하나가 여전히 틀립니다 (D-069, [report.md](report.md) 5-3). 사람이 읽은 녹음은 아직 없습니다 ([docs/ACCOUNTS.md](docs/ACCOUNTS.md) 6절)
+- 최종용 27회의 점수를 두 사람이 확인하는 것. 지금 점수는 AI 둘의 예비 채점입니다 ([report.md](report.md) 5절). 프롬프트는 연습용 P1 · P2 로 고친 뒤 `8c69deb` 에서 고정했습니다 (D-037)
 
 ## 코드 읽는 순서
 
-`src/meeting_note_agent/` 는 이 순서로 읽습니다: `config` → `transcript` → `schemas` → `prompt` → `usage` → `llm` → `rules` → `graph` → `eval_run`, 이어서 `store` → `approval` → `approval_run`, 그다음 `people` → `slack_view` → `slack_door`, 그리고 `registration` (이어서 `store` 의 맨 아래와 `graph` 의 등록 노드), 마지막으로 `web` → `notion` → `gcal` → `gdrive` → `slack_notice` → `google_login`. 되돌리기는 `registration` 의 `compensate` → `graph` → `notion` · `gcal` 의 `remove` 와 `tidy` → `slack_view` 의 `closing` 순서로 읽습니다. 감사 기록은 `audit` → `store` 의 `note` → `registration` 의 `audited` → `approval` 순서로 읽습니다. 시나리오 실행기는 `scenario_run` 하나이고, 함께 쓰는 켜기 함수 셋이 `slack_door` 의 맨 아래에 있습니다. 완료 체크는 `slack_door` 의 `on_done` → `followup` → `store` 의 `check` → `slack_view` 의 `_box` 와 `_boxes` → `notion` 의 `report` 순서로 읽습니다. 현황판은 `board` → `slack_notice` 의 캔버스 함수 셋 → `followup` 의 `show` → `slack_door` 의 `announce` 와 `main` 순서로 읽습니다. 팀 진행 확인과 다시 알리기는 `registration` 의 `build_plan` 과 `shown` → `slack_view` 의 `handover_message` 와 `reminder_message` → `slack_door` 의 `on_nudge` 와 `keep` → `followup` 의 `nudge` 와 `renew` → `store` 의 `begin_reminder` 순서로 읽습니다. 등록 뒤 고치기는 `slack_door` 의 `on_open_change` · `on_pick` · `on_change` → `slack_view` 의 `change_modal` → `followup` 의 `change` · `_tell` · `catch_up` · `_move` → `store` 의 맨 아래 → `registration` 의 `revised` · `checker` · `by_care` 순서로 읽습니다. 받아쓰기는 `stt` → `rtzr` → `stt_run` 순서로 읽습니다. 녹음부터 돌리는 평가는 `eval_run` 의 `hear` → `naming` → `llm` 의 `ask` → `usage` 의 `stt_row` 순서로 읽습니다. Slack 에서 녹음을 받는 길은 `recorder` → `store` 의 맨 아래 → `slack_view` 의 `recording_message` → `slack_door` 의 `_take_recording` · `on_transcribe` · `_heard` · `open_recorder` 순서로 읽습니다. Drive 의 회의별 폴더는 `papers` → `gdrive` → `web` 의 `call` → `approval` 의 `_archive` 와 `file_papers` 순서로 읽습니다. 기다리는 동안 움직이는 줄은 `slack_view` 의 `live` 와 `_where` → `slack_door` 의 `_alive` · `_show_work` · `_live` → `registration` 의 `progress` 순서로 읽습니다. 채널에 올리는 회의록은 `slack_view` 의 `minutes_message` → `slack_door` 의 `_share` 와 `_post_minutes` 순서로 읽습니다. 홈 탭은 `board` 의 `by_person` 과 `people` → `slack_view` 의 `home` → `slack_door` 의 `on_home` · `on_urge` · `_draw_home` → `followup` 의 `to_urge` · `urge` · `told_today` 순서로 읽습니다.
+`src/meeting_note_agent/` 는 이 순서로 읽습니다: `config` → `transcript` → `schemas` → `prompt` → `usage` → `llm` → `rules` → `graph` → `eval_run`, 이어서 `store` → `approval` → `approval_run`, 그다음 `people` → `slack_view` → `slack_door`, 그리고 `registration` (이어서 `store` 의 맨 아래와 `graph` 의 등록 노드), 마지막으로 `web` → `notion` → `gcal` → `gdrive` → `slack_notice` → `google_login`. 되돌리기는 `registration` 의 `compensate` → `graph` → `notion` · `gcal` 의 `remove` 와 `tidy` → `slack_view` 의 `closing` 순서로 읽습니다. 감사 기록은 `audit` → `store` 의 `note` → `registration` 의 `audited` → `approval` 순서로 읽습니다. 시나리오 실행기는 `scenario_run` 하나이고, 함께 쓰는 켜기 함수 셋이 `slack_door` 의 맨 아래에 있습니다. 완료 체크는 `slack_door` 의 `on_done` → `followup` → `store` 의 `check` → `slack_view` 의 `_box` 와 `_boxes` → `notion` 의 `report` 순서로 읽습니다. 현황판은 `board` → `slack_notice` 의 캔버스 함수 셋 → `followup` 의 `show` → `slack_door` 의 `announce` 와 `main` 순서로 읽습니다. 팀 진행 확인과 다시 알리기는 `registration` 의 `build_plan` 과 `shown` → `slack_view` 의 `handover_message` 와 `reminder_message` → `slack_door` 의 `on_nudge` 와 `keep` → `followup` 의 `nudge` 와 `renew` → `store` 의 `begin_reminder` 순서로 읽습니다. 등록 뒤 고치기는 `slack_door` 의 `on_open_change` · `on_pick` · `on_change` → `slack_view` 의 `change_modal` → `followup` 의 `change` · `_tell` · `catch_up` · `_move` → `store` 의 맨 아래 → `registration` 의 `revised` · `checker` · `by_care` 순서로 읽습니다. 받아쓰기는 `stt` → `rtzr` → `stt_run` 순서로 읽습니다. 녹음부터 돌리는 평가는 `eval_run` 의 `hear` → `naming` → `llm` 의 `ask` → `usage` 의 `stt_row` 순서로 읽습니다. Slack 에서 녹음을 받는 길은 `recorder` → `store` 의 맨 아래 → `slack_view` 의 `recording_message` → `slack_door` 의 `_take_recording` · `on_transcribe` · `_heard` · `open_recorder` 순서로 읽습니다. Drive 의 회의별 폴더는 `papers` → `gdrive` → `web` 의 `call` → `approval` 의 `_archive` 와 `file_papers` 순서로 읽습니다. 기다리는 동안 움직이는 줄은 `slack_view` 의 `live` 와 `_where` → `slack_door` 의 `_alive` · `_show_work` · `_live` → `registration` 의 `progress` 순서로 읽습니다. 채널에 올리는 회의록은 `slack_view` 의 `minutes_message` → `slack_door` 의 `_share` 와 `_post_minutes` 순서로 읽습니다. 홈 탭은 `board` 의 `by_person` 과 `people` → `slack_view` 의 `home` → `slack_door` 의 `on_home` · `on_urge` · `_draw_home` → `followup` 의 `to_urge` · `urge` · `told_today` 순서로 읽습니다. 지운 회의를 현황에서 빼는 길은 `hide` → `store` 의 `hide` 와 `runs_in` → `followup` 의 `_ids` 순서로 읽습니다.
 `#:` 로 시작하는 줄은 읽고 지우는 학습 주석입니다.

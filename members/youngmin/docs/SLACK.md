@@ -115,6 +115,28 @@ uv run --project members/youngmin python -m meeting_note_agent.slack_door --dry
 
 **2026-12-29 에 확인한 것**: 1번의 앞부분. 무료 워크스페이스에서 캔버스가 만들어졌다 (저장소에 캔버스 ID 가 적혔다). 등록하고 체크할 때의 갱신은 열한 번 모두 성공했다 (감사 기록). 그 뒤에 모양을 D-064 와 D-067 로 바꿨고, **새 모양은 실제 Slack 에서 보지 않았다.** 2 ~ 8번은 아직이다.
 
+### 지운 회의를 현황에서 빼기
+
+Notion 이나 Slack 에서 회의를 지워도 봇은 모른다. 봇은 자기 저장소를 보고 현황판을 그리기 때문이다 (D-007). 지운 뒤에 아래를 한다 (D-074).
+
+```bash
+uv run --project members/youngmin python -m meeting_note_agent.hide                                # 등록한 회의의 목록
+uv run --project members/youngmin python -m meeting_note_agent.hide --before "2026-12-29 15:00"    # 이 시각 전에 접수한 회의를 모두 뺀다
+uv run --project members/youngmin python -m meeting_note_agent.hide <실행ID>                       # 하나만 뺀다
+uv run --project members/youngmin python -m meeting_note_agent.hide --undo <실행ID>                # 되돌린다
+bash members/youngmin/scripts/bot.sh restart                                                       # 현황판을 새로 그린다
+```
+
+- 빠지는 곳: 현황판, 홈 탭, 새로 가는 알림. 옛 DM 의 체크와 버튼을 눌러도 아무것도 바뀌지 않고 까닭을 알려 준다
+- 남는 것: 저장소의 기록, 감사 기록, 전에 등록한 이름의 목록. 캘린더 일정과 Drive 폴더는 그대로이므로 필요하면 직접 지운다
+- 승인을 기다리는 회의는 빠지지 않는다. Slack 에서 [거절] 을 누른다
+- 뺀 회의의 파일을 다시 올리면 여전히 "이미 등록됐습니다" 로 막힌다
+
+| # | 해 볼 것 | 기대하는 것 | 다르면 |
+|---|---|---|---|
+| 1 | `--before` 로 빼고 봇을 다시 켠다 | 현황판과 홈 탭에 그 뒤에 접수한 회의만 있고, 두 화면의 수가 같다 | `hide` 의 목록에서 `뺌` 인지 본다 |
+| 2 | 뺀 회의의 옛 DM 에서 할 일을 체크한다 | "현황에서 뺀 회의이거나" 라는 안내가 보이고 현황판은 그대로다 | AI 에게 알린다 |
+
 ## 6. 홈 탭 (승인자가 사람별 현황을 보고 알리는 곳)
 
 캔버스에는 버튼을 둘 수 없다. 그래서 같은 사람별 현황에 버튼을 단 화면을 봇의 **홈 탭**에 둔다 (D-067). 실제로 등록하는 봇(`--dry` 없이)에만 내용이 있다.
