@@ -55,7 +55,7 @@ def world(tmp_path, monkeypatch):
 
 def test_approver_sees_everyone_and_tells_one_person_with_one_press(world):
     text, buttons = world.home()
-    assert "전체 *3건 중 0건 완료* (0%)\n⬜⬜⬜" in text and f"`홍나래` <@{MEMBER}> · *1건 중 0건 완료* (0%)\n⬜\n⬜ 견적 받기 · 기한 2027-03-02 (화)" in text and "02-23 14:00 에 읽은 현황" in text
+    assert "전체 *3건 중 0건 완료*\n⬜⬜⬜ 0%" in text and f"`홍나래` <@{MEMBER}> · *1건 중 0건 완료*\n⬜ 0%\n• 견적 받기 · 기한 2027-03-02 (화)" in text and "02-23 14:00 에 읽은 현황" in text
     #: 봇이 알릴 수 없는 사람에게는 버튼 대신 어떻게 할지가 보인다.
     assert buttons == {"all": "모두에게 알리기 (1명)", MEMBER: "알리기"}
     assert "`구본혁` · 외부 · *1건 중 0건 완료*" in text and text.count("직접 전해 주세요") == 1 and "담당자 없음 · *1건 중 0건 완료*" in text and "담당자를 정해 주세요" in text
@@ -88,10 +88,10 @@ def test_everyone_gets_one_message_for_all_meetings(world):
 def test_numbers_are_the_same_as_the_board(world):
     world.press(world.box(MEMBER), MEMBER)
     text, buttons = world.home()
-    assert "전체 *3건 중 1건 완료* (33%)\n🟩⬜⬜" in text and f"<@{MEMBER}> · *1건 중 1건 완료* (100%)\n🟩\n✅ 모두 끝냈습니다." in text and buttons == {}
+    assert "전체 *3건 중 1건 완료*\n🟩⬜⬜ 33%" in text and f"<@{MEMBER}> · *1건 중 1건 완료*\n🟩 100%\n✅ 모두 끝냈습니다." in text and buttons == {}
     assert "|**홍나래**|1건 중 **1건**|🟩 100%|" in world.dm.canvas and "현황 · 33% 완료" in world.dm.canvas
     world.now += test_nudge.timedelta(days=2)
-    assert "(33%) · 기한 지남 1건\n🟩⬜🟥" in world.home()[0] and "🟥 설문 올리기 · 기한 2027-02-24 (수)" in world.seen()[0]
+    assert "* · 기한 지남 1건\n🟩⬜🟥 33%" in world.home()[0] and "• 설문 올리기 · 기한 2027-02-24 (수) · *지남*" in world.seen()[0]
 
 
 def test_one_task_is_told_once_a_day_from_either_screen(world):
@@ -256,7 +256,7 @@ def test_the_three_most_urgent_tasks_are_listed():
         [mine] = [b["text"]["text"] for b in view.home(people, {}, {}, BOSS, "03-01 09:30") if b["type"] == "section" and b["text"]["text"].startswith(f"`홍나래` <@{MEMBER}>")]
         return mine.split("\n")[2:-1]
 
-    assert rows(*tasks) == ["🟥 지난 일 · 기한 2027-02-01 (월)", "⬜ 이번 주 일 · 기한 2027-03-05 (금)", "⬜ 나중에 할 일 · 기한 2027-04-01 (목)", "외 1건"]
+    assert rows(*tasks) == ["• 지난 일 · 기한 2027-02-01 (월) · *지남*", "• 이번 주 일 · 기한 2027-03-05 (금)", "• 나중에 할 일 · 기한 2027-04-01 (목)", "외 1건"]
     #: 꼭 셋이면 "외 0건" 이라고 적지 않는다.
     assert len(rows(*tasks[:3])) == 3 and "외" not in str(rows(*tasks[:3]))
 
@@ -276,7 +276,7 @@ def test_big_teams_fit_and_nobody_is_called():
     assert sum("건 완료*" in t for t in texts) == view.MAX_HOME + 1
     #: 급한 셋만 보이고 나머지는 수로 적는다. 네모가 너무 많으면 수만 남는다.
     [mine] = [t for t in texts if t.startswith(f"`홍나래` <@{MEMBER}>")]
-    assert mine.count("⬜") == 3 and "외 87건" in mine and "*90건 중 0건 완료*" in mine
+    assert mine.count("• ") == 3 and "⬜" not in mine and "외 87건" in mine and "*90건 중 0건 완료*" in mine
 
 
 def test_an_empty_home_says_so():

@@ -1001,11 +1001,13 @@ def percent(squares: str) -> int:
 
 
 def _progress(squares: str) -> str:
-    """현황 한 줄과 그 아래의 네모."""
+    """현황 한 줄과, 그 아래에 네모와 완료율."""
     late = squares.count(LATE)
-    line = f"*{len(squares)}건 중 {squares.count(DONE)}건 완료* ({percent(squares)}%)" + (f" · 기한 지남 {late}건" if late else "")
+    line = f"*{len(squares)}건 중 {squares.count(DONE)}건 완료*" + (f" · 기한 지남 {late}건" if late else "")
+    #: 네모 뒤에 완료율을 붙인다 (현황판의 "진행" 칸과 같은 모양). 회색 네모만 한 줄에 남으면 그림이 깨진 것처럼 보인다.
     #: 네모가 아주 많으면 그리지 않는다. 글 한 덩이는 3,000자까지이고, Slack 이 네모 하나를 스무 글자 남짓한 이름(:large_green_square:)으로 셀 수도 있다.
-    return line + ("\n" + "".join(s * squares.count(s) for s in SQUARES) if len(squares) <= MAX_SQUARES else "")
+    bar = "".join(s * squares.count(s) for s in SQUARES) + " " if len(squares) <= MAX_SQUARES else ""
+    return f"{line}\n{bar}{percent(squares)}%"
 
 
 def home(people: list[dict], waiting: dict[str, list[str]], told: dict[str, dict], user: str, at: str, moving: list[dict] | None = None, said: str = "") -> list[dict]:
@@ -1023,7 +1025,8 @@ def home(people: list[dict], waiting: dict[str, list[str]], told: dict[str, dict
         where = f" <@{p['contact']}>" if p["member"] else f" · {OUTSIDE if p['contact'] == OUTSIDE else NO_SLACK}"
         who = _code(" / ".join(p["names"])) + where if p["names"] else "담당자 없음"
         more = len(p["left"]) - 3
-        rows = [f"{t['square']} {esc(_short(t['task']))} · 기한 {_day(t['due'])}" for t in p["left"][:3]] + ([f"외 {more}건"] if more > 0 else [])
+        #: 할 일 앞에는 네모를 두지 않는다. 바로 위의 진행 네모와 위아래로 붙어 한 덩어리로 보인다.
+        rows = [f"• {esc(_short(t['task']))} · 기한 {_day(t['due'])}" + (" · *지남*" if t["square"] == LATE else "") for t in p["left"][:3]] + ([f"외 {more}건"] if more > 0 else [])
         block = _section("\n".join([f"{who} · {_progress(p['squares'])}", *rows, *state(p)]))
         #: 알리는 동안에는 버튼을 치운다. 남아 있으면 가고 있는 것을 또 누르게 된다.
         return {**block, "accessory": _button("urge", "알리기", p["contact"])} if p["contact"] in waiting and not moving else block
