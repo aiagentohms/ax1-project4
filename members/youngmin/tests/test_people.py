@@ -106,9 +106,9 @@ def test_typing_in_the_window_searches_the_channel(world):
 
 def test_at_most_a_hundred_choices():
     many = [person(f"U{n}", f"사람{n}", title="직" * 90) for n in range(150)]
-    found = view.who_options("who:0", "", many)
+    found = view.who_options("who:0", "", many, {})
     assert len(found) == 100 and found[-1]["value"] == view.NO_SLACK and max(len(o["text"]["text"]) for o in found) == 75
-    assert len(view.who_options("absent", "", many)) == 100
+    assert len(view.who_options("absent", "", many, {})) == 100
 
 
 def test_window_fills_only_sure_people(world):
@@ -184,6 +184,27 @@ def test_registered_names_are_offered_newest_first(world):
     #: 창의 값이 오지 않아도 목록은 나온다.
     assert options(world, "ㅇㅁ", "name:0")[0]["value"] == "영민"
     assert len(view.name_options("name:0", "", {}, {f"이름{n}": None for n in range(150)}, [])) == 99
+
+
+def test_quiet_and_absent_people_keep_their_registered_names(world):
+    #: Slack 의 이름은 이영민 · 김민수다. 앞 회의에서 화자로 등록한 이름이 마지막 것으로 이어진다.
+    many = lambda *users: {"selected_options": [{"value": u} for u in users]}
+    for title, name in (("첫 회의", "영민 대표"), ("둘째 회의", "영민")):
+        world.content = (f"화자 1: {title}\n화자 2: 네\n" * 40).encode()
+        world.upload()
+        assert accept(world, title=title, **{"who:0": pick("U0LEE"), "name:0": pick(name), "who:1": pick("외부"), "name:1": pick("최하나")}) == {}
+        world.click("approve", world.last_button("approve"), checks=range(9))
+    #: 고르기 전에 회의록에 적힐 이름이 보인다. 등록한 이름으로도 Slack 의 이름으로도 찾는다. 말한 사람의 칸은 그대로 Slack 의 이름이다.
+    assert [o["text"]["text"] for o in options(world, "ㅇㅇㅁ", "silent")] == ["@Andy (영민) · 마케팅팀"] == [o["text"]["text"] for o in options(world, "영민", "absent")]
+    assert options(world, "이영민")[0]["text"]["text"] == "@Andy (이영민) · 마케팅팀"
+    for block_id, got in (("silent", lambda m: [a["name"] for a in m["meeting"]["attendees"]][1:]), ("absent", lambda m: m["absent_recipients"])):
+        world.content = (f"박하나: {block_id}\n" * 80).encode()
+        world.upload()
+        run_id = world.last_button("open_accept")
+        assert accept(world, title=block_id, **{"who:0": pick(view.NO_SLACK), block_id: many("U0LEE", "U0KIM1")}) == {}
+        #: 등록한 적이 없는 사람은 Slack 의 이름이다. 알림이 갈 사람은 그대로다.
+        made = material(world, run_id)
+        assert got(made) == ["영민", "김민수"] and made["contacts"] == {"영민": "U0LEE", "김민수": "U0KIM1"}
 
 
 def test_names_in_the_transcript_stay_as_they_are(world):

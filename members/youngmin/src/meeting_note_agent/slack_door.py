@@ -375,7 +375,7 @@ class SlackDoor:
         if block_id.startswith("name:"):
             state = (body.get("view") or {}).get("state") or {}
             return ack(options=view.name_options(block_id, typed, state.get("values") or {}, self.store.known_names(), self._people()))
-        ack(options=view.who_options(block_id, typed, self._people()))
+        ack(options=view.who_options(block_id, typed, self._people(), self.store.known_names()))
 
     def _people(self) -> list[dict]:
         """마지막으로 읽은 채널 참여자. 봇을 막 켜서 아직 없으면 읽는다."""
@@ -391,7 +391,7 @@ class SlackDoor:
         run_id = body["view"]["private_metadata"]
         intake = self.store.get_intake(run_id)
         utterances, unread = parse_transcript(intake["content"])
-        read, errors = view.read_intake(body["view"]["state"]["values"], view.speakers(utterances), self._people())
+        read, errors = view.read_intake(body["view"]["state"]["values"], view.speakers(utterances), self._people(), self.store.known_names())
         meeting, renamed = read["meeting"], read.pop("renamed")
         if not errors and self.store.same_meeting(meeting["title"], meeting["date"]):
             errors["title"] = "제목과 날짜가 같은 회의가 이미 진행 중이거나 등록됐습니다. 다른 회의라면 제목을 다르게 적어 주세요."

@@ -240,11 +240,12 @@ def intake_modal(run_id: str, title: str, day: str, utterances: list[dict], peop
         blocks.append(_input(f"role:{n}", f"{name} 의 역할", {**_text(role[:75]), "max_length": 75}, optional=True))
     spoke = [{"text": _plain(name[:75]), "value": str(n)} for n, name in enumerate(names)]
     outside = "한 줄에 한 명, 이름만 적습니다. 회사 밖 사람은 `이름 / 역할 / 외부` 로 적습니다."
+    again = "전에 등록한 이름이 있으면 그 이름으로, 없으면 Slack 의 이름으로 적습니다."
     return _modal("accept", "회의 정보 확인", "접수", run_id, blocks + [
         _input("makers", "결정권자", {"type": "multi_static_select", "options": spoke}, "고르면 이 사람이 말한 것만 결정으로 싣습니다.", optional=True),
-        _input("silent", "말하지 않은 참석자", _search("이름으로 찾기", many=True), optional=True),
+        _input("silent", "말하지 않은 참석자", _search("이름으로 찾기", many=True), again, optional=True),
         _input("silent_text", "말하지 않은 참석자 (채널에 없는 사람)", _text(multiline=True), outside, optional=True),
-        _input("absent", "참석하지 않았지만 일을 받는 사람", _search("이름으로 찾기", many=True), optional=True),
+        _input("absent", "참석하지 않았지만 일을 받는 사람", _search("이름으로 찾기", many=True), again, optional=True),
         _input("absent_text", "참석하지 않았지만 일을 받는 사람 (채널에 없는 사람)", _text(multiline=True), outside, optional=True),
     ])
 
@@ -267,12 +268,25 @@ def _choice(value: str, by_id: dict[str, dict]) -> dict:
     return {"text": _plain(f"@{p['shown']}{other}{title}"[:MAX_OPTION_TEXT]), "value": value}
 
 
-def who_options(block_id: str, query: str, people: list[dict]) -> list[dict]:
+def _registered(people: list[dict], known: dict[str, str | None]) -> list[dict]:
+    """채널 참여자의 Slack 실명을, 그 사람으로 마지막에 등록한 이름으로 바꾼다. 등록한 적이 없으면 그대로다. known 은 store.known_names 다."""
+    names: dict[str | None, str] = {}
+    for name, who in known.items():
+        names.setdefault(who, name)
+    return [{**p, "name": names.get(p["id"], p["name"])} for p in people]
+
+
+def who_options(block_id: str, query: str, people: list[dict], known: dict[str, str | None]) -> list[dict]:
     """검색 칸에 친 글자에 맞는 선택지. 100개까지 보낼 수 있다."""
+    found = search(query, people)
+    if not block_id.startswith("who:"):
+        #: 이름을 정하는 칸이 따로 없는 두 칸이다. 회의록에 적힐 이름을 보이고, 그 이름으로도 Slack 의 이름으로도 찾는다.
+        people = _registered(people, known)
+        found = [*(first := search(query, people)), *(p for p in found if p["id"] not in {f["id"] for f in first})]
     by_id = {p["id"]: p for p in people}
     #: 말한 사람의 칸에는 채널에 없는 사람도 고를 수 있게 둘을 늘 뒤에 붙인다.
     rest = [OUTSIDE, NO_SLACK] if block_id.startswith("who:") else []
-    return [_choice(v, by_id) for v in [p["id"] for p in search(query, people)][:MAX_CHOICES - len(rest)] + rest]
+    return [_choice(v, by_id) for v in [p["id"] for p in found][:MAX_CHOICES - len(rest)] + rest]
 
 
 def name_options(block_id: str, query: str, values: dict, known: dict[str, str | None], people: list[dict]) -> list[dict]:
@@ -328,7 +342,7 @@ def _picked(values: dict, block_id: str) -> list[str]:
     return [o["value"] for o in v.get("selected_options") or [v.get("selected_option")] if o]
 
 
-def read_intake(values: dict, spoke: list[str], people: list[dict]) -> tuple[dict, dict[str, str]]:
+def read_intake(values: dict, spoke: list[str], people: list[dict], known: dict[str, str | None]) -> tuple[dict, dict[str, str]]:
     """접수 창의 값을 (재료, 칸별 오류) 로 읽는다. 오류가 비어 있을 때만 재료를 쓴다.
 
     재료의 renamed 는 전사본의 이름 → 초안에서 부를 이름, links 는 전사본의 이름 → 고른 값이다.
@@ -376,6 +390,7 @@ def read_intake(values: dict, spoke: list[str], people: list[dict]) -> tuple[dic
             links[name] = picked[0]
 
     absent: list[str] = []
+    registered = {p["id"]: p["name"] for p in _registered(people, known)}
     for block_id in ("silent", "absent"):
         for user in _picked(values, block_id):
             if user not in by_id:
@@ -383,7 +398,7 @@ def read_intake(values: dict, spoke: list[str], people: list[dict]) -> tuple[dic
             elif user in chosen.values():
                 errors[block_id] = f"이미 다른 칸에서 고른 사람입니다: {by_id[user]['shown']}"
             else:
-                name = settle(by_id[user]["name"], user)
+                name = settle(registered[user], user)
                 if block_id == "silent":
                     roles[name] = by_id[user]["title"] or "참석자"
                 else:
