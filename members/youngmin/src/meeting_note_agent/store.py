@@ -54,7 +54,8 @@ CREATE TABLE IF NOT EXISTS intakes (
     intake_ts   TEXT,
     approval_ts TEXT,
     reminder_id TEXT,
-    announced   TEXT
+    announced   TEXT,
+    minutes_ts  TEXT
 );
 CREATE TABLE IF NOT EXISTS ledger (
     item_key    TEXT PRIMARY KEY,
@@ -160,6 +161,9 @@ class Store:
         path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self._connect()) as db, db:
             db.executescript(_SCHEMA)
+            #: CREATE TABLE IF NOT EXISTS 는 이미 있는 표에 칸을 더해 주지 않는다. 전부터 쓰던 저장소에는 여기서 더한다.
+            if "minutes_ts" not in [c["name"] for c in db.execute("PRAGMA table_info(intakes)")]:
+                db.execute("ALTER TABLE intakes ADD COLUMN minutes_ts TEXT")
 
     def _connect(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.path, timeout=10)
@@ -182,8 +186,8 @@ class Store:
                 )
                 if intake:
                     db.execute(
-                        "INSERT INTO intakes (run_id, channel, thread_ts, file_name, content) VALUES (:run_id, :channel, :thread_ts, :file_name, :content)",
-                        {"run_id": run_id, **intake},
+                        "INSERT INTO intakes (run_id, channel, thread_ts, file_name, content, intake_ts) VALUES (:run_id, :channel, :thread_ts, :file_name, :content, :intake_ts)",
+                        {"run_id": run_id, "intake_ts": None, **intake},
                     )
                 #: 녹음이면 접수 정보와 함께 적는다. 따로 적으면 그 사이에 꺼졌을 때 빈 전사본으로 보인다.
                 if recording:
@@ -428,17 +432,21 @@ class Store:
                 db.execute("INSERT INTO canvases VALUES (?, ?)", (channel, canvas_id))
 
     #: ── 여기부터 다시 알리기에서 더한 것 ──
-    #: reminders 는 등록한 뒤에 새로 보낸 DM 이다. item_keys 는 거기 실린 할 일들, asked_by 는 [다시 알리기] 를 누른 승인자다.
+    #: reminders 는 등록한 뒤에 새로 보낸 DM 이다. item_keys 는 거기 실린 할 일들, asked_by 는 [다시 알리기] 나 [알리기] 를 누른 승인자다.
+    #: run_id 는 누른 회의이고, 홈 탭에서 모든 회의의 일을 모아 보낸 것이면 "all" 이다 (followup.EVERY).
     #: asked_by 와 run_id 가 비어 있으면 오래 열려 있어 봇이 스스로 보낸 것이고, 여러 회의의 일이 섞일 수 있다.
 
     def begin_reminder(self, user: str, item_keys: list[str], run_id: str | None = None, asked_by: str | None = None) -> int | None:
-        """보내기 전에 적고 번호를 돌려준다. 사람이 시킨 것이면 같은 회의의 같은 사람에게 하루 한 번이고, 넘으면 None."""
+        """보내기 전에 적고 번호를 돌려준다. 사람이 시킨 것(run_id 가 있음)이면 같은 할 일은 하루 한 번이고, 하나라도 겹치면 None."""
         #: 보는 것과 적는 것을 문장 하나로 한다. 버튼을 두 번 눌러도 하나만 통과한다. 거절당해 가지 않은 것(failed)은 세지 않는다.
-        #: 봇이 스스로 보내는 것은 run_id 가 비어 있고, SQL 에서 빈 값은 무엇과도 같지 않아 이 막음에 걸리지 않는다.
+        #: 회의가 아니라 할 일로 견준다. DM 의 [다시 알리기] 는 한 회의의 일을, 홈 탭의 [알리기] 는 여러 회의의 일을 한 통에 보내기 때문이다.
+        #: json_each 는 JSON 목록을 한 값에 한 줄씩 편다 (https://www.sqlite.org/json1.html#jeach).
         query = """
             INSERT INTO reminders (user, item_keys, run_id, asked_by, state, sent_at) SELECT :user, :item_keys, :run_id, :asked_by, 'sending', :now
-            WHERE NOT EXISTS (
-                SELECT 1 FROM reminders WHERE user = :user AND run_id = :run_id AND state != 'failed' AND substr(sent_at, 1, 10) = substr(:now, 1, 10)
+            WHERE :run_id IS NULL OR NOT EXISTS (
+                SELECT 1 FROM reminders AS r, json_each(r.item_keys) AS told
+                WHERE r.user = :user AND r.run_id IS NOT NULL AND r.state != 'failed' AND substr(r.sent_at, 1, 10) = substr(:now, 1, 10)
+                  AND told.value IN (SELECT value FROM json_each(:item_keys))
             )
         """
         values = {"user": user, "item_keys": json.dumps(item_keys), "run_id": run_id, "asked_by": asked_by, "now": _now()}

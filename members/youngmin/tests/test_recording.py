@@ -70,7 +70,7 @@ class Booth(World):
     def shown(self):
         """접수 메시지의 마지막 모양: (글, 버튼 이름들)."""
         last = [a["blocks"] for m, a in self.slack.sent if m in ("chat.postMessage", "chat.update") and a.get("blocks")][-1]
-        return last[0]["text"]["text"], [e["text"]["text"] for b in last if b["type"] == "actions" for e in b["elements"]]
+        return "\n".join(b["text"]["text"] for b in last if b["type"] == "section"), [e["text"]["text"] for b in last if b["type"] == "actions" for e in b["elements"]]
 
     def files(self):
         return sorted(p.name for p in self.recorder.folder.glob("*"))
@@ -127,7 +127,8 @@ def test_two_presses_send_once(booth):
     run_id, booth.held = booth.last_button("transcribe"), True
     booth.click("transcribe", run_id)
     #: 보내는 동안에는 시작 버튼이 없다.
-    assert booth.shown() == ("녹음 *주간 회의.m4a* 을 받았습니다.\n녹음을 전사 서비스로 보내는 중입니다.", ["접수 안 함"])
+    text, buttons = booth.shown()
+    assert "녹음을 전사 서비스로 보내는 중입니다" in text and buttons == ["접수 안 함"]
     booth.click("transcribe", run_id, user=DEPUTY)
     assert len(booth.waiting) == 1 and "이미 받아쓰고 있거나" in booth.slack.calls("chat.postEphemeral")[-1]["text"]
 
@@ -142,14 +143,14 @@ def test_recordings_we_do_not_take(booth):
     assert len(booth.slack.calls("chat.postMessage")) == before
     booth.sound = OSError("끊김")
     booth.record()
-    assert "녹음을 내려받지 못했습니다" in booth.slack.said() and booth.files() == [] and booth.store.unannounced() == []
+    assert "녹음을 내려받지 못했습니다" in booth.shown()[0] and booth.files() == [] and booth.store.unannounced() == []
 
 
 def test_same_recording_is_one_meeting_and_is_heard_once(booth):
     booth.record()
     first = booth.last_button("transcribe")
     booth.record(name="다른 이름.mp4")
-    assert "이미 접수됐거나" in booth.slack.said() and len(booth.files()) == 1
+    assert "이미 접수됐거나" in booth.shown()[0] and len(booth.files()) == 1
     booth.click("transcribe", first)
     booth.click("decline", first)
     assert booth.status(first) == "REJECTED" and booth.files() == []
@@ -290,15 +291,16 @@ def test_download_to_keeps_only_whole_files(tmp_path, monkeypatch):
         slack_door.download_to("u", "t", path, len(sound) + 1)
 
 
-def test_only_practice_bot_with_keys_takes_recordings(booth, monkeypatch):
+def test_bot_with_keys_takes_recordings(booth, monkeypatch):
     monkeypatch.setattr(config, "STT_PROVIDER", "rtzr")
     monkeypatch.setattr(config, "RTZR_CLIENT_ID", "id")
     monkeypatch.setattr(config, "RTZR_CLIENT_SECRET", "secret")
-    recorder, about = open_recorder(booth.store, dry=True)
+    recorder, about = open_recorder(booth.store)
     assert recorder.stt.name == "rtzr" and recorder.spawn is in_background and "사용량" in about
-    assert open_recorder(booth.store, dry=False)[0] is None
+    #: 연습과 실제의 녹음 사본은 서로 다른 폴더에 있다.
+    assert recorder.folder.parts[-2:] == ("recordings", booth.store.path.stem)
     monkeypatch.setattr(config, "RTZR_CLIENT_ID", "")
-    recorder, about = open_recorder(booth.store, dry=True)
+    recorder, about = open_recorder(booth.store)
     assert recorder is None and "RTZR_CLIENT_ID" in about
 
 
@@ -311,7 +313,7 @@ def test_turning_on_connects_the_recorder_and_goes_on(booth, monkeypatch):
     monkeypatch.setattr(slack_door, "SlackDoor", lambda *a, **more: given.update(more) or booth.door)
     for name, fake in {
         "require_env": lambda dry: None, "check_tools": lambda tools: None, "ApprovalService": lambda *a, **more: booth.service,
-        "open_recorder": lambda store, dry: (booth.recorder, "녹음도 받습니다"), "listen": lambda door: SimpleNamespace(start=lambda: None),
+        "open_recorder": lambda store: (booth.recorder, "녹음도 받습니다"), "listen": lambda door: SimpleNamespace(start=lambda: None),
     }.items():
         monkeypatch.setattr(slack_door, name, fake)
     slack_door.main()

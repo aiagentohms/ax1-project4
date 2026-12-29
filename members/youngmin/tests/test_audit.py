@@ -109,7 +109,7 @@ def test_nothing_from_the_meeting_and_no_whole_id_is_written(world):
         "U0BOSS", "fake", *people, *people.values(), *world.net.pages, *world.net.calendars, *(e for _, e in world.net.events),
     ]
     assert len(text) > 1000 and [s for s in secret if s in text] == []
-    #: 원본을 보관한 것도 한 줄로 남는다.
+    #: 원본을 보관한 것도 한 줄로 남는다. 등록이 끝난 회의의 전사본과 회의록은 test_drive_papers.py 가 본다.
     assert tools(log(world), "archive") == [("drive", "archive", "ok", None)] * 2
 
 

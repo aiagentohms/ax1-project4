@@ -199,7 +199,7 @@ def test_files_we_do_not_take(world):
     world.upload(user="U_BOT")
     assert world.slack.calls("chat.postMessage") == []
     world.upload(name="녹음.M4A")
-    assert "녹음 파일은 아직 받지 않습니다" in world.slack.said() and world.store.unannounced() == []
+    assert "지금 켜진 봇은 녹음을 받지 않습니다" in world.slack.said() and world.store.unannounced() == []
     for content, answer in [("발화가 없는 글".encode(), "발화가 없습니다"), ("가나: 네".encode("cp949"), "UTF-8"), (b"x" * 1_000_001, "1MB")]:
         world.content = content
         world.upload()
@@ -407,11 +407,9 @@ def test_buttons_disappear_before_registration_starts(world):
     world.accept()
     assert "초안이 아래에 있습니다" in json.dumps(world.slack.sent, ensure_ascii=False)
     world.click("approve", world.last_button("approve"))
-    kind, approval, intake = seen[0]
-    assert kind == "minutes" and "등록하는 중입니다. 끝나면" in approval and '"actions"' not in approval
-    assert "등록하는 중입니다. (0/" in intake
-    #: 도구가 바뀌면 수가 오르고, 끝나면 진행 줄이 없다.
-    assert "(1/" in next(i for k, _, i in seen if k == "task")
+    kind, intake, approval = seen[0]
+    assert kind == "minutes" and "⏳ *등록하는 중입니다*" in approval and '"actions"' not in approval and "⏳ *등록*" in intake
+    #: 끝나면 일하는 중이라는 줄이 없다. 그 사이의 움직임은 test_waiting.py 가 본다.
     last = [json.dumps(a["blocks"], ensure_ascii=False) for a in world.slack.calls("chat.update")[-2:]]
     assert not any("중입니다" in b for b in last)
 
@@ -530,14 +528,14 @@ def test_reject_with_reason(world):
 
 
 def test_what_is_left_in_drive_is_told(world):
-    world.service.archive = lambda key, name, content: "f1"
+    world.service.archive = lambda *a: "f1"
     world.upload()
     world.accept()
     value = world.last_button("open_reject")
     world.submit("reject", value, {"reason": {"value": None}})
     assert "등록된 것은 없습니다" in world.slack.said() and "보관본은 Drive 에 남아 있습니다" in world.slack.said()
 
-    def refuse(key, name, content):
+    def refuse(*a):
         raise Refused("로그인이 <끝남>")
 
     #: 보관하지 못한 회의에는 남아 있다고 말하지 않고 까닭을 말한다.
@@ -660,7 +658,9 @@ def test_blocked_registration_is_told_as_it_is(world, trouble, status, said):
     assert world.status(run_id) == status and said in world.slack.said()
     assert "초안을 만들지 못했습니다" not in world.slack.said() and "DB &lt;운영&gt;" in world.slack.said()
     assert ("• Notion 회의록 1건 <https://n/id|열기>" in world.slack.said()) == (trouble == "remove")
-    assert ("되돌리는 중입니다" in str(world.slack.calls("chat.update"))) == (trouble != "check")
+    #: 승인 메시지는 끝났다고만 하지 않고 볼 것이 있다고 말한다.
+    last = json.dumps(world.slack.calls("chat.update")[-1]["blocks"], ensure_ascii=False)
+    assert "확인할 것이 있습니다" in last and "✅ 끝났습니다" not in last
 
 
 def test_closing_says_only_what_is_known():

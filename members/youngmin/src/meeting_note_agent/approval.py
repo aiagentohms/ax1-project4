@@ -9,9 +9,9 @@ from typing import Callable
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 
-from . import audit, config, llm
+from . import audit, config, llm, papers
 from .graph import build_graph
-from .registration import Refused, Registrar, Tool, Unclear, audited, revised
+from .registration import Refused, Registrar, Tool, Unclear, audited, outcome, revised
 from .store import Store
 from .transcript import Meeting, Utterance
 
@@ -22,7 +22,7 @@ class ApprovalService:
         tools: dict[str, Tool],
         db_path: Path = config.DB_PATH,
         llm_extract: Callable[..., llm.LLMResult] = llm.extract,
-        archive: Callable[[str, str, str], str] | None = None,
+        archive: Callable[..., str] | None = None,
     ):
         self.archive = archive
         self.store = Store(db_path)
@@ -98,12 +98,39 @@ class ApprovalService:
         if not (self.archive and intake):
             return None
         meeting = json.loads(run["material"])["meeting"]
-        name = f"{meeting['date']} {meeting['title']}{Path(intake['file_name']).suffix}"
+        #: 녹음에서 온 회의의 원본은 받아쓴 글이 아니라 이 컴퓨터에 받아 둔 녹음이다.
+        rec = self.store.recording(run["run_id"])
+        original = Path(rec["path"]) if rec else intake["content"]
         try:
-            file_id = audited(self.store.note, run["run_id"], "drive", "archive", self.archive, run["meeting_key"], name, intake["content"])
+            file_id = audited(self.store.note, run["run_id"], "drive", "archive", self.archive, run["meeting_key"], "original", meeting, original, Path(intake["file_name"]).suffix.lower())
             self.store.save_archive(run["run_id"], file_id)
         except (Refused, Unclear) as e:
             return f"Drive 에 원본을 보관하지 못함 ({e})"
+        return None
+
+    def file_papers(self, run_id: str, link: str | None = None) -> str | None:
+        """등록이 끝난 회의의 전사본과 회의록을 Drive 에 넣는다. 못 넣었으면 까닭을 돌려준다. 등록은 그대로 둔다 (D-060)."""
+        run, intake = self.store.get_run(run_id), self.store.get_intake(run_id)
+        if not (self.archive and intake) or run["decision"] != "approve":
+            return None
+        state = self.review(run_id)
+        #: 알림만 확인되지 않은 회의도 등록은 끝난 것이다 (D-045).
+        if run["status"] != "SUCCEEDED" and not outcome(run_id, state, self.store.ledger(run_id))["untold"]:
+            return None
+        meeting = state["meeting"]
+        try:
+            #: 이미 넣은 것은 Drive 에서 찾아 그대로 둔다. 넣다가 꺼졌다 켜도 둘이 되지 않는다.
+            for kind, text in {
+                "transcript": papers.transcript_md(meeting, state["utterances"]),
+                "minutes": papers.minutes_md(meeting, state["draft"], run["decided_at"], link),
+            }.items():
+                audited(self.store.note, run_id, "drive", "archive", self.archive, run["meeting_key"], kind, meeting, text)
+        except (Refused, Unclear) as e:
+            return str(e)
+        except Exception:
+            #: 등록은 이미 끝났다. 덤인 파일 때문에 "등록했습니다" 를 알리지 못하면 안 된다.
+            logging.exception("전사본과 회의록을 넣다 오류 %s", run_id)
+            return "알 수 없는 오류"
         return None
 
     def _run_graph(self, run_id: str, graph_input) -> None:

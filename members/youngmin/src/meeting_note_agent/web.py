@@ -27,12 +27,12 @@ class Api:
         self.base_url, self.headers, self.sleep = base_url, headers, sleep
         self.http = client or httpx.Client(timeout=_TIMEOUT_SECONDS)
 
-    def call(self, method: str, path: str, *, write: bool = False, **request) -> dict:
-        """보내고 답(JSON)을 돌려준다. 다시 보내면 두 번 쓰이는 요청에는 write=True 를 준다."""
+    def call(self, method: str, path: str, *, write: bool = False, raw: bool = False, headers: dict | None = None, **request):
+        """보내고 답(JSON)을 돌려준다. 다시 보내면 두 번 쓰이는 요청에는 write=True 를 준다. raw 는 본문 대신 답 전체를 준다."""
         for left in range(_RETRIES, -1, -1):
             wait = _RETRIES - left + 1
             try:
-                r = self.http.request(method, self.base_url + path, headers=self.headers(), **request)
+                r = self.http.request(method, self.base_url + path, headers={**self.headers(), **(headers or {})}, **request)
             except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as e:
                 if not left:
                     raise Refused(f"연결하지 못함 ({type(e).__name__})") from e
@@ -47,8 +47,11 @@ class Api:
                 elif r.status_code >= 500:
                     if write or not left:
                         raise Unclear(f"서버 오류 {r.status_code}", r.status_code)
-                elif not r.is_success:
+                #: 308 은 큰 파일을 나눠 올릴 때 "여기까지 받았으니 더 보내라" 는 답이다. 그 답을 볼 줄 아는 쪽(raw)에만 넘긴다.
+                elif not (r.is_success or raw and r.status_code == 308):
                     raise HttpRefused(r.status_code, _message(r))
+                elif raw:
+                    return r
                 elif method == "DELETE":
                     #: 지웠다는 답에는 본문이 없다. 아래에서 JSON 으로 읽으면 "모름" 이 된다.
                     return {}

@@ -138,6 +138,14 @@ def count(steps: list[Step]) -> dict[str, int]:
     return {kind: n for kind, n in counts.items() if n}
 
 
+def progress(run_id: str, state: dict, rows: list[dict], undoing: bool) -> tuple[int, int]:
+    """(끝난 수, 전체 수). 등록하는 중이면 계획 가운데 쓴 것, 되돌리는 중이면 쓴 것 가운데 없앤 것. rows 는 등록 대장이다."""
+    if undoing:
+        made = [r for r in rows if r["state"] != "failed"]
+        return sum(r["state"] == "undone" for r in made), len(made)
+    return sum(r["state"] == "done" for r in rows), len(build_plan(run_id, state))
+
+
 def outcome(run_id: str, state: dict, rows: list[dict]) -> dict:
     """끝 안내에 적을 것. 계획이 아니라 대장에 "끝남" 으로 적힌 것만 센다."""
     done = {r["item_key"]: r["external_id"] for r in rows if r["state"] == "done"}
@@ -184,7 +192,6 @@ class Registrar:
     def __init__(self, store: Store, tools: dict[str, Tool]):
         self.store = store
         self.tools = tools
-        self.progress: Callable[[str, int, int], None] = lambda run_id, done, total: None
 
     def precheck(self, run_id: str, state: dict) -> dict:
         """첫 쓰기 전에 도구마다 준비가 됐는지 본다. 하나라도 안 되면 아무것도 쓰지 않고 FAILED."""
@@ -201,9 +208,7 @@ class Registrar:
         """kinds 에 드는 것을 차례로 쓴다. 이미 끝난 것은 건너뛴다."""
         self._require_approval(run_id, state)
         problems, stopped = [], False
-        plan = build_plan(run_id, state)
-        self.progress(run_id, sum(r["state"] == "done" for r in self.store.ledger(run_id)), len(plan))
-        for step in plan:
+        for step in build_plan(run_id, state):
             if step.kind not in kinds:
                 continue
             if problem := self._write_one(run_id, step):
@@ -221,11 +226,8 @@ class Registrar:
         """이 실행이 쓴 것을 만든 순서의 거꾸로 없앤다. 모두 없어진 것을 봤을 때만 COMPENSATED."""
         self.store.transition(run_id, "EXECUTING", "COMPENSATING")
         rows = [r for r in reversed(self.store.ledger(run_id)) if r["state"] != "failed"]
-        steps, problems, tool = {s.key: s for s in build_plan(run_id, state)}, [], None
-        for n, row in enumerate(rows):
-            if row["tool"] != tool:
-                tool = row["tool"]
-                self.progress(run_id, n, len(rows))
+        steps, problems = {s.key: s for s in build_plan(run_id, state)}, []
+        for row in rows:
             if row["state"] == "undone":
                 continue
             step, external_id = steps[row["item_key"]], row["external_id"]

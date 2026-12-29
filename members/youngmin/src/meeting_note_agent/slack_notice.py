@@ -88,6 +88,7 @@ class SlackNotice:
             if error in _MAYBE_SENT or not error.isidentifier() or e.response.status_code >= 500:
                 #: 오류 이름이 아닌 글이 왔으면(장애 때의 HTML 등) 감사 기록에는 응답 코드만 남긴다.
                 raise Unclear(f"Slack 오류 {error}", error if error.isidentifier() else e.response.status_code) from e
-            raise Refused(f"Slack 이 받지 않음: {error}", error) from e
+            #: 캔버스는 몇째 줄이 왜 틀렸는지를 detail 로 따로 알려 준다. 쓰려던 글은 들어 있지 않다 (https://docs.slack.dev/reference/methods/canvases.edit).
+            raise Refused(f"Slack 이 받지 않음: {error} {e.response.get('detail') or ''}".rstrip(), error) from e
         except (OSError, HTTPException) as e:
             raise Unclear(f"답을 받지 못함 ({type(e).__name__})") from e

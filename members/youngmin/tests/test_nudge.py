@@ -67,6 +67,8 @@ def world(tmp_path, monkeypatch):
 def test_approver_sees_the_team_and_nudges_one_person(world):
     seen = str(world.handover()["blocks"])
     assert "팀 진행 확인 1명" in seen and "`홍나래` · 1건 가운데 0건 완료" in seen and "• 견적 받기 · 기한 2027-03-02 (화)" in seen and f"<@{MEMBER}>" not in seen
+    #: 누르면 다시 묻지 않고 바로 간다.
+    assert "confirm" not in world.buttons(world.handover())[0]
     #: 진행만 보이는 일이다. 승인자가 대신 체크할 칸은 없다.
     assert world.box(MEMBER)["options"][0]["value"] not in [o["value"] for b in world.boxes(world.handover()) for o in b["options"]]
     world.nudge()
@@ -93,11 +95,13 @@ def test_once_a_day(world):
     world.now += timedelta(hours=10)
     world.nudge()
     assert len(world.dm.sent) == 4 and "02-24 00:00 에 다시 알림" in str(world.handover()["blocks"])
-    #: 정말 동시에 눌러도 하나만 간다. 사람이나 회의가 다르면 막지 않는다.
+    #: 정말 동시에 눌러도 하나만 간다. 사람이나 할 일이 다르면 막지 않는다.
     world.now += timedelta(days=1)
     with ThreadPoolExecutor(8) as pool:
         assert sum(n is not None for n in pool.map(lambda _: world.store.begin_reminder(MEMBER, ["k"], world.run_id, BOSS), range(8))) == 1
-    assert world.store.begin_reminder(OTHER, ["k"], world.run_id, BOSS) and world.store.begin_reminder(MEMBER, ["k"], "r_other", BOSS)
+    assert world.store.begin_reminder(OTHER, ["k"], world.run_id, BOSS) and world.store.begin_reminder(MEMBER, ["other"], world.run_id, BOSS)
+    #: 여럿 가운데 하나만 겹쳐도 막는다. 봇이 스스로 보내는 것(회의가 비어 있음)은 막지 않는다.
+    assert world.store.begin_reminder(MEMBER, ["new", "k"], "all", BOSS) is None and world.store.begin_reminder(MEMBER, ["k"]) and world.store.begin_reminder(MEMBER, ["k"], None, BOSS)
 
 
 def test_only_the_approver_of_the_meeting_can_nudge(world):
@@ -200,7 +204,7 @@ def test_one_blocked_person_does_not_stop_the_others(world):
 def test_many_old_tasks_are_split(world, monkeypatch):
     calls = []
     monkeypatch.setattr(world.follow, "_stale", lambda before: {MEMBER: [f"r:task:{n}" for n in range(45)]})
-    monkeypatch.setattr(world.follow, "_remind", lambda user, keys: calls.append(len(keys)))
+    monkeypatch.setattr(world.follow, "_remind", lambda user, keys, *asked: calls.append(len(keys)))
     world.follow.renew()
     assert calls == [20, 20, 5]
 
