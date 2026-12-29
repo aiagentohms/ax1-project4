@@ -1,0 +1,66 @@
+{
+  "meeting_id": "S1",
+  "input_mode": "transcript",
+  "action_items": [
+    {
+      "task": "뉴스레터 맨 위 이미지를 2027년으로 수정해 올리기",
+      "owner": "오태경",
+      "due": "2027-01-14",
+      "status": "확정",
+      "evidence": "그러면 맨 위 이미지는 제가 2027년으로 고쳐서 1월 14일 목요일까지 올려 드릴게요."
+    }
+  ],
+  "decisions": [
+    {
+      "text": "뉴스레터 맨 위 이미지의 파란색은 그대로 유지한다.",
+      "evidence": "저도 그게 좋아요. 그럼 파란색은 그대로 두는 걸로 하죠."
+    }
+  ],
+  "open_items": [],
+  "run": {
+    "member": "hyeongu",
+    "trial": 2,
+    "practice": false,
+    "eval_set_version": "1.1",
+    "workflow_version": "5c54faa",
+    "started_at": "2026-12-23T15:53:39.572442+09:00",
+    "finished_at": "2026-12-23T15:53:42.687844+09:00",
+    "models": [
+      {
+        "step": "extract",
+        "provider": "openai",
+        "model": "gpt-6-luna",
+        "version": null,
+        "params": null,
+        "effort": "medium"
+      }
+    ],
+    "metrics": {
+      "total_seconds": 3.115402,
+      "stt_seconds": null,
+      "llm_calls": 1,
+      "input_tokens": 1546,
+      "output_tokens": 371,
+      "cost_usd": 0.000201,
+      "usage": [
+        {
+          "step": "extract",
+          "kind": "llm",
+          "provider": "openai",
+          "model": "gpt-6-luna",
+          "type": "ok",
+          "calls": 1,
+          "input_tokens": 1546,
+          "output_tokens": 371,
+          "cost_usd": 0.00020123
+        }
+      ]
+    },
+    "audio_split": null,
+    "final_status": null,
+    "approval": null,
+    "effects": [],
+    "errors": [],
+    "notes": ""
+  }
+}

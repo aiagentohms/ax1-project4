@@ -1,0 +1,38 @@
+T6, T7, T8 실제 서비스 확인 (2026-12-23, 커밋 5c54faa)
+실제: Notion·Calendar 쓰기와 되돌리기, 재조회, Slack 메시지. 가짜: LLM(저장된 P2 결과), DB(시험용).
+주입 지점: 마지막 일정을 쓰는 함수가 요청을 보내지 않고 거절 오류를 냄, 페이지를 만든 직후 종료, 캘린더 접근 확인 실패.
+
+[T7 모두 되돌림] c973d316-8a08-4a94-bea9-5a906ef0699f (True, 'COMPENSATED')
+   calendar 1 c973d3168a084a94bea95a906ef0699f1 되돌림 | 다시 조회: cancelled
+   calendar 2 c973d3168a084a94bea95a906ef0699f2 되돌림 | 다시 조회: cancelled
+   calendar 3 - 예정 | 다시 조회: 만들지 않음
+   notion 1 43f6d0d2-5caa-81da-bb37-f52bd720a6cb 되돌림 | 다시 조회: 휴지통
+   notion 2 43f6d0d2-5caa-817c-b472-d5a0563d0929 되돌림 | 다시 조회: 휴지통
+   notion 3 43f6d0d2-5caa-81b4-9a77-d63461f0f50d 되돌림 | 다시 조회: 휴지통
+   notion meeting 43f6d0d2-5caa-8168-ab45-c851cd0e1939 되돌림 | 다시 조회: 휴지통
+   남은 것 []
+   Slack: ['*미결 2개*\n• 워크숍을 하루 일정으로 할지 1박 2일로 할지 정해야 한다.\n• 견적을 확인한 뒤 워크숍 장소를 정해야 한다.', ':leftwards_arrow_with_hook: 등록하지 못했습니다. 만든 것은 모두 지웠습니다. 회의를 다시 올려 주세요 · <@승인자> · 12-23 15:56']
+
+[T6, T8 만든 직후 꺼지고 이어서 할 때 실패] 67ee15de-8ac2-4521-94f9-3a2d193cec65
+   꺼짐. 실제로 만든 페이지 3 개
+   continue (True, 'COMPENSATED')
+   notion 1 43f6d0d2-5caa-8119-8a51-c1861b4199ef 되돌림 | 다시 조회: 휴지통
+   notion 2 43f6d0d2-5caa-8172-b819-c1c1b01ac110 되돌림 | 다시 조회: 휴지통
+   notion meeting 43f6d0d2-5caa-8121-8dff-f6a80396d8b0 되돌림 | 다시 조회: 휴지통
+   남은 것 []
+   Slack: ['*미결 2개*\n• 워크숍을 하루 일정으로 할지 1박 2일로 할지 정해야 한다.\n• 견적을 확인한 뒤 워크숍 장소를 정해야 한다.', ':leftwards_arrow_with_hook: 등록하지 못했습니다. 만든 것은 모두 지웠습니다. 회의를 다시 올려 주세요 · <@승인자> · 12-23 15:57']
+
+[T8 사람이 1번 업무를 고침] 84456502-7148-4a6a-9021-ec467bfde264 (True, 'MANUAL_REQUIRED')
+   calendar 1 8445650271484a6a9021ec467bfde2641 되돌림 | 다시 조회: cancelled
+   calendar 2 8445650271484a6a9021ec467bfde2642 되돌림 | 다시 조회: cancelled
+   calendar 3 - 예정 | 다시 조회: 만들지 않음
+   notion 1 43f6d0d2-5caa-8154-9103-d34abf886eae 생성됨 | 다시 조회: 남아 있음
+   notion 2 43f6d0d2-5caa-8173-b548-df219b615cd8 되돌림 | 다시 조회: 휴지통
+   notion 3 43f6d0d2-5caa-811a-8283-e1547d9844cb 되돌림 | 다시 조회: 휴지통
+   notion meeting 43f6d0d2-5caa-81dd-aa7e-c209003f4599 되돌림 | 다시 조회: 휴지통
+   남은 것 [('워크숍 장소 후보에 대한 견적을 받아 공유하기', '사람이 고친 것이라 지우지 않았습니다.')]
+   Slack: [':warning: 등록하지 못했습니다. 사람이 확인해야 합니다 · <@승인자> · 12-23 15:57', '*확인할 것 1개*\n• Notion · <https://www.notion.so/43f6d0d25caa81549103d34abf886eae|워크숍 장소 후보에 대한 견적을 받아 공유하기> · 사람이 고친 것이라 지우지 않았습니다.\n*직접 지우는 방법*\n1. Notion은 링크를 열어 페']
+
+시험 정리: 되돌림
+정리되지 않은 것 []
+메시지 삭제 [True, True, True]

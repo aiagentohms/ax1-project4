@@ -1,0 +1,78 @@
+{
+  "meeting_id": "M7",
+  "input_mode": "transcript",
+  "action_items": [
+    {
+      "task": "판교·문정 이전안과 현재 건물 위층 사용안의 5년 치 비용 비교표를 작성해 공유하기",
+      "owner": "허준영",
+      "due": "2027-05-19",
+      "status": "확정",
+      "evidence": "네. 세 가지 안의 5년 치 비용 비교표는 제가 5월 19일 수요일까지 만들어서 공유하겠습니다."
+    }
+  ],
+  "decisions": [],
+  "open_items": [
+    {
+      "text": "현재 건물에 남거나 위층을 쓰는 방안과 판교·문정으로 이전하는 방안 중 무엇을 선택할지 미정.",
+      "evidence": "아직 아닙니다. 위층을 쓰는 안도 살아 있어요. 정해진 건 하나도 없습니다."
+    },
+    {
+      "text": "이전할 경우 시기를 언제로 할지 미정.",
+      "evidence": "시기도 지금은 답이 없네요. 어디로 갈지에 따라 달라지니까 같이 봐야겠어요."
+    },
+    {
+      "text": "좌석 운영 방식과 주당 출근 일수를 어떻게 정할지 미정.",
+      "evidence": "오늘은 결론을 안 내겠습니다. 어디로 갈지, 언제 갈지, 좌석이랑 출근 일수까지 전부 비용표를 보고 다시 얘기하죠."
+    },
+    {
+      "text": "현재 건물 계약을 한두 달 연장할 수 있는지 미확인.",
+      "evidence": "지금 건물에 한두 달 연장이 되는지 물어볼 수도 있죠."
+    }
+  ],
+  "run": {
+    "member": "hyeongu",
+    "trial": 1,
+    "practice": false,
+    "eval_set_version": "1.1",
+    "workflow_version": "5c54faa",
+    "started_at": "2026-12-23T15:53:03.197958+09:00",
+    "finished_at": "2026-12-23T15:53:08.515732+09:00",
+    "models": [
+      {
+        "step": "extract",
+        "provider": "openai",
+        "model": "gpt-6-luna",
+        "version": null,
+        "params": null,
+        "effort": "medium"
+      }
+    ],
+    "metrics": {
+      "total_seconds": 5.317774,
+      "stt_seconds": null,
+      "llm_calls": 1,
+      "input_tokens": 2864,
+      "output_tokens": 957,
+      "cost_usd": 0.000836,
+      "usage": [
+        {
+          "step": "extract",
+          "kind": "llm",
+          "provider": "openai",
+          "model": "gpt-6-luna",
+          "type": "ok",
+          "calls": 1,
+          "input_tokens": 2864,
+          "output_tokens": 957,
+          "cost_usd": 0.00083642
+        }
+      ]
+    },
+    "audio_split": null,
+    "final_status": null,
+    "approval": null,
+    "effects": [],
+    "errors": [],
+    "notes": ""
+  }
+}

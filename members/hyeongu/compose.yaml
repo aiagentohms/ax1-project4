@@ -1,0 +1,21 @@
+services:
+  db:
+    image: postgres:17
+    environment:
+      # :? 는 값이 없으면 시작하지 않고 오류를 낸다
+      POSTGRES_USER: ${POSTGRES_USER:?.env에 POSTGRES_USER를 넣으세요}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?.env에 POSTGRES_PASSWORD를 넣으세요}
+      POSTGRES_DB: ${POSTGRES_DB:?.env에 POSTGRES_DB를 넣으세요}
+    ports:
+      - "127.0.0.1:5433:5432" # 내 PC에서만 접속. 5432는 다른 DB와 겹치기 쉬워 피한다
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+volumes:
+  db_data:
