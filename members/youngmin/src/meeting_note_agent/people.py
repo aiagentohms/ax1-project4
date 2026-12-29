@@ -57,14 +57,6 @@ def search(query: str, people: list[dict]) -> list[dict]:
     return sorted(hits, key=lambda p: not any(norm(p[k]).startswith(key) for k in ("name", "shown")))
 
 
-def called(name: str, person: dict) -> str:
-    """초안에서 이 사람을 부를 이름. "화자 1" 이나 "지은" 처럼 덜 적힌 이름은 Slack 의 온전한 이름으로 바꾼다."""
-    if is_label(name):
-        return person["name"]
-    #: 전혀 다른 이름(전사본은 이영민, Slack 은 Andy)이면 전사본의 이름을 둔다. 회의에서 부른 이름이라 LLM 이 알아듣는다.
-    return next((full for full in (person["name"], person["shown"]) if len(norm(name)) > 1 and norm(name) in norm(full)), name)
-
-
 class Roster:
     """채널에 있는 사람들. 봇과 탈퇴한 사람은 뺀다."""
 

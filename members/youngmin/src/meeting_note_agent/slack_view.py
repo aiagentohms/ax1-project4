@@ -797,7 +797,7 @@ def _changer(run_id: str, items: list[dict], checks: dict[str, dict]) -> list[di
 
 
 def _code(name: str) -> str:
-    """이름을 코드 모양으로. @ 로 부르지 않는 사람에게 쓴다."""
+    """이름을 코드 모양으로. 이름에 든 글이 `@` 나 링크로 바뀌지 않는다."""
     return f"`{esc(name).replace('`', chr(39))}`"
 
 
