@@ -359,7 +359,7 @@ def test_what_the_moving_line_says():
     #: 수를 알면 찬 만큼 채운다. 다 끝나기 전에는 가득 차지 않는다.
     assert line("EXECUTING", 0, 3, (0, 7)).endswith("⬜" * 10 + " 7건 가운데 0건") and line("EXECUTING", 0, 3, (6, 7)).endswith("🟩" * 8 + "⬜" * 2 + " 7건 가운데 6건")
     assert line("COMPENSATING", 0, 3, (3, 3)).endswith("🟩" * 10 + " 3건 가운데 3건") and "가운데" not in line("COMPENSATING", 0, 3, (0, 0))
-    assert "1분 넘게 그대로면" in view.live("VALIDATED", 0, 0)[1]["elements"][0]["text"]
+    assert "초가 올라가는 동안은" in view.live("VALIDATED", 0, 0)[1]["elements"][0]["text"]
     #: 알림만 확인되지 않은 회의(D-045)도 파일을 넣는 동안에는 똑같이 움직인다.
     assert view.live("MANUAL_REQUIRED", 1, 5) == view.live("SUCCEEDED", 1, 5) != []
     #: 사람을 기다리는 상태에는 움직이는 줄이 없다.

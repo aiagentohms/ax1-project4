@@ -43,7 +43,9 @@ def test_approved_minutes_go_to_the_channel(tmp_path):
     run_id = world.last_button("open_accept")
     first = text_of(post)
     #: 승인 메시지에 있던 결정 · 할 일 · 근거가 그대로 있고, 승인자에게만 하던 말과 버튼은 없다.
-    assert "회의록 · 회식 준비" in first and "✅ 결정" in first and "할 일 1건" in first and "rich_text_preformatted" in first
+    #: 제목은 Drive 폴더의 이름과 같다.
+    assert post["blocks"][0]["text"]["text"] == "2027-02-01 회식 준비" and "2027-02-01 회식 준비" in post["text"]
+    assert "✅ 결정" in first and "할 일 1건" in first and "rich_text_preformatted" in first
     assert "<https://notion.example/m|Notion 에서 보기>" in first and "<https://example.slack.com/x|스레드 보기>" in first and f"<@{BOSS}> 님이 승인했습니다" in first
     for only_for_approver in ("초안을 확인해 주세요", "주의해서 볼 것", "결정권자", "승인하면 만들 것", '"actions"', "checkboxes"):
         assert only_for_approver not in first

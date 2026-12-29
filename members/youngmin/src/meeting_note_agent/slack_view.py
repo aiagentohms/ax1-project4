@@ -4,7 +4,8 @@ from __future__ import annotations
 from datetime import date
 from typing import Callable
 
-from .people import called, find, guess, is_label, search
+from .papers import folder_name
+from .people import find, guess, is_label, search
 
 MAX_MODAL_BLOCKS = 100
 MAX_OPTIONS = 10
@@ -209,22 +210,29 @@ def recording_message(run: dict, file_name: str, rec: dict, moving: list[dict] |
     return [_steps(0, mark, True), _section(text), *(moving or []), {"type": "actions", "elements": actions}]
 
 
-def intake_modal(run_id: str, title: str, day: str, utterances: list[dict], people: list[dict], roles: dict[str, str], before: dict[str, str]) -> dict:
-    """접수 창. people 은 채널 참여자, roles 와 before 는 지난 회의에서 이름마다 적은 역할과 고른 사람이다."""
+def intake_modal(run_id: str, title: str, day: str, utterances: list[dict], people: list[dict], roles: dict[str, str], before: dict[str, str], voices: dict[str, str] | None = None) -> dict:
+    """접수 창. people 은 채널 참여자, roles 와 before 는 지난 회의에서 이름마다 적은 역할과 고른 사람, voices 는 화자마다 목소리를 듣는 주소다."""
     names = speakers(utterances)
+    #: 듣기 줄까지 넣으면 한 사람에 넷이고 나머지가 여덟이다. 창에 다 담기지 않으면 듣기 줄을 뺀다. 목소리는 스레드에서 들을 수 있다.
+    if len(names) * 4 + 8 > MAX_MODAL_BLOCKS:
+        voices = None
     blocks = [
-        _section("전사본에서 말한 사람이 채널의 누구인지 골라 주세요. 칸을 누르고 `@이름` 이나 이름을 치면 찾아집니다."),
-        _input("title", "회의 제목", {**_text(title[:150]), "max_length": 150}),
+        _section("전사본에서 말한 사람이 채널의 누구인지 골라 주세요. 칸을 누르고 `@이름` 이나 이름을 치면 찾아집니다.\n회의록과 할 일에는 *전사본의 이름* 을, `화자 1` 같은 번호면 *여기에 적은 이름* 을 씁니다. 고른 Slack 사람은 알림을 보내는 데만 씁니다."),
+        _input("title", "회의 제목", {**_text(title[:150]), "max_length": 150}, "회의한 날을 앞에 붙인 `2026-12-29 제목` 이 채널에 올리는 회의록 · Notion 회의록 · Drive 폴더의 이름이 됩니다."),
         _input("date", "회의한 날", {"type": "datepicker", "initial_date": day}, "“다음 주 목요일” 같은 기한을 이 날짜로 계산합니다."),
     ]
     by_id = {p["id"]: p for p in people}
     for n, name in enumerate(names):
         picked = guess(name, people, before.get(name))
         person = by_id.get(picked)
+        if link := (voices or {}).get(name):
+            #: 창 안에서 소리를 재생하는 블록은 Slack 에 없다. 주소가 달린 버튼은 창을 열어 둔 채 브라우저에서 그 파일을 연다.
+            #: https://docs.slack.dev/reference/block-kit/block-elements/button-element
+            blocks.append({**_section(f"🔊 *{name}* 의 목소리"), "accessory": _button("listen", "▶ 듣기", str(n), url=link)})
         blocks.append(_input(f"who:{n}", name, _search("이름으로 찾기", initial_option=_choice(picked, by_id) if picked else None), _who_hint(name, utterances, people, picked)))
         if is_label(name):
-            blocks.append(_input(f"name:{n}", f"{name} 의 이름", {**_text(), "max_length": 30}, "위에서 `외부` 나 `Slack 을 쓰지 않음` 을 골랐을 때만 적습니다.", optional=True))
-        role = roles.get(called(name, person) if person else name) or roles.get(name) or (person or {}).get("title", "")
+            blocks.append(_input(f"name:{n}", f"{name} 의 이름", {**_text(), "max_length": 30}, "회의록과 할 일에 이 이름으로 적습니다. Slack 의 이름과 달라도 됩니다."))
+        role = roles.get(name) or (person or {}).get("title", "")
         blocks.append(_input(f"role:{n}", f"{name} 의 역할", {**_text(role[:75]), "max_length": 75}, optional=True))
     spoke = [{"text": _plain(name[:75]), "value": str(n)} for n, name in enumerate(names)]
     outside = "한 줄에 한 명, 이름만 적습니다. 회사 밖 사람은 `이름 / 역할 / 외부` 로 적습니다."
@@ -299,6 +307,8 @@ def read_intake(values: dict, spoke: list[str], people: list[dict]) -> tuple[dic
     errors: dict[str, str] = {}
     by_id = {p["id"]: p for p in people}
     chosen: dict[str, str] = {}
+    #: 채널에서 고른 사람마다 처음 적은 이름. 한 사람이 두 이름으로 나뉘지 않게 한다.
+    first: dict[str, str] = {}
 
     def settle(name: str, choice: str) -> str:
         #: 초안에서는 사람을 이름으로만 구별한다. 이름만 같은 다른 사람이면 직함이나 번호를 붙여 가른다.
@@ -314,12 +324,18 @@ def read_intake(values: dict, spoke: list[str], people: list[dict]) -> tuple[dic
         if not picked or not (picked[0] in by_id or picked[0] in (OUTSIDE, NO_SLACK)):
             errors[f"who:{n}"] = "누구인지 골라 주세요. 채널에 없으면 `외부` 나 `Slack 을 쓰지 않음` 을 고릅니다."
             continue
-        typed = _value(values, f"name:{n}") if is_label(name) else ""
-        person = by_id.get(picked[0])
-        if is_label(name) and not person and (not typed or is_label(typed)):
-            errors[f"name:{n}"] = "Slack 에서 고르지 않았으면 이름을 적어 주세요."
+        #: 이름의 기준은 전사본과 이 창에 적은 것이다. Slack 에 등록된 이름으로 바꾸지 않는다 (D-072).
+        said = _value(values, f"name:{n}") if is_label(name) else name
+        if not said or is_label(said):
+            errors[f"name:{n}"] = "회의록에 적을 이름을 적어 주세요."
             continue
-        final = settle(called(name, person) if person else typed or name, picked[0])
+        person = by_id.get(picked[0])
+        if person and first.setdefault(picked[0], said) != said:
+            if is_label(name):
+                errors[f"name:{n}"] = f"위에서 같은 사람을 `{first[picked[0]]}` 이라고 적었습니다. 이름을 똑같이 적거나 다른 사람을 골라 주세요."
+                continue
+            said = first[picked[0]]
+        final = settle(said, picked[0])
         role = _value(values, f"role:{n}") or (person or {}).get("title") or "참석자"
         if str(n) in makers and "결정권자" not in role:
             role += ", 결정권자"
@@ -434,8 +450,11 @@ def _tasks(items: list[dict], review: dict, absent: list[str], members: frozense
     contacts, people = review.get("contacts", {}), []
     for name in dict.fromkeys([a["name"] for a in review["meeting"]["attendees"]] + absent + [None]):
         if mine := [i for i in items if i["owner"] == name]:
-            who = _t("담당자 없음", bold=True) if not name else {"type": "user", "user_id": contacts[name]} if contacts.get(name) in members else _t(name, code=True)
-            people.append([_line(who, _t(f"{_tag(name, contacts, absent) if name else ''} · 할 일 {len(mine)}건")), *_task_lines(mine)])
+            #: 접수할 때 적은 이름이 먼저고, 채널에 있는 사람이면 `@` 를 덧붙인다. `@` 만 두면 Slack 에 등록된 이름이 보인다.
+            who = [_t(name, code=True)] if name else [_t("담당자 없음", bold=True)]
+            if contacts.get(name) in members:
+                who += [_t(" "), {"type": "user", "user_id": contacts[name]}]
+            people.append([_line(*who, _t(f"{_tag(name, contacts, absent) if name else ''} · 할 일 {len(mine)}건")), *_task_lines(mine)])
     return [_rich(*(line for lines in pack for line in lines)) for pack in _packs(people, MAX_PEOPLE_BLOCKS)]
 
 
@@ -450,8 +469,8 @@ def minutes_message(run: dict, state: dict, link: str | None, thread: str, membe
     meeting, draft = state["meeting"], state["draft"]
     where = " · ".join([f"회의한 날 {_day(meeting['date'])}", f"참석자 {len(meeting['attendees'])}명", *([f"<{link}|Notion 에서 보기>"] if link else []), f"<{thread}|스레드 보기>"])
     parts = [b for b in (_decisions(draft), _tasks(draft["action_items"], state, _absent(draft, state), members), _open_items(draft)) if b]
-    return f"회의록이 등록됐습니다: {esc(meeting['title'])}", [
-        {"type": "header", "text": _plain(f"회의록 · {meeting['title']}"[:150])}, _section(where), {"type": "divider"},
+    return f"회의록이 등록됐습니다: {esc(folder_name(meeting))}", [
+        {"type": "header", "text": _plain(folder_name(meeting)[:150])}, _section(where), {"type": "divider"},
         *([b for part in parts for b in part] or only("정한 것과 할 일이 없는 회의입니다.")),
         _foot(f"<@{run['approver']}> 님이 승인했습니다 · {_when(run)}. 틀린 것이 있으면 승인자에게 알려 주세요. 승인한 때의 내용이고, 그 뒤에 바뀐 것과 진행은 이 채널의 현황판에 있습니다."),
     ]
@@ -543,7 +562,7 @@ def _weak_line(item: dict, contacts: dict[str, str], members: frozenset[str] | s
         return " ".join(esc(text).split()).replace("`", "'")
 
     owner = item["owner"]
-    who = "없음" if not owner else f"<@{contacts[owner]}>" if contacts.get(owner) in members else f"`{flat(owner)}`"
+    who = f"`{flat(owner)}`" + (f" <@{contacts[owner]}>" if contacts.get(owner) in members else "") if owner else "없음"
     tail = f"\n담당 {who}{_tag(owner, contacts, absent) if owner else ''} · 기한 {_day(item['due'])}"
     if item["evidence"]:
         tail += f"\n```{flat(item['evidence'][:min(200, room // 10)])}```"
@@ -957,7 +976,8 @@ def home(people: list[dict], waiting: dict[str, list[str]], told: dict[str, dict
         return [*top, *only("할 일이 없습니다. 회의를 등록하면 사람마다 몇 건 중 몇 건을 끝냈는지 여기에 나타납니다."), foot]
 
     def person(p: dict) -> dict:
-        who = f"<@{p['contact']}>" if p["member"] else f"{_code(' / '.join(p['names']))} · {OUTSIDE if p['contact'] == OUTSIDE else NO_SLACK}" if p["names"] else "담당자 없음"
+        where = f" <@{p['contact']}>" if p["member"] else f" · {OUTSIDE if p['contact'] == OUTSIDE else NO_SLACK}"
+        who = _code(" / ".join(p["names"])) + where if p["names"] else "담당자 없음"
         more = len(p["left"]) - 3
         rows = [f"{t['square']} {esc(_short(t['task']))} · 기한 {_day(t['due'])}" for t in p["left"][:3]] + ([f"외 {more}건"] if more > 0 else [])
         block = _section("\n".join([f"{who} · {_progress(p['squares'])}", *rows, *state(p)]))

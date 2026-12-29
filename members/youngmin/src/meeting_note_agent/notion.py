@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import httpx
 
+from .papers import folder_name
 from .registration import Refused, Step, Unclear, minutes_key
 from .web import Api
 
@@ -160,7 +161,7 @@ def _minutes(step: Step) -> dict:
     if len(children) > 100:
         raise Refused(f"결정 · 할 일 · 미결이 너무 많아 한 페이지에 담지 못함 (블록 {len(children)}개, 한도 100개)")
     values = {
-        "제목": meeting["title"], "회의한 날": meeting["date"], "참석자": [a["name"] for a in attendees],
+        "제목": folder_name(meeting), "회의한 날": meeting["date"], "참석자": [a["name"] for a in attendees],
         "결정권자": makers, "승인 시각": step.data["approved_at"], "항목 키": step.key,
     }
     return {"properties": _properties(MINUTES, values), "children": children}

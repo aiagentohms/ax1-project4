@@ -27,6 +27,8 @@ class Recorder:
         self.changed: Callable[[str], None] = lambda run_id: None
         #: 받아쓰는 동안 화면을 움직이게 감싸는 것. 문이 채운다 (slack_door._alive). 문 없이 쓰면 아무 일도 하지 않는다.
         self.during: Callable[[str], ContextManager] = lambda run_id: nullcontext()
+        #: 받아쓴 글을 저장하기 전에 화자별 목소리를 올리고 그 주소를 돌려주는 것. 문이 채운다 (slack_door._voices). 못 올리면 None 이고 받아쓰기는 그대로 끝난다.
+        self.voices: Callable[[str, Path, str], str | None] = lambda run_id, path, content: None
 
     def start(self, run_id: str, user: str) -> bool:
         """받아쓰기를 시작한다. 이미 하고 있거나 끝났으면 False."""
@@ -59,6 +61,8 @@ class Recorder:
         try:
             with self.during(run_id):
                 state, facts = self._write(run_id)
+                if state == "done":
+                    facts["voices"] = self.voices(run_id, Path(self.store.recording(run_id)["path"]), facts["content"])
         except Exception:
             log.exception("받아쓰다 오류 %s", run_id)
             state, facts = "failed", {"reason": "받아쓰다 오류가 났습니다"}

@@ -9,6 +9,7 @@ import pytest
 from meeting_note_agent import audit, config, slack_door, slack_view as view
 from meeting_note_agent.recorder import Recorder, in_background
 from meeting_note_agent.registration import Refused, Unclear
+from meeting_note_agent.rtzr import Rtzr
 from meeting_note_agent.slack_door import SlackDoor, open_recorder
 from meeting_note_agent.stt import Line
 
@@ -44,8 +45,10 @@ class Booth(World):
     def __init__(self, tmp_path, stt=None):
         super().__init__(tmp_path)
         self.stt, self.waiting, self.held = stt or FakeSTT(), [], False
+        #: 화자마다 잘라 낸 소리. 진짜로 자르는 것은 test_voices.py 가 본다.
+        self.clips = {}
         self.recorder = Recorder(self.store, self.stt, tmp_path / "recordings", self._spawn)
-        self.door = SlackDoor(self.service, self.slack, CHANNEL, {BOSS, DEPUTY}, recorder=self.recorder, fetch_to=self._save)
+        self.door = SlackDoor(self.service, self.slack, CHANNEL, {BOSS, DEPUTY}, recorder=self.recorder, fetch_to=self._save, cut=lambda path, utterances: self.clips)
         self.app._listeners.clear()
         self.door.register(self.app)
         self.sound = b"sound"
@@ -98,9 +101,12 @@ def test_from_recording_to_approval(booth):
     booth.click("open_accept", run_id)
     hints = [b["hint"]["text"] for b in booth.slack.calls("views.open")[0]["view"]["blocks"] if b.get("block_id", "").startswith("who:")]
     assert "식당 예약은 제가 할게요" in hints[0]
-    assert booth.accept(**{"who:0": pick(MEMBER), "who:1": pick(BOSS)}) == {}
+    assert booth.accept(**{"who:0": pick(MEMBER), "who:1": pick(BOSS), "name:0": {"value": "나래"}, "name:1": {"value": "본혁"}}) == {}
     assert booth.status(run_id) == "WAITING_APPROVAL"
     asked = json.dumps([a["blocks"] for m, a in booth.slack.sent if a.get("blocks")][-1], ensure_ascii=False)
+    #: 받아쓴 글의 화자는 접수 창에 적은 이름이 된다. Slack 의 이름(구성원 · 김보스)이 아니다.
+    material = json.loads(booth.store.get_run(run_id)["material"])
+    assert {u["speaker"] for u in material["utterances"]} == {"나래", "본혁"} and material["contacts"] == {"나래": MEMBER, "본혁": BOSS}
     assert "받아쓴 글로 만든 초안" in asked and booth.files() == [f"{booth.store.get_run(run_id)['meeting_key']}.m4a"]
 
     booth.click("approve", booth.last_button("approve"))
@@ -144,6 +150,11 @@ def test_recordings_we_do_not_take(booth):
     booth.sound = OSError("끊김")
     booth.record()
     assert "녹음을 내려받지 못했습니다" in booth.shown()[0] and booth.files() == [] and booth.store.unannounced() == []
+
+
+def test_every_format_the_service_takes_gets_an_answer():
+    #: 여기에 없는 확장자는 봇이 아무 말 없이 지나친다. 받을 수 있다고 적힌 형식이 빠지면 안 된다.
+    assert Rtzr.suffixes <= slack_door._RECORDINGS
 
 
 def test_same_recording_is_one_meeting_and_is_heard_once(booth):

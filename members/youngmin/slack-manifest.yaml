@@ -1,5 +1,5 @@
 # Slack 앱 설정. https://api.slack.com/apps → Create New App → From a manifest 에 이 내용을 붙여 넣는다.
-# 권한은 여섯이다. channels:read · groups:read 는 채널에 누가 있는지만, users:read 는 그 사람들의 이름과 직함을 본다 (이메일은 볼 수 없다). canvases:write 는 현황판 캔버스를 만들고 고친다. 대화를 읽는 권한(channels:history 등)은 받지 않는다.
+# 권한은 일곱이다. channels:read · groups:read 는 채널에 누가 있는지만, users:read 는 그 사람들의 이름과 직함을 본다 (이메일은 볼 수 없다). canvases:write 는 현황판 캔버스를 만들고 고친다. files:write 는 화자별 목소리를 스레드에 올린다. 대화를 읽는 권한(channels:history 등)은 받지 않는다.
 # 확인한 문서: https://docs.slack.dev/reference/app-manifest
 display_information:
   name: meeting-note-agent
@@ -16,6 +16,7 @@ oauth_config:
   scopes:
     bot:
       - files:read
+      - files:write
       - chat:write
       - channels:read
       - groups:read

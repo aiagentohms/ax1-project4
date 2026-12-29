@@ -6,6 +6,7 @@ from concurrent.futures import Executor, Future, ThreadPoolExecutor
 from datetime import date
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from itertools import count
+from json import loads
 from types import SimpleNamespace
 
 import pytest
@@ -44,7 +45,7 @@ class FakeSlack(WebClient):
 
     def __init__(self):
         super().__init__(token="가짜")
-        self.sent, self.file = [], {}
+        self.sent, self.file, self.uploaded = [], {}, []
         #: 채널에 있는 사람: 멤버 ID → (실명, 표시 이름, 직함).
         self.users = {BOSS: ("김보스", "boss", ""), MEMBER: ("구성원", "", "")}
 
@@ -62,7 +63,17 @@ class FakeSlack(WebClient):
         if api_method == "users.info":
             real, shown, title = self.users[args["user"]]
             return {"ok": True, "user": {"id": args["user"], "is_bot": real == "봇", "profile": {"real_name": real, "display_name": shown, "title": title}}}
+        if api_method == "files.info" and args["file"].startswith("V"):
+            return {"ok": True, "file": {"permalink": f"https://example.slack.com/files/{args['file']}"}}
+        if api_method == "files.getUploadURLExternal":
+            return {"ok": True, "file_id": f"V{n}", "upload_url": f"https://files.slack.com/upload/{n}"}
+        if api_method == "files.completeUploadExternal":
+            return {"ok": True, "files": [{"id": f["id"], "title": f["title"]} for f in loads(args["files"])]}
         return {"ok": True, "ts": f"{n}.0", "scheduled_message_id": f"Q{n}", "permalink": "https://example.slack.com/x", "file": self.file, "members": list(self.users)}
+
+    def _upload_file(self, *, url, data, **_):
+        self.uploaded.append(data)
+        return SimpleNamespace(status=200, body="OK")
 
     def calls(self, method):
         return [args for name, args in self.sent if name == method]
@@ -338,13 +349,14 @@ def test_approval_message_is_grouped_by_person_and_names_only_channel_members():
     #: 결정이 가장 위, 그다음 명단 순서로 사람, '확인 필요' 인 일은 사람 칸에 없고 체크로만 있다.
     assert "결정 1건" in lines[0][1][0]["text"]
     heads = [line for kind, line in lines[2:] if kind == "section"]
-    assert [h[0].get("user_id") or h[0]["text"] for h in heads] == ["가", MEMBER, "다"]
-    assert heads[0][0]["style"] == {"code": True} == heads[2][0]["style"] and "외부" in heads[0][1]["text"] and "불참자" in heads[2][1]["text"]
+    #: 이름은 접수할 때 적은 것이고, 채널에 있는 사람에게만 그 뒤에 `@` 가 붙는다.
+    assert [h[0]["text"] for h in heads] == ["가", "나", "다"] and [e["user_id"] for h in heads for e in h if e["type"] == "user"] == [MEMBER]
+    assert all(h[0]["style"] == {"code": True} for h in heads) and "외부" in heads[0][1]["text"] and "불참자" in heads[2][1]["text"]
     assert "2027-01-04 (월)" in str(lines) and "문구 보기" not in str(lines)
     #: 근거는 할 일 바로 아래의 코드 블록이다.
     assert [line[0]["text"] for kind, line in lines if kind == "preformatted"] == ["근거 1", "근거 0", "근거 2"]
     checks = [b for b in blocks if "accessory" in b]
-    assert [b["block_id"] for b in checks] == ["check:3"] and f"<@{MEMBER}>" in checks[0]["text"]["text"]
+    assert [b["block_id"] for b in checks] == ["check:3"] and f"담당 `나` <@{MEMBER}>" in checks[0]["text"]["text"]
     assert checks[0]["text"]["text"].endswith("```근거 3```")
     assert blocks.index(checks[0]) == len(blocks) - 3
 

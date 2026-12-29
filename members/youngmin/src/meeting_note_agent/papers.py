@@ -2,18 +2,37 @@
 from __future__ import annotations
 
 import re
+import unicodedata
+from datetime import date
 
 from .transcript import Meeting, Utterance, decision_makers
 
 #: 폴더 이름: 2026-12-22 스키마 검토 회의 (2). 끝의 (2) 는 날짜와 제목이 같은 회의가 또 있을 때만 붙는다.
 _FOLDER = re.compile(r"\d{2}(\d{2})-(\d{2})-(\d{2}) (.+?)( \(\d+\))?")
 
+#: 올린 파일 이름이 이 규칙을 따르면 날짜와 제목으로 가른다: `2026-12-22 제목` (폴더 이름) 이나 `261222 제목` (그 안의 파일 이름).
+_DATED = re.compile(r"(?:(\d{4})-(\d{2})-(\d{2})|(\d{2})(\d{2})(\d{2}))[ _]+(.+?)( \(\d+\))?")
+
 #: 종류마다 제목 뒤에 붙는 말. "스키마 검토 회의" 의 회의록은 "스키마 검토 회의록" 이 된다.
 _TAILS = {"transcript": "전사본 transcript", "minutes": "회의록"}
 
 
 def folder_name(meeting: Meeting) -> str:
+    """회의 하나를 부르는 이름: `2026-12-22 스키마 검토 회의`. Drive 폴더 · 채널에 올리는 회의록 · Notion 회의록의 제목이 모두 이것이다."""
     return f"{meeting['date']} {' '.join(meeting['title'].split())}"
+
+
+def read_name(stem: str) -> tuple[str, str | None]:
+    """올린 파일의 이름(확장자 뺀 것)에서 (제목, 회의한 날). 날짜로 시작하지 않으면 이름 전체가 제목이고 날짜는 None 이다."""
+    #: 맥에서 올린 한글 이름은 자음과 모음이 풀려 올 수 있다. 붙여 놓아야 같은 제목을 같다고 본다.
+    stem = unicodedata.normalize("NFC", stem).strip()
+    if m := _DATED.fullmatch(stem):
+        try:
+            return m[7], date(int(m[1] or f"20{m[4]}"), int(m[2] or m[5]), int(m[3] or m[6])).isoformat()
+        except ValueError:
+            #: `991399 품번` 처럼 날짜가 아닌 숫자다.
+            pass
+    return stem, None
 
 
 def file_name(folder: str, kind: str, suffix: str) -> str:
@@ -53,7 +72,7 @@ def minutes_md(meeting: Meeting, draft: dict, approved_at: str, link: str | None
         f"- 승인: {approved_at}",
     ]
     return "\n\n".join([
-        f"# {meeting['title']}",
+        f"# {folder_name(meeting)}",
         f"> 승인한 시점의 기록입니다. 그 뒤에 바뀐 담당자 · 기한 · 완료 여부는 옮기지 않습니다. 지금 상태는 {now} 에서 봅니다.",
         "\n".join(about),
         section("결정", [f"- {d['text']}" for d in draft["decisions"]]),

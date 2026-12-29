@@ -18,6 +18,7 @@ import time
 import urllib.request
 from contextlib import contextmanager
 from datetime import date
+from itertools import batched
 from pathlib import Path
 from typing import Callable
 from urllib.parse import urlsplit
@@ -28,7 +29,7 @@ from slack_sdk import WebClient
 from slack_sdk.errors import SlackApiError
 from slack_sdk.http_retry.builtin_handlers import ConnectionErrorRetryHandler, RateLimitErrorRetryHandler, ServerErrorRetryHandler
 
-from . import config, registration, slack_view as view
+from . import config, registration, slack_view as view, voices
 from .approval import ApprovalService
 from .board import Board
 from .followup import FollowUp
@@ -36,6 +37,7 @@ from .graph import draft_version
 from .gcal import CalendarTool, GoogleAuth
 from .gdrive import DriveArchive
 from .notion import NotionTool
+from .papers import read_name
 from .people import Roster
 from .recorder import Recorder
 from .registration import Refused, Tool, Unclear, dry_tools
@@ -48,7 +50,7 @@ from .usage import require_price
 log = logging.getLogger(__name__)
 
 ACCEPTED = {".txt", ".md"}
-_RECORDINGS = {".m4a", ".mp3", ".wav", ".aac", ".ogg", ".flac", ".mp4", ".mov", ".webm"}
+_RECORDINGS = {".m4a", ".mp3", ".wav", ".aac", ".amr", ".ogg", ".flac", ".mp4", ".mov", ".webm"}
 MAX_BYTES = 1_000_000
 REMIND_AFTER_SECONDS = 24 * 60 * 60
 _EVERY_SECONDS = 600
@@ -152,7 +154,7 @@ def download_to(url: str, token: str, path: Path, size: int) -> str:
 
 
 class SlackDoor:
-    def __init__(self, service: ApprovalService, client, channel: str, approvers: set[str], fetch=download, link=None, board: Board | None = None, recorder: Recorder | None = None, fetch_to=download_to):
+    def __init__(self, service: ApprovalService, client, channel: str, approvers: set[str], fetch=download, link=None, board: Board | None = None, recorder: Recorder | None = None, fetch_to=download_to, cut=voices.cut):
         self.service, self.store, self.client = service, service.store, client
         self.channel, self.approvers, self.fetch = channel, approvers, fetch
         #: link 는 회의록 ID 를 주소로 바꾸는 함수다 (NotionTool.page_url). 연습이면 None.
@@ -162,9 +164,9 @@ class SlackDoor:
         if board:
             self.followup.show = board.draw
         #: recorder 가 없으면 녹음을 받지 않는다.
-        self.recorder, self.fetch_to = recorder, fetch_to
+        self.recorder, self.fetch_to, self.cut = recorder, fetch_to, cut
         if recorder:
-            recorder.names, recorder.changed = self._names, self._heard
+            recorder.names, recorder.changed, recorder.voices = self._names, self._heard, self._voices
             recorder.during = lambda run_id: self._alive(self._show_work, run_id)
         #: 상태를 읽고 그리는 것을 한 번에 하나씩 한다. 그러지 않으면 늦게 나간 "받아쓰는 중" 이 방금 누른 [접수 안 함] 의 화면을 덮을 수 있다.
         # ponytail: 회의가 여럿이어도 자물쇠는 하나다. Slack 호출 하나(1초 안쪽)만큼 서로 기다린다.
@@ -188,6 +190,8 @@ class SlackDoor:
         app.action("nudge")(self.on_nudge)
         app.action("open_change")(self.on_open_change)
         app.action("urge")(self.on_urge)
+        #: 주소가 달린 버튼도 눌렸다는 알림이 온다. 여는 일은 Slack 이 하므로 받았다고만 답한다.
+        app.action("listen")(lambda ack: ack())
         app.view("accept")(self.on_accept)
         #: 고르는 칸은 모두 action_id 가 "v" 다. 그 가운데 봇에게 묻는 것은 접수 창의 검색 칸뿐이다.
         app.options("v")(self.on_search)
@@ -281,6 +285,9 @@ class SlackDoor:
         except AlreadyRunning:
             #: 같은 녹음 둘이 거의 동시에 왔다. path 는 먼저 온 회의가 쓰고 있으므로 지우지 않는다 (part 는 이미 path 로 옮겨져 없다).
             return stop(self._already(key))
+        if before:
+            #: 전에 받아쓴 녹음이라 받아쓰기를 거치지 않는다. 목소리는 새 스레드에 다시 올린다.
+            self.store.move_recording(run_id, ("done",), "done", voices=self._voices(run_id, path, before))
         self.announce(run_id)
         self._quietly(self.roster.refresh)
 
@@ -310,6 +317,35 @@ class SlackDoor:
             text = "다 받아썼습니다. 위 메시지에서 [접수] 를 눌러 주세요." if rec["state"] == "done" else "받아쓰지 못했습니다. 위 메시지에 까닭이 있습니다."
             self._quietly(self._say, intake["thread_ts"] or intake["intake_ts"], f"<@{rec['asked_by']}> 님, {text}")
 
+    def _voices(self, run_id: str, path: Path, content: str) -> str | None:
+        """화자마다 말한 대목을 잘라 스레드에 올리고 {화자: 듣는 주소} 를 JSON 으로 돌려준다. 할 수 없으면 None."""
+        utterances = parse_transcript(content)[0]
+        #: 받아쓰는 사이에 [접수 안 함] 으로 끝난 회의나, 화자가 너무 많아 접수 창을 열 수 없는 회의에는 올리지 않는다.
+        if self.store.get_run(run_id)["status"] != "RECEIVED" or len(view.speakers(utterances)) > view.MAX_SPEAKERS:
+            return None
+        intake = self.store.get_intake(run_id)
+        thread = intake["thread_ts"] or intake["intake_ts"]
+        try:
+            links = registration.audited(self.store.note, run_id, "slack", "voices", self._post_voices, thread, self.cut(path, utterances))
+            return json.dumps(links, ensure_ascii=False)
+        except Exception as e:
+            #: 목소리는 고르는 데 쓰는 도움이다. 없어도 글을 보고 고를 수 있으므로 접수를 막지 않는다.
+            log.exception("화자별 목소리를 올리지 못함 %s", run_id)
+            lacks = isinstance(e, SlackApiError) and e.response["error"] == "missing_scope"
+            why = " 앱에 `files:write` 권한이 없습니다 (docs/SLACK.md 1절)." if lacks else ""
+            self._quietly(self._say, thread, f"화자별 목소리를 준비하지 못했습니다.{why} 접수 창에 적힌 말을 보고 골라 주세요.")
+            return None
+
+    def _post_voices(self, thread: str, clips: dict[str, bytes]) -> dict[str, str]:
+        #: 올리는 순서(주소 받기 → 보내기 → 채널에 걸기)는 SDK 가 한다. https://docs.slack.dev/messaging/working-with-files
+        links, about = {}, "화자마다 말한 대목을 세 군데까지 이어 붙였습니다. 들어 보고 접수 창에서 누구인지 골라 주세요.\n한 파일에서 두 사람의 목소리가 들리면 전사 서비스가 둘을 한 화자로 묶은 것입니다. 말을 더 많이 한 사람을 고르고, 승인할 때 [고쳐서 승인] 에서 담당자를 바로잡아 주세요."
+        for some in batched(clips.items(), 10):
+            files = [{"content": sound, "filename": f"{name}.m4a", "title": name} for name, sound in some]
+            sent = self.client.files_upload_v2(channel=self.channel, thread_ts=thread, initial_comment=about, file_uploads=files)
+            #: 올린 답에는 ID 와 제목만 있다고 적혀 있어, 듣는 주소는 따로 묻는다. https://docs.slack.dev/reference/methods/files.completeUploadExternal
+            links |= {f["title"]: self.client.files_info(file=f["id"])["file"]["permalink"] for f in sent["files"]}
+        return links
+
     def on_open_accept(self, ack, body, action) -> None:
         #: 버튼은 3초 안에 ack 하지 않으면 누른 사람에게 오류가 보인다. 그래서 모든 처리의 첫 줄이 ack 다.
         ack()
@@ -326,7 +362,10 @@ class SlackDoor:
             #: 전사본은 올릴 때 이미 걸렀다. 여기에 걸리는 것은 화자가 너무 잘게 갈린 녹음이다.
             if len(view.speakers(utterances)) > view.MAX_SPEAKERS:
                 return self._whisper(body, run_id, f"화자가 {view.MAX_SPEAKERS}명을 넘게 나뉘어 접수 창에 담을 수 없습니다. [접수 안 함] 을 누르고 전사본을 올려 주세요.")
-            modal = view.intake_modal(run_id, Path(intake["file_name"]).stem, date.today().isoformat(), utterances, people, self.store.known_roles(), self.store.known_contacts())
+            heard = json.loads((self.store.recording(run_id) or {}).get("voices") or "{}")
+            #: 파일 이름이 `2026-12-22 제목` 이면 날짜와 제목을 나눠 채운다. 그대로 제목에 넣으면 폴더 이름에 날짜가 두 번 붙는다.
+            title, day = read_name(Path(intake["file_name"]).stem)
+            modal = view.intake_modal(run_id, title, day or date.today().isoformat(), utterances, people, self.store.known_roles(), self.store.known_contacts(), heard)
             self.client.views_open(trigger_id=body["trigger_id"], view=modal)
 
     def on_search(self, ack, body) -> None:

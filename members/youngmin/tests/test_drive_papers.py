@@ -1,4 +1,6 @@
 """회의별 폴더 시험: 폴더와 파일의 이름, 큰 녹음 나눠 올리기, 등록 뒤의 전사본과 회의록. (네트워크 없음)"""
+import unicodedata
+
 import pytest
 
 from meeting_note_agent import audit, papers
@@ -6,7 +8,7 @@ from meeting_note_agent.registration import Unclear
 from meeting_note_agent.slack_door import SlackDoor
 from meeting_note_agent.transcript import load_eval_meeting, parse_transcript
 
-from test_slack import BOSS, CHANNEL, FakeSlack
+from test_slack import BOSS, CHANNEL, FakeSlack, World as SlackWorld
 from test_tools import World
 
 MEETING = {"title": "스키마 검토 회의", "date": "2026-12-22", "attendees": [{"name": "가나", "role": "팀장 (결정권자)"}, {"name": "다라", "role": ""}]}
@@ -31,6 +33,31 @@ def test_names_follow_the_folder(title, names):
     assert folder == f"2026-12-22 {title}" and made(folder) == [f"261222 {n}" for n in names]
     #: 이름이 겹친 회의는 세 파일의 끝에도 (2) 가 붙는다.
     assert made(folder + " (2)") == [f"261222 {n.rsplit('.', 1)[0]} (2).{n.rsplit('.', 1)[1]}" for n in names]
+
+
+@pytest.mark.parametrize("stem, title, day", [
+    ("2026-12-22 스키마 검토 회의", "스키마 검토 회의", "2026-12-22"),
+    ("261222 스키마 검토 회의 (2)", "스키마 검토 회의", "2026-12-22"),
+    ("2026-12-22_스키마 검토 회의", "스키마 검토 회의", "2026-12-22"),
+    (unicodedata.normalize("NFD", "261222 스키마 검토 회의"), "스키마 검토 회의", "2026-12-22"),
+    ("스키마 검토 회의 (2)", "스키마 검토 회의 (2)", None),
+    ("991399 품번 확인", "991399 품번 확인", None),
+    ("2026-12-22", "2026-12-22", None),
+])
+def test_file_name_gives_the_title_and_the_day(stem, title, day):
+    assert papers.read_name(stem) == (title, day)
+
+
+def test_file_named_like_the_folder_fills_the_window_and_every_title(tmp_path):
+    world = SlackWorld(tmp_path)
+    world.upload(name="2027-02-01 회식 준비.md")
+    world.click("open_accept", world.last_button("open_accept"))
+    blocks = {b.get("block_id"): b for b in world.slack.calls("views.open")[-1]["view"]["blocks"]}
+    title, day = blocks["title"]["element"]["initial_value"], blocks["date"]["element"]["initial_date"]
+    assert (title, day) == ("회식 준비", "2027-02-01")
+    meeting = {**MEETING, "title": title, "date": day}
+    minutes = papers.minutes_md(meeting, {"decisions": [], "action_items": [], "open_items": []}, "승인", None)
+    assert minutes.startswith("# 2027-02-01 회식 준비\n") and papers.folder_name(meeting) == "2027-02-01 회식 준비"
 
 
 def test_renamed_folder_still_gives_names():

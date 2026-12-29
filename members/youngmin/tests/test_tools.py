@@ -416,6 +416,8 @@ def test_long_text_is_split_and_too_many_blocks_are_refused(world):
     [quote] = next(b for b in page["children"] if b["type"] == "bulleted_list_item")["bulleted_list_item"]["children"]
     parts = [t["text"]["content"] for t in quote["quote"]["rich_text"]]
     assert "".join(parts) == "가" * 4500 and max(map(len, parts)) <= 2000
+    #: Notion 회의록의 제목은 Drive 폴더의 이름과 같다.
+    assert "".join(t["text"]["content"] for t in page["properties"]["제목"]["title"]) == "2026-12-28 가"
     #: 결정권자는 여럿일 수 있다. Notion 은 쉼표가 든 선택지 이름을 받지 않는다.
     assert prop(page, "결정권자") == [{"name": "나"}, {"name": "Kim Dana"}] and len(prop(page, "참석자")) == 3
     with pytest.raises(Refused, match="너무 많아"):
