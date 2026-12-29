@@ -9,6 +9,8 @@ from pathlib import Path
 from typing import Callable
 
 _OPEN = "status NOT IN ('REJECTED', 'FAILED', 'COMPENSATED')"
+#: 현황에서 뺀 회의(runs.hidden_at)의 체크와 고침은 밖으로 옮기지 않는다. 지운 Notion 페이지에 켤 때마다 다시 쓰려 하기 때문이다.
+_SHOWN = "run_id NOT IN (SELECT run_id FROM runs WHERE hidden_at IS NOT NULL)"
 _SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS runs (
     run_id        TEXT PRIMARY KEY,
@@ -21,7 +23,8 @@ CREATE TABLE IF NOT EXISTS runs (
     decided_at    TEXT,
     reason        TEXT,
     created_at    TEXT NOT NULL,
-    updated_at    TEXT NOT NULL
+    updated_at    TEXT NOT NULL,
+    hidden_at     TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS one_open_run ON runs(meeting_key)
     WHERE {_OPEN};
@@ -167,6 +170,8 @@ class Store:
                 db.execute("ALTER TABLE intakes ADD COLUMN minutes_ts TEXT")
             if "voices" not in [c["name"] for c in db.execute("PRAGMA table_info(recordings)")]:
                 db.execute("ALTER TABLE recordings ADD COLUMN voices TEXT")
+            if "hidden_at" not in [c["name"] for c in db.execute("PRAGMA table_info(runs)")]:
+                db.execute("ALTER TABLE runs ADD COLUMN hidden_at TEXT")
 
     def _connect(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.path, timeout=10)
@@ -416,7 +421,7 @@ class Store:
     def uncopied(self) -> list[dict]:
         """마지막 체크를 아직 Notion 에 옮기지 못한 할 일. 방금 누른 것부터."""
         #: 켰다가 바로 끈 것처럼 뒤의 줄이 있으면 앞의 줄은 옮기지 않는다. 마지막 상태만 맞으면 된다.
-        query = "SELECT * FROM (SELECT *, MAX(check_id) FROM checks GROUP BY item_key) WHERE copied_at IS NULL ORDER BY check_id DESC"
+        query = f"SELECT * FROM (SELECT *, MAX(check_id) FROM checks GROUP BY item_key) WHERE copied_at IS NULL AND {_SHOWN} ORDER BY check_id DESC"
         with closing(self._connect()) as db:
             return [dict(r) for r in db.execute(query)]
 
@@ -426,12 +431,19 @@ class Store:
 
     #: ── 여기부터 현황판(캔버스)에서 더한 것 ──
 
-    def runs_in(self, *statuses: str) -> list[dict]:
-        """이 상태들에 있는 실행. 오래된 것부터."""
+    def runs_in(self, *statuses: str, hidden: bool = False) -> list[dict]:
+        """이 상태들에 있는 실행. 오래된 것부터. 현황에서 뺀 회의는 없고, hidden 이면 뺀 회의만 있다."""
+        #: 현황판 · 홈 탭 · 60일 알림이 모두 이 함수로 회의를 고른다. 여기서 한 번 거르면 세 곳에서 함께 빠진다.
         #: 물음표의 수만 코드가 만들고 값은 따로 넘긴다. 값을 글로 이어 붙이지 않는다.
         with closing(self._connect()) as db:
-            rows = db.execute(f"SELECT * FROM runs WHERE status IN ({', '.join('?' * len(statuses))}) ORDER BY created_at", statuses)
+            rows = db.execute(f"SELECT * FROM runs WHERE status IN ({', '.join('?' * len(statuses))}) AND (hidden_at IS NOT NULL) = ? ORDER BY created_at", (*statuses, hidden))
             return [dict(r) for r in rows]
+
+    def hide(self, run_id: str, hidden: bool = True) -> bool:
+        """등록이 끝난 회의를 현황에서 빼거나(hidden) 되돌린다. 기록은 지우지 않는다. 바뀌었으면 True."""
+        query = "UPDATE runs SET hidden_at = ? WHERE run_id = ? AND status IN ('SUCCEEDED', 'MANUAL_REQUIRED') AND (hidden_at IS NOT NULL) != ?"
+        with closing(self._connect()) as db, db:
+            return db.execute(query, (_now() if hidden else None, run_id, hidden)).rowcount == 1
 
     def canvas(self, channel: str) -> str | None:
         """이 채널의 현황판으로 만든 캔버스의 ID."""
@@ -502,7 +514,7 @@ class Store:
         """mark(told_at · copied_at · moved_at)가 비어 있는 고침. 오래된 것부터."""
         #: 칸 이름은 물음표로 넘길 수 없다. 부르는 코드가 정한 이름만 들어오고, 사람이 적은 글은 오지 않는다.
         with closing(self._connect()) as db:
-            return [dict(r) for r in db.execute(f"SELECT * FROM changes WHERE {mark} IS NULL ORDER BY change_id")]
+            return [dict(r) for r in db.execute(f"SELECT * FROM changes WHERE {mark} IS NULL AND {_SHOWN} ORDER BY change_id")]
 
     def mark(self, change_id: int, mark: str) -> bool:
         """이 고침의 mark 에 지금 시각을 적는다. 이미 적혀 있으면 False."""
