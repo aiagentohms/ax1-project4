@@ -9,19 +9,22 @@ from datetime import date
 from hashlib import sha256
 from http import HTTPStatus
 from time import time
-from typing import Final, cast
+from typing import Final, TYPE_CHECKING, cast
 from urllib.parse import parse_qs
 
 from slack_sdk.signature import SignatureVerifier
 
 from ..config import SlackSettings
 from ..integrations.slack import (
-    ACTION_ID, AUDIO_TYPES, DATE_BLOCK, DECISION_BLOCK, FILE_BLOCK, MODAL_ID, SHORTCUT_ID,
+    ACTION_ID, AUDIO_TYPES, DATE_BLOCK, DECISION_BLOCK, DM_ACCEPT, FILE_BLOCK, MODAL_ID, SHORTCUT_ID,
     SlackIntakeAPI, SlackRequestError, intake_modal,
 )
 from ..integrations.slack import MAX_AUDIO_BYTES as MAX_AUDIO_BYTES
 from ..storage.slack_intake import IntakeDecision, IntakeStore
 from .drive_intake import DriveIntake
+
+if TYPE_CHECKING:
+    from .slack_review import SlackReview
 
 POLICY_VERSION: Final = "slack-local-only-v1"
 _LOG = logging.getLogger(__name__)
@@ -51,6 +54,7 @@ def _error(block: str, message: str) -> CallbackResult:
 class SlackIntake:
     def __init__(
         self, settings: SlackSettings, store: IntakeStore, api: SlackIntakeAPI, *, drive: DriveIntake | None = None,
+        review: "SlackReview | None" = None, private_meeting: bool = False,
     ) -> None:
         if drive and drive.store.path.resolve() != store.path.resolve():
             raise ValueError("Slack 접수와 Drive 예약은 같은 SQLite에 있어야 합니다.")
@@ -58,6 +62,11 @@ class SlackIntake:
         self._store = store
         self._api = api
         self._drive = drive
+        if review is not None and (drive is None or not drive.speaker_review
+                                   or not review.matches(settings, store.path, drive.folder_id)):
+            raise ValueError("Slack DM 검토는 같은 승인 범위의 전사·화자 확인 경로가 필요합니다.")
+        self._review = review
+        self._private_meeting = private_meeting
         self._policy = drive.policy if drive else POLICY_VERSION
         # https://docs.slack.dev/authentication/verifying-requests-from-slack/
         self._verifier = SignatureVerifier(settings.signing_secret)
@@ -86,7 +95,7 @@ class SlackIntake:
             return CallbackResult(HTTPStatus.BAD_REQUEST)
 
         kind = payload.get("type")
-        if kind not in ("shortcut", "view_submission"):
+        if kind not in ("shortcut", "view_submission") and not (kind == "block_actions" and self._review):
             # 닫기나 일반 파일 공유는 승인·거절이 아니다.
             return CallbackResult()
         app_id = payload.get("api_app_id")
@@ -94,10 +103,13 @@ class SlackIntake:
             _object(payload.get("team")).get("id") != self._settings.team_id
             or _object(payload.get("user")).get("id") != self._settings.approver_user_id
             or app_id not in (None, self._settings.app_id)
-            or (kind == "view_submission" and app_id != self._settings.app_id)
+            or (kind != "shortcut" and app_id != self._settings.app_id)
         ):
             return CallbackResult(HTTPStatus.FORBIDDEN)
         try:
+            if self._review and (kind == "block_actions" or (kind == "view_submission"
+                    and _object(payload.get("view")).get("callback_id") != MODAL_ID)):
+                return self._review.handle(payload)
             return self._shortcut(payload) if kind == "shortcut" else self._submission(payload)
         except sqlite3.Error:
             _LOG.warning("Slack 접수 기록을 확인하지 못했습니다.")
@@ -125,6 +137,7 @@ class SlackIntake:
             view_id = self._api.open_modal(trigger, intake_modal(
                 run_id, drive_folder_id=folder_id, transcribe=bool(self._drive and self._drive.transcribe),
                 speaker_review=bool(self._drive and self._drive.speaker_review),
+                dm_review=self._review is not None, private_meeting=self._private_meeting,
             ))
             self._store.record_view(run_id, view_id)
         except (SlackRequestError, sqlite3.Error):
@@ -154,9 +167,10 @@ class SlackIntake:
         values = _object(_object(view.get("state")).get("values"))
         option = _object(_value(values, DECISION_BLOCK, "radio_buttons").get("selected_option"))
         choice = option.get("value")
-        if choice not in ("accept", "reject"):
+        dm_app_id = self._settings.app_id if choice == DM_ACCEPT and self._review else None
+        if choice not in ("accept", "reject") and dm_app_id is None:
             return _error(DECISION_BLOCK, "접수 또는 접수 거절을 선택해 주세요.")
-        decision: IntakeDecision = "APPROVED" if choice == "accept" else "REJECTED"
+        decision: IntakeDecision = "REJECTED" if choice == "reject" else "APPROVED"
         if run.status == decision:
             return self._after_decision(run_id, decision)
         if run.status != "WAITING_APPROVAL" or run.expires_at <= time():
@@ -191,7 +205,7 @@ class SlackIntake:
                 return _error(FILE_BLOCK, "본인이 올린 100 MB 이하의 지원 오디오 파일이 필요합니다.")
             file_id = selected_id
             if self._drive:
-                if self._drive.approve(run, uploaded, meeting_date):
+                if self._drive.approve(run, uploaded, meeting_date, dm_review_app=dm_app_id):
                     return self._after_decision(run_id, decision)
                 current = self._store.get(run_id)
                 if current and current.status == decision:

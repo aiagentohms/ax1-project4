@@ -2,6 +2,8 @@
 
 ## 실행 방법
 
+Windows에서 `Start-Slack-Review.pyw`는 `%LOCALAPPDATA%/JeonggiSlackPrivateReview/launch.toml`이 있으면 우선 선택합니다. **접수 시작** 후 실제 회의용 비공개 Drive 문구를 확인합니다. 합성 전용 표시가 나오면 실제 녹음을 제출하지 않습니다. 기존 접수는 Slack 앱과의 원래 DM에서 확인하며, 대표 음성 공유와 화자 확인은 별도 버튼입니다.
+
 Python 3.11 이상이 필요합니다. 저장소 루트에서 가상환경을 만들고 의존성을 설치합니다(Windows Git Bash, `uv` 기준).
 
 ```bash
@@ -151,6 +153,21 @@ python -B -m jeonggi_workflow.notion_cli status --runtime-dir 'members/jeonggi/.
 - `--runtime-dir`은 초안 `drafts/`와 `state.sqlite3`를 보관한 **같은** 기존 로컬 폴더입니다. `publish`는 대상·내용·되돌릴 범위를 보여 주고 화면에 표시된 `PUBLISH …`를 정확히 입력한 경우에만 진행합니다. `REJECT`는 게시 없이 종료합니다. `--items 1 3`은 할 일 배열의 1번과 3번만 선택합니다. `--items`만 주면 회의록만 게시합니다. 옵션을 안 주면 확정 업무를 모두 미리 보여 줍니다. 승인 전에 중단하면 나중에 다시 검토할 수 있습니다.
 - 각 페이지는 원본 데이터 소스·제목·키·본문을 재조회해 확인합니다. 후속 등록 실패 시, 이 실행에서 새로 생성하고 검증한 미변경 페이지만 승인 범위에서 휴지통으로 보내고 재조회합니다. `MANUAL_REQUIRED`나 중단된 `EXECUTING`은 무조건 다시 실행하지 않습니다. 같은 SQLite의 `notion_publications`, `notion_publish_events`와 테스트 DB의 `Automation Key`로 남은 객체를 대조하세요. 기존 페이지 수정, 자동 재게시, 공유 PC/원격 승인, LangGraph 연결은 이 시험 경로의 범위 밖입니다.
 
+### CMD 없이 Slack 검토 시험 열기 (Windows)
+
+이 경로는 **승인된 합성 자료·비공개 테스트 공간 전용**입니다. 처음 한 번만 다음 설정을 준비합니다. 기존 실제 회의 폴더나 이미 승인한 접수를 새 모드로 올리지 않습니다.
+
+1. [Slack 앱 설정](https://api.slack.com/apps)의 **OAuth & Permissions → Bot Token Scopes**에서 기존 `commands`, `files:read`에 `im:write`, `chat:write`를 추가합니다. 대표 음성 공유까지 시험할 때만 `files:write`도 추가합니다. 권한을 바꿨으면 해당 테스트 앱을 다시 설치하고 로컬 `.env`의 토큰을 운영자가 확인합니다. **Interactivity & Shortcuts**의 Request URL은 승인된 ngrok 원점의 `/slack/interactions`로 설정합니다. 모델·화자 검토 포트는 등록하지 않습니다.
+2. [창 실행 설정 예제](slack-review-launch.example.toml)를 `%LOCALAPPDATA%\JeonggiSlackReviewTest\launch.toml`로 복사합니다. `project_dir`은 저장소 밖의 별도 테스트 폴더이며 새 접수 원장과 결과를 이곳에 저장합니다. 승인된 Slack·Drive 테스트용 `.env`가 다른 위치에 있으면 `intake_env`에 그 절대 경로를 지정합니다. 파일이나 기존 원장을 복사하지 않습니다. 생략하면 `project_dir/.env`를 읽습니다. ngrok 설치·승인된 도메인·전사 모델·Basalt 경로를 설정합니다. `slack_samples`는 플레이어 시험이 승인된 경우만 `true`로 둡니다.
+3. Slack 안에서 게시를 검토할 경우에만 `notion_env`를 지정합니다. 위와 같이 전용 테스트 DB를 연결하고, 전용 `.env`의 `NOTION_SLACK_APPROVER_USER_ID`에 `SLACK_APPROVER_USER_ID`와 같은 지정 검토자 Slack 사용자 ID를 설정합니다. OS 로그인 이름은 로컬 CLI에만 사용합니다. 이 모드를 켜도 접수나 화자 확인만으로는 게시되지 않습니다.
+4. 의존성이 설치된 Windows 가상환경의 `Scripts\pythonw.exe`로 [Start-Slack-Review.pyw](Start-Slack-Review.pyw)를 엽니다. 자주 쓰면 Windows 바로가기 대상에 **가상환경 `pythonw.exe`의 절대 경로**와 **이 `.pyw`의 절대 경로**를 차례로 한 번 설정합니다. 창의 **시험 시작**을 누르면 로컬 수신기를 확보한 다음 ngrok을 열고, 해당 수신기·인증 경계 확인 뒤 Drive 구독을 등록합니다. **준비 완료**가 뜬 뒤 Slack에서 접수합니다. 창을 닫거나 종료 시간이 되면 이 창의 수신기·터널·구독만 닫습니다. 기존 구독이나 포트를 점유한 프로세스는 종료하지 않습니다.
+
+Slack에서는 **Drive·로컬 처리 + 내 검토 DM 승인**을 선택합니다. 이 실행의 상태가 봇과의 1:1 DM 메시지 하나에 갱신됩니다. **대표 음성 DM 공유**를 별도로 확인하면 라벨별 WAV 한 개(합계 최대 12개)가 그 메시지의 스레드에 첨부됩니다. 공유하지 않거나 샘플이 없는 경우에는 창의 **로컬 화자 검토**에서 재생할 수 있습니다. **화자 확인**에서는 날짜와 이름을 입력하며, 모르는 사람은 비워 둡니다. 초안이 검증되면 **초안 검토**에서 게시 대상 DB와 전체 게시 항목을 보고 **Notion 게시 승인** 또는 거절을 선택합니다. 승인된 항목의 재조회가 끝나면 같은 DM에 회의록 링크를 표시합니다. Slack 팝업에 담을 수 없는 큰 게시안이나 항목별 선택은 로컬 승인 명령을 사용합니다.
+
+메모: 상태 DM은 승인된 검토자에게만 보내고 녹음 원본·전사문은 첨부하지 않습니다. 공유를 승인한 샘플 파일은 Slack에 남습니다. DM이나 샘플 전송을 확인하지 못하면 자동으로 재전송하지 않으므로 앱 DM과 로컬 `slack_intake_events`를 먼저 대조하세요. 전사·추출 또는 Notion 작업 중에는 PC와 창을 켜 둡니다. Windows 창과 로컬 대역으로 전체 흐름을 시험했으며, **새 Slack DM의 WAV 재생 및 Slack에서 승인한 Notion 게시의 실서비스 검증은 별도**입니다.
+
+기존 수동 서버 실행을 유지하려면 위 `--speaker-review` 명령에 `--slack-review`를 추가합니다. 필요한 경우 `--intake-env <승인된 테스트 .env 절대 경로>`, `--slack-review-samples`, `--slack-notion-env <전용 .env 절대 경로>`를 지정할 수 있습니다. 수동 명령에서는 기존대로 운영자가 터널·구독을 별도로 관리합니다.
+
 ## 도구와 기술
 
 - 현재: Python(`http.server`, `sqlite3`, `unittest`), Slack·Google Drive 공식 Python SDK, Google OAuth Desktop 인증, Notion 공식 REST API 연동 시험 경로, `python-dotenv`, 로컬 Cohere Transcribe 2.0·DiariZen, 로컬 화자 확인, Ollama·Basalt 선택형 추출과 Pydantic 결과 검증.
@@ -160,10 +177,11 @@ python -B -m jeonggi_workflow.notion_cli status --runtime-dir 'members/jeonggi/.
 
 1. Slack 접수 요청을 검증하고 승인 대기 상태를 기록한 뒤 모달을 엽니다.
 2. 승인된 제출만 Drive에 복사하고, 변경 목록에서 원본을 확인한 뒤 전사·추출합니다.
-3. 팀장 검토 후 최신 초안이 승인된 경우에만 Notion·Calendar에 반영하고, 최종 담당자에게 Slack으로 알립니다.
+3. 로컬 또는 비공개 Slack 시험 검토에서 최신 초안을 별도 승인한 경우에만 테스트 Notion에 반영하고 재조회합니다.
+4. 승인된 Calendar 일정 반영과 최종 담당자 Slack 배정 통지는 후속 단계입니다.
 
 [문제 정의](docs/problem.md) · [아키텍처](docs/architecture.md) · [요구사항](docs/requirements.md) · [산출물](docs/deliverables.md) · [완료 기준](docs/completion-criteria.md)
 
 ## 아직 안 되는 것
 
-`--speaker-review`를 쓰지 않으면 기존대로 로컬 전사까지만 진행합니다. Notion은 별도의 로컬 승인 명령으로 시험할 수 있습니다. 전사 원문의 Drive 보관, API 전사, LangGraph 실행·재개, Slack에서의 최종 검토·배정 통지, Calendar 등록과 전체 평가 실행은 아직 연결하지 않았습니다.
+`--speaker-review`를 쓰지 않으면 기존대로 로컬 전사까지만 진행합니다. `--slack-review`를 쓰지 않으면 Slack 진행 DM이나 검토는 발송하지 않습니다. 전사 원문의 Drive 보관, API 전사, LangGraph 실행·재개, 최종 담당자 배정 통지, Calendar 등록과 전체 평가 실행은 아직 연결하지 않았습니다.

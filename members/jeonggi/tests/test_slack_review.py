@@ -1,0 +1,353 @@
+"""서명된 Slack 접수에서 비공개 검토와 별도 게시 승인까지 합성 검증한다."""
+from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from copy import deepcopy
+from http.client import HTTPConnection
+import json
+import sqlite3
+from threading import Thread
+from time import time
+import unittest
+from unittest.mock import patch
+from urllib.parse import urlencode
+from uuid import uuid4
+
+from test_drive_intake import FakeSlack, _FOLDER, _SETTINGS
+from test_notion_publish import DummyNotion, _SOURCE
+
+from jeonggi_workflow.integrations.drive import ChangePage
+from jeonggi_workflow.integrations.notion import NotionClient
+from jeonggi_workflow.integrations.slack import ACTION_ID, DATE_BLOCK, DECISION_BLOCK, SlackRequestError
+from jeonggi_workflow.integrations.slack_review import Blocks, Clip
+from jeonggi_workflow.server import create_server
+from jeonggi_workflow.workflow.drive_intake import DriveIntake
+from jeonggi_workflow.workflow.slack_intake import SlackIntake
+from jeonggi_workflow.workflow.notion_publish import NotionPublisher
+
+_DM, _TS = "DTEST", "1234567890.012345"
+_ACTOR = f"slack:{_SETTINGS.team_id}:{_SETTINGS.app_id}:{_SETTINGS.approver_user_id}"
+
+
+class ReviewTransport:
+    def __init__(self, slack: FakeSlack) -> None:
+        self.slack = slack
+        self.messages: list[tuple[str, str, Blocks]] = []
+        self.uploads: list[list[Clip]] = []
+        self.post_response_lost = False
+        self.update_response_lost = False
+        self.share_response_lost = False
+
+    def open_dm(self) -> str:
+        return _DM
+
+    def post_status(self, channel: str, text: str, blocks: Blocks) -> str:
+        assert channel == _DM
+        self.messages.append(("post", text, blocks))
+        if self.post_response_lost:
+            raise SlackRequestError("synthetic response loss")
+        return _TS
+
+    def update_status(self, channel: str, ts: str, text: str, blocks: Blocks) -> None:
+        assert (channel, ts) == (_DM, _TS)
+        self.messages.append(("update", text, blocks))
+        if self.update_response_lost:
+            raise SlackRequestError("synthetic response loss")
+
+    def open_modal(self, trigger: str, view: dict[str, object]) -> str:
+        return self.slack.open_modal(trigger, view)
+
+    def send_samples(self, channel: str, ts: str, clips: Sequence[Clip]) -> tuple[str, ...]:
+        assert (channel, ts) == (_DM, _TS)
+        self.uploads.append(list(clips))
+        if self.share_response_lost:
+            raise SlackRequestError("synthetic response loss")
+        return tuple(f"FCLIP{i}" for i in range(len(clips)))
+
+
+class SlackReviewTests(unittest.TestCase):
+    def setUp(self) -> None:
+        from test_speaker_review import SpeakerReviewTests
+        from jeonggi_workflow.storage.slack_review import SlackReviewStore
+        from jeonggi_workflow.workflow.slack_review import SlackReview
+
+        self.upstream = SpeakerReviewTests()
+        self.upstream.setUp()
+        self.addCleanup(self.upstream.doCleanups)
+        self.upstream.enable_review()
+        self.transport = ReviewTransport(self.upstream.slack)
+        self.notion = DummyNotion()
+        runtime = self.upstream.settings.runtime_dir
+        client = NotionClient("fixture-not-a-token", _SOURCE)
+        mocked = patch.object(client, "_request", side_effect=self.notion.request)
+        mocked.start()
+        self.addCleanup(mocked.stop)
+        self.publisher = NotionPublisher(runtime, client, _ACTOR)
+        self.state = SlackReviewStore(self.upstream.store.path, _SETTINGS, _FOLDER)
+        self.review = SlackReview(self.state, self.transport, self.upstream.review,
+                                  publisher=self.publisher, allow_samples=True)
+        self.upstream.intake = SlackIntake(_SETTINGS, self.upstream.store, self.upstream.slack, drive=DriveIntake(
+            self.upstream.store, self.upstream.slack, self.upstream.drive, _FOLDER, transcribe=True, speaker_review=True,
+        ), review=self.review)
+
+    def intake(self, choice: str = "accept_review_dm", *, copy: bool = True) -> dict:
+        self.run_id = self.upstream.open()
+        req: dict = self.upstream.submission(self.run_id, choice)
+        del req["view"]["state"]["values"][DATE_BLOCK]
+        for ack in (self.upstream.send(req), self.upstream.send(req)):
+            self.assertEqual(ack.status, 200)
+            self.assertIsNone(ack.payload)
+            if copy and choice != "reject":
+                assert ack.after_ack is not None
+                ack.after_ack()
+        return req
+
+    def transcribe(self) -> None:
+        watch = self.upstream.store.watch_for(_FOLDER)
+        assert watch is not None
+        drive = self.upstream.drive
+        drive.pages[watch.cursor] = ChangePage(tuple(drive.uploads), watch.cursor + "-next", False)
+        self.assertEqual(self.upstream.feed.notify(self.upstream.headers()), 204)
+        self.assertTrue(self.upstream.worker.run_one())
+        self.review.project_once()
+
+    def button(self, action: str) -> dict:
+        return {"type": "block_actions", "team": {"id": _SETTINGS.team_id},
+                "api_app_id": _SETTINGS.app_id, "user": {"id": _SETTINGS.approver_user_id},
+                "trigger_id": uuid4().hex, "channel": {"id": _DM}, "message": {"ts": _TS},
+                "container": {"type": "message", "channel_id": _DM, "message_ts": _TS},
+                "actions": [{"type": "button", "action_id": action, "value": self.run_id}]}
+
+    def modal(self, action: str) -> tuple[dict, str]:
+        click = self.button(action)
+        size = len(self.upstream.slack.views)
+        callback = self.upstream.send(click)
+        self.assertEqual(callback.status, 200)
+        assert callback.after_ack is not None
+        callback.after_ack()
+        self.assertEqual(len(self.upstream.slack.views), size + 1)
+        self.assertIsNone(self.upstream.send(click).after_ack)
+        return self.upstream.slack.views[-1], f"VTEST{size + 1}"
+
+    def submit(self, view: dict, view_id: str, values: dict) -> dict:
+        return {"type": "view_submission", "team": {"id": _SETTINGS.team_id}, "api_app_id": _SETTINGS.app_id,
+                "user": {"id": _SETTINGS.approver_user_id}, "view": {"callback_id": view["callback_id"],
+                    "id": view_id, "private_metadata": view["private_metadata"], "state": {"values": values}}}
+
+    def speaker(self) -> None:
+        _, self.speaker_submission = self.speaker_form()
+        outcome = self.upstream.send(self.speaker_submission)
+        self.assertIsNone(outcome.payload)
+        self.assertEqual(outcome.status, 200)
+        self.assertTrue(self.upstream.review.extract_one())
+        self.assertFalse(self.upstream.review.extract_one())
+        self.review.project_once()
+
+    def speaker_form(self) -> tuple[dict, dict]:
+        view, vid = self.modal("review_speakers")
+        inputs = {block["block_id"]: {ACTION_ID: {"type": block["element"]["type"]}}
+                  for block in view["blocks"] if block["type"] == "input"}
+        inputs["review_date"][ACTION_ID]["selected_date"] = "2026-12-21"
+        inputs["speaker_0"][ACTION_ID]["value"] = "가상검토자"
+        return view, self.submit(view, vid, inputs)
+
+    def publication(self, decision: str = "approve") -> tuple[dict, dict]:
+        view, vid = self.modal("review_draft")
+        values = {"publish_decision": {ACTION_ID: {"type": "radio_buttons", "selected_option": {"value": decision}}}}
+        return view, self.submit(view, vid, values)
+
+    def event_count(self, kind: str) -> int:
+        with closing(sqlite3.connect(self.upstream.store.path)) as db:
+            return db.execute("SELECT count(*) FROM slack_intake_events WHERE run_id=? AND kind=?",
+                              (self.run_id, kind)).fetchone()[0]
+
+    def test_status_sample_speaker_and_publish_use_one_run(self):
+        self.intake()
+        self.assertEqual(self.transport.messages, [])
+        self.review.project_once()
+        self.assertIn("Drive", self.transport.messages[-1][1])
+        self.transcribe()
+        self.assertIn("화자 확인", self.transport.messages[-1][1])
+        self.assertEqual(self.transport.uploads, [])
+        callback = self.upstream.send(self.button("review_share_samples"))
+        self.assertEqual(callback.status, 200)
+        self.assertEqual(self.transport.uploads, [])
+        self.assertTrue(self.review.work_once())
+        self.assertFalse(self.review.work_once())
+        clips, = self.transport.uploads
+        self.assertEqual(len(clips), 2)
+        self.assertTrue(all(audio.startswith(b"RIFF") and audio[8:12] == b"WAVE" for _, _, audio in clips))
+        self.assertEqual(len(self.upstream.drive.uploads), 1)
+        self.assertEqual(len(self.upstream.drive.downloads), 1)
+        self.speaker()
+        self.assertEqual(self.notion.calls, [])
+        self.assertIn("초안", self.transport.messages[-1][1])
+        view, req = self.publication()
+        preview = json.dumps(view, ensure_ascii=False)
+        self.assertIn(_SOURCE, preview)
+        self.assertIn("자료 정리", preview)
+        self.assertIn("기한 없음", preview)
+        self.assertNotIn("자료는 제가 정리할게요", preview)
+        self.assertEqual(self.notion.calls, [])
+        with ThreadPoolExecutor(2) as pool:
+            self.assertTrue(all(response.status == 200 for response in pool.map(self.upstream.send, (req, req))))
+        self.assertEqual(self.notion.calls, [])
+        self.assertTrue(self.review.work_once())
+        self.assertFalse(self.review.work_once())
+        outcome = self.publisher.status(self.run_id)
+        assert outcome is not None and outcome.meeting_url is not None
+        self.assertEqual(outcome.state, "SUCCEEDED")
+        self.assertEqual(len(self.notion.pages), 2)
+        self.assertEqual(len(self.notion.taken), 2)
+        self.assertIn(("GET", f"/pages/{outcome.meeting_page_id}", None), self.notion.calls)
+        self.review.project_once()
+        self.assertIn("재조회", self.transport.messages[-1][1])
+        self.assertIn(outcome.meeting_url, json.dumps(self.transport.messages[-1][2]))
+        self.assertEqual([call[0] for call in self.transport.messages].count("post"), 1)
+        for kind in ("APPROVED", "SLACK_DM_AUTHORIZED", "SLACK_SAMPLES_APPROVED", "SLACK_PUBLICATION_APPROVE_QUEUED"):
+            self.assertEqual(self.event_count(kind), 1)
+
+    def test_refusal_or_local_only_never_retroactively_authorizes_dm(self):
+        self.intake("reject")
+        self.review.project_once()
+        self.assertEqual(self.upstream.drive.uploads, [])
+        self.assertEqual(self.event_count("SLACK_DM_AUTHORIZED"), 0)
+        req = self.intake("accept")
+        self.transcribe()
+        req["view"]["state"]["values"][DECISION_BLOCK][ACTION_ID]["selected_option"]["value"] = "accept_review_dm"
+        replay = self.upstream.send(req)
+        if replay.after_ack:
+            replay.after_ack()
+        self.review.project_once()
+        self.assertEqual(self.transport.messages, [])
+        self.assertEqual(self.event_count("SLACK_DM_AUTHORIZED"), 0)
+
+    def test_signed_click_must_match_approver_app_workspace_and_exact_dm_message(self):
+        self.intake()
+        self.transcribe()
+        original = self.button("review_share_samples")
+        for mutate in (lambda p: p["user"].update(id="UOTHER"), lambda p: p.update(api_app_id="AOTHER"),
+                       lambda p: p["team"].update(id="TOTHER"), lambda p: p["channel"].update(id="COTHER"),
+                       lambda p: p["container"].update(message_ts="1.000000"),
+                       lambda p: p["actions"][0].update(value="0" * 32)):
+            callback = deepcopy(original)
+            mutate(callback)
+            self.assertEqual(self.upstream.send(callback).status, 403)
+        self.assertFalse(self.review.work_once())
+        self.assertEqual(self.transport.uploads, [])
+
+    def test_missing_or_wrong_signature_on_public_callback_never_releases_sharing(self):
+        self.intake()
+        self.transcribe()
+        self.assertFalse(self.review.work_once())
+        with create_server(self.upstream.settings, self.upstream.intake) as server:
+            thread = Thread(target=server.serve_forever)
+            thread.start()
+            try:
+                with closing(HTTPConnection("127.0.0.1", server.server_port, timeout=4)) as http:
+                    data = urlencode({"payload": json.dumps(self.button("review_share_samples"))}).encode()
+                    headers = {"Content-Type": "application/x-www-form-urlencoded", "X-Slack-Request-Timestamp": str(int(time())),
+                               "X-Slack-Signature": "v0=" + "0" * 64}
+                    http.request("POST", "/slack/interactions", data, headers)
+                    self.assertEqual(http.getresponse().status, 401)
+                    http.request("GET", "/api/runs/" + self.run_id)
+                    self.assertEqual(http.getresponse().status, 404)
+            finally:
+                server.shutdown()
+                thread.join()
+        self.assertFalse(self.review.work_once())
+        self.assertEqual(self.transport.uploads, [])
+
+    def test_uncertain_message_or_sample_write_is_not_automatically_repeated(self):
+        self.transport.post_response_lost = True
+        self.intake()
+        self.review.project_once()
+        self.review.project_once()
+        self.assertEqual(len(self.transport.messages), 1)
+        self.assertEqual(self.event_count("SLACK_DM_UNVERIFIED"), 1)
+        self.assertEqual(self.upstream.send(self.button("review_share_samples")).status, 403)
+
+    def test_lost_sample_response_reports_manual_readback_without_resending(self):
+        self.intake()
+        self.transcribe()
+        self.transport.share_response_lost = True
+        click = self.button("review_share_samples")
+        for _ in range(2):
+            self.upstream.send(click)
+            self.review.work_once()
+        self.review.project_once()
+        self.assertEqual(len(self.transport.uploads), 1)
+        self.assertIn("확인하지 못", self.transport.messages[-1][1])
+        self.assertEqual(self.event_count("SLACK_SAMPLES_UNVERIFIED"), 1)
+
+    def test_publish_reject_requires_exact_modal_and_creates_no_pages(self):
+        self.intake()
+        self.transcribe()
+        self.speaker()
+        _, req = self.publication("reject")
+        forged = deepcopy(req)
+        forged["view"]["id"] = "VOTHER"
+        self.assertEqual(self.upstream.send(forged).status, 403)
+        self.assertFalse(self.review.work_once())
+        self.assertEqual(self.upstream.send(req).status, 200)
+        self.assertTrue(self.review.work_once())
+        outcome = self.publisher.status(self.run_id)
+        assert outcome is not None
+        self.assertEqual(outcome.state, "REJECTED")
+        self.assertEqual(self.notion.calls, [])
+
+    def test_older_draft_modal_and_modified_artifact_cannot_publish(self):
+        self.intake()
+        self.transcribe()
+        self.speaker()
+        _, old = self.publication()
+        _, newer = self.publication()
+        self.upstream.send(old)
+        self.review.work_once()
+        self.assertEqual(self.notion.calls, [])
+        job = self.upstream.review_store.get_review(self.run_id)
+        assert job is not None and job.draft is not None
+        path = self.upstream.settings.runtime_dir / job.draft
+        path.write_bytes(path.read_bytes() + b" ")
+        self.upstream.send(newer)
+        self.review.work_once()
+        self.assertEqual(self.notion.calls, [])
+
+    def test_invalid_model_output_never_displays_publish_action(self):
+        self.intake()
+        self.transcribe()
+        self.upstream.model.failure = True
+        self.speaker()
+        _, text, blocks = self.transport.messages[-1]
+        self.assertIn("추출 실패", text)
+        self.assertNotIn("review_draft", json.dumps(blocks))
+        self.assertEqual(self.notion.calls, [])
+
+    def test_expired_modal_cannot_queue_posting_and_approved_pages_can_be_compensated(self) -> None:
+        self.intake()
+        self.transcribe()
+        self.speaker()
+        _, stale = self.publication()
+        with patch("jeonggi_workflow.workflow.slack_review.time", return_value=time() + 901):
+            payload = self.upstream.send(stale).payload
+            assert payload is not None
+            self.assertEqual(payload["response_action"], "errors")
+        self.assertFalse(self.review.work_once())
+        self.assertEqual(self.notion.calls, [])
+        _, confirmed = self.publication()
+        self.notion.fail_create_at = 2
+        self.assertEqual(self.upstream.send(confirmed).status, 200)
+        self.assertTrue(self.review.work_once())
+        self.review.project_once()
+        self.assertIn("되돌리고 확인", self.transport.messages[-1][1])
+        self.assertNotIn("Notion 회의록 열기", json.dumps(self.transport.messages[-1][2], ensure_ascii=False))
+        self.assertTrue(all(page["in_trash"] for page in self.notion.pages.values()))
+
+    def test_an_update_response_loss_does_not_repeat_the_same_write(self) -> None:
+        self.intake()
+        self.review.project_once()
+        self.transport.update_response_lost = True
+        self.transcribe()
+        self.review.project_once()
+        self.assertEqual([item[0] for item in self.transport.messages], ["post", "update"])
+        self.assertEqual(self.event_count("SLACK_DM_UPDATE_UNVERIFIED"), 1)

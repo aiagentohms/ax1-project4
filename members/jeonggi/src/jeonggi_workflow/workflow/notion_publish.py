@@ -40,7 +40,7 @@ def _line(value: str) -> str:
     return line
 
 
-def _plan(run_id: str, draft: DraftFiles, target: str, items: tuple[int, ...] | None) -> ApprovalPlan:
+def _plan(run_id: str, draft: DraftFiles, target: str, items: tuple[int, ...] | None, nonce: str) -> ApprovalPlan:
     try:
         result = ResultFile.model_validate_json(draft.result)
         confirmation = json.loads(draft.confirmation)
@@ -93,7 +93,7 @@ def _plan(run_id: str, draft: DraftFiles, target: str, items: tuple[int, ...] | 
         records.append(NotionRecord(f"jp1:{run_id}:{index}", _line(f"[업무] {task}"),
                                     (_line(f"담당: {owner}"), *due, f"회의 실행: {run_id}",
                                      f"근거 발화: {', '.join(refs['action_items', index - 1])}")))
-    return ApprovalPlan(run_id, draft.stamp, target, tuple(records), len(result.action_items) - len(items), uuid4().hex)
+    return ApprovalPlan(run_id, draft.stamp, target, tuple(records), len(result.action_items) - len(items), nonce)
 
 
 class NotionPublisher:
@@ -102,15 +102,25 @@ class NotionPublisher:
         self.store = NotionPublishStore(runtime)
 
     def _authorize(self, actor: str) -> None:
-        # 호출자는 입력 문자열이 아니라 열린 로컬 터미널의 OS 계정을 전달한다.
+        # 호출자는 로컬 OS 계정 또는 서명이 검증된 Slack의 고정 주체를 전달한다.
         if not actor or not self.approver or actor != self.approver:
             raise PublishError("publish_approver_mismatch")
 
     def prepare(self, run_id: str, actor: str, *, items: tuple[int, ...] | None = None) -> ApprovalPlan:
-        self._authorize(actor)
-        plan = _plan(run_id, self.store.draft(run_id), self.client.data_source_id, items)
-        self.store.stage(run_id, plan.stamp, plan.revision, plan.data_source_id, tuple(record.key for record in plan.records))
+        plan = self.preview(run_id, actor, items=items)
+        self.stage(plan, actor)
         return plan
+
+    def preview(self, run_id: str, actor: str, *, items: tuple[int, ...] | None = None,
+                nonce: str | None = None) -> ApprovalPlan:
+        self._authorize(actor)
+        return _plan(run_id, self.store.draft(run_id), self.client.data_source_id, items, nonce or uuid4().hex)
+
+    def stage(self, plan: ApprovalPlan, actor: str) -> None:
+        self._authorize(actor)
+        if plan.data_source_id != self.client.data_source_id:
+            raise PublishError("publish_stale")
+        self.store.stage(plan.run_id, plan.stamp, plan.revision, plan.data_source_id, tuple(record.key for record in plan.records))
 
     def status(self, run_id: str) -> PublishOutcome | None:
         return self.store.status(run_id)

@@ -7,6 +7,7 @@ from pathlib import Path
 from time import time
 
 from .slack_intake import IntakeRun, IntakeStore
+from .slack_review import authorize_dm
 
 _TRANSCRIPTION_POLICY = "drive-local-transcription-sandbox-v1"
 _SPEAKER_REVIEW_POLICY = "drive-local-speaker-review-sandbox-v1"
@@ -102,11 +103,24 @@ class DriveStore(IntakeStore):
                 );
             """)
 
+    def verified_origin(self, job: DriveTranscriptionJob) -> str:
+        with self._connect() as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='private_recovery_sources'").fetchone():
+                return job.copy.run_id
+            row = db.execute("SELECT * FROM private_recovery_sources WHERE run_id=?", (job.copy.run_id,)).fetchone()
+            if row is None:
+                return job.copy.run_id
+            if (row["file_id"], row["folder_id"], row["version"], row["digest"]) != (
+                    job.copy.drive_file_id, job.copy.folder_id, job.drive_version, job.source_sha256):
+                raise ValueError("복구 원본 연결 불일치")
+            return row["origin_run"]
+
     def approve_copy(
         self, run: IntakeRun, *, folder_id: str, file_id: str, meeting_date: str | None, mime_type: str, size: int,
-        transcribe: bool = False, speaker_review: bool = False,
+        transcribe: bool = False, speaker_review: bool = False, dm_review_app: str | None = None,
     ) -> bool:
         if ((meeting_date is None) != speaker_review
+                or (dm_review_app is not None and not speaker_review)
                 or run.policy_version != drive_policy(folder_id, transcribe=transcribe, speaker_review=speaker_review)):
             return False
         with self._connect() as db:
@@ -138,6 +152,8 @@ class DriveStore(IntakeStore):
                    VALUES (?, ?, ?, ?, 'QUEUED')""", (run.run_id, folder_id, mime_type, size),
             )
             self._event(db, run.run_id, "DRIVE_COPY_QUEUED", time())
+            if dm_review_app is not None:
+                authorize_dm(db, run, dm_review_app)
         return True
 
     def claim_copy(self, run_id: str, folder_id: str) -> CopyJob | None:

@@ -5,6 +5,7 @@ import re
 import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from hashlib import file_digest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -86,7 +87,8 @@ class DriveTranscriber:
     def _require_original(self, job: DriveTranscriptionJob, file_id: str) -> None:
         item = self._api.get_file(file_id)
         caps = item.get("capabilities") if item else None
-        if (not matches_original(item, job.copy) or original_version(item) != job.drive_version
+        origin = self._store.verified_origin(job)
+        if (not matches_original(item, replace(job.copy, run_id=origin)) or original_version(item) != job.drive_version
                 or not isinstance(caps, dict) or caps.get("canDownload") is not True):
             raise SpeechError("drive_original_changed")
         checksum = item.get("sha256Checksum") if item else None

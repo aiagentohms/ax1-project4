@@ -12,6 +12,19 @@ DRIVE_NOTIFICATION_PATH: Final = "/drive/notifications"
 DRIVE_FILE_SCOPE: Final = "https://www.googleapis.com/auth/drive.file"
 
 
+def intake_env_path(path: Path) -> Path:
+    message = "접수 설정은 기존 테스트용 .env의 절대 경로를 지정하세요."
+    if not path.is_absolute() or path.name != ".env":
+        raise ValueError(message)
+    try:
+        resolved = path.resolve(strict=True)
+        if resolved.name == ".env" and resolved.is_file():
+            return resolved
+    except (OSError, RuntimeError):
+        pass
+    raise ValueError(message)
+
+
 def external_drive_env(path: Path) -> Path:
     path = path.expanduser()
     if not path.is_absolute() or path.name != ".env":
@@ -20,6 +33,22 @@ def external_drive_env(path: Path) -> Path:
     if path.name != ".env" or any((parent / ".git").exists() for parent in path.parents):
         raise ValueError("Drive 인증 .env는 Git 작업 트리 밖에 두세요.")
     return path
+
+
+def read_notion_env(path: Path) -> dict[str, str | None]:
+    if not path.is_absolute() or path.name != ".env":
+        raise ValueError("notion_config_location")
+    path = path.resolve()
+    if path.name != ".env" or any((parent / ".git").exists() for parent in path.parents):
+        raise ValueError("notion_config_location")
+    if not path.is_file():
+        raise ValueError("notion_config_missing")
+    try:
+        if path.stat().st_size > 16_384:
+            raise ValueError("notion_config_invalid")
+        return dict(dotenv_values(path, interpolate=False, encoding="utf-8-sig"))
+    except (OSError, UnicodeError):
+        raise ValueError("notion_config_invalid") from None
 
 
 @dataclass(frozen=True, slots=True)

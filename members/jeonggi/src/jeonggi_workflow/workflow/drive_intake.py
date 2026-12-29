@@ -63,10 +63,11 @@ class DriveIntake:
         watch = self.store.watch_for(self.folder_id)
         return bool(watch and watch.active)
 
-    def approve(self, run: IntakeRun, audio: SlackFile, meeting_date: str | None) -> bool:
+    def approve(self, run: IntakeRun, audio: SlackFile, meeting_date: str | None, *, dm_review_app: str | None = None) -> bool:
         return self.store.approve_copy(run, folder_id=self.folder_id, file_id=audio.file_id,
                                        meeting_date=meeting_date, mime_type=audio.mime_type, size=audio.size,
-                                       transcribe=self.transcribe, speaker_review=self.speaker_review)
+                                       transcribe=self.transcribe, speaker_review=self.speaker_review,
+                                       dm_review_app=dm_review_app)
 
     def copy(self, run_id: str) -> None:
         # ACK 뒤에만 실행한다. DB 선점은 중복 제출에서 같은 작업을 한 번만 허용한다.
@@ -112,7 +113,7 @@ class DriveFeed:
         self._folder_id = folder_id
         self._feed_lock = Lock()
 
-    def register_watch(self, address: str) -> None:
+    def register_watch(self, address: str) -> Watch:
         url = urlsplit(address)
         if (url.scheme != "https" or not url.hostname or url.netloc != url.hostname
                 or url.path != DRIVE_NOTIFICATION_PATH or url.query or url.fragment):
@@ -132,11 +133,17 @@ class DriveFeed:
         resource, returned_expiry = self._api.watch(watch.cursor, channel_id, token, address, expires_ms)
         if not self._store.confirm_watch(channel_id, resource, returned_expiry / 1000):
             raise DriveRequestError("Drive 구독 결과를 기록하지 못했습니다.")
+        saved = self._store.watch_for(self._folder_id)
+        if saved is None or (saved.channel_id, saved.resource_id) != (channel_id, resource):
+            raise DriveRequestError("Drive 구독 재조회 결과가 일치하지 않습니다.")
+        return saved
 
-    def stop_watch(self) -> None:
+    def stop_watch(self, *, expected: Watch | None = None) -> None:
         watch = self._store.watch_for(self._folder_id)
         if not watch or not watch.channel_id or not watch.resource_id:
             raise DriveRequestError("중지할 Drive 구독이 확인되지 않습니다.")
+        if expected is not None and (watch.channel_id, watch.resource_id) != (expected.channel_id, expected.resource_id):
+            raise DriveRequestError("이 창에서 등록한 Drive 구독과 달라 중지하지 않았습니다.")
         self._api.stop_watch(watch.channel_id, watch.resource_id)
         self._store.close_watch(watch.channel_id)
 

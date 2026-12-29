@@ -5,8 +5,7 @@ from pathlib import Path
 import sqlite3
 import sys
 
-from dotenv import dotenv_values
-
+from .config import read_notion_env
 from .integrations.notion import NotionClient, NotionError
 from .storage.notion_publish import NotionPublishStore, PublishError, PublishOutcome
 from .workflow.notion_publish import NotionPublisher
@@ -36,19 +35,10 @@ _HELP = {
 
 
 def _settings(path: Path) -> tuple[NotionClient, str]:
-    if not path.is_absolute() or path.name != ".env":
-        raise PublishError("notion_config_location")
-    path = path.resolve()
-    if path.name != ".env" or any((parent / ".git").exists() for parent in path.parents):
-        raise PublishError("notion_config_location")
-    if not path.is_file():
-        raise PublishError("notion_config_missing")
     try:
-        if path.stat().st_size > 16_384:
-            raise PublishError("notion_config_invalid")
-        values = dotenv_values(path, interpolate=False, encoding="utf-8-sig")
-    except (OSError, UnicodeError):
-        raise PublishError("notion_config_invalid") from None
+        values = read_notion_env(path)
+    except ValueError as error:
+        raise PublishError(str(error)) from None
     approver = values.get("NOTION_APPROVER_LOGIN") or ""
     return (NotionClient(values.get("NOTION_API_TOKEN") or "", values.get("NOTION_TEST_DATA_SOURCE_ID") or ""),
             approver.casefold() if os.name == "nt" else approver)

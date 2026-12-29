@@ -12,6 +12,7 @@ from slack_sdk.errors import SlackClientError
 SHORTCUT_ID: Final = "meeting_intake"
 MODAL_ID: Final = "meeting_intake_decision"
 DECISION_BLOCK: Final = "intake_decision"
+DM_ACCEPT: Final = "accept_review_dm"
 DATE_BLOCK: Final = "meeting_date"
 FILE_BLOCK: Final = "audio_file"
 ACTION_ID: Final = "value"
@@ -112,6 +113,7 @@ def _text(text: str) -> dict[str, str]:
 
 def intake_modal(
     run_id: str, *, drive_folder_id: str | None = None, transcribe: bool = False, speaker_review: bool = False,
+    dm_review: bool = False, private_meeting: bool = False,
 ) -> dict[str, object]:
     # https://docs.slack.dev/surfaces/modals/
     # https://docs.slack.dev/reference/block-kit/block-elements/file-input-element/
@@ -148,11 +150,27 @@ def intake_modal(
             "확인하기 전에는 로컬 모델로 초안을 추출하지 않습니다. 클라우드 모델 전송·게시·알림은 없습니다. "
             "거절하면 복사하거나 전사하지 않습니다. 닫기는 접수 거절이 아닙니다."
         )
+    if dm_review and speaker_review:
+        scope = (
+            f"합성 녹음만 첨부하세요. 승인한 한 파일은 비공개 Drive 테스트 폴더({drive_folder_id})에 복사해 "
+            "이 PC에서 전사·화자 분리합니다. DM을 선택하면 본인과 앱의 1:1 DM에 상태를 보내고, "
+            "요청한 경우 검증된 초안의 Notion 게시 항목을 Slack 팝업에 표시합니다. "
+            "음성 샘플 공유와 Notion 등록은 각각 별도 확인을 눌러야 합니다. 원본·전사문은 DM으로 보내지 않습니다. "
+            "로컬 처리만 선택하면 DM을 보내지 않습니다. 거절이나 닫기는 처리 승인이 아닙니다."
+        )
+        if private_meeting:
+            scope = ("보관 권한이 있는 녹음만 제출하세요. 승인한 원본을 전용 비공개 Drive에 저장하고 "
+                     "이 PC에서 전사·화자 분리합니다. DM 선택 시 본인과 앱의 대화에 진행 상태를 표시합니다. "
+                     "대표 음성은 별도 동의 후에만 공유합니다. 화자 확인 후 로컬 초안을 만들며 외부 게시하지 않습니다.")
+        choice["options"] = [
+            {"text": _text("Drive·로컬 처리 + 내 검토 DM 승인"), "value": DM_ACCEPT},
+            {"text": _text("Drive·로컬 처리만 승인"), "value": "accept"}, reject,
+        ]
     return {
         "type": "modal",
         "callback_id": MODAL_ID,
         "private_metadata": run_id,
-        "title": _text("회의 접수 테스트"),
+        "title": _text("비공개 회의 접수" if private_meeting else "회의 접수 테스트"),
         "submit": _text("제출"),
         "close": _text("닫기"),
         "blocks": [
