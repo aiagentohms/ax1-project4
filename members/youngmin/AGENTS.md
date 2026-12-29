@@ -44,7 +44,7 @@ bash members/youngmin/scripts/verify.sh
 **하지 않는다**
 - commit · push · PR. 올리는 것은 영민이 한다
 - 다른 사람 폴더와 `shared/` 수정
-- `answer.json` · `conditions.md` · `cuts.md` 를 열거나 코드 · 프롬프트에 쓰는 것
+- `answer.json` · `conditions.md` · `cuts.md` 를 열거나 코드 · 프롬프트에 쓰는 것. 평가셋 폴더를 통째로 출력하지 않고 `input.json` 과 `script.md` 만 이름으로 연다
 - 결과 파일을 지우거나 덮어쓰는 것 (실패한 실행도 남긴다. 다시 돌릴 때는 회차를 바꾼다)
 - 최종용 회의의 결과를 보고 프롬프트나 설정을 고치는 것
 - 키 · 토큰 · 실제 녹음과 전사 원문을 코드 · 기록 · 문서 · 대화에 넣는 것

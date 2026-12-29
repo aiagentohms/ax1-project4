@@ -282,6 +282,34 @@ uv run --project members/youngmin python -m meeting_note_agent.stt_run members/y
 - 합성 목소리는 실제 회의보다 깨끗하다. 여기서 잘 나와도 실제 녹음의 정확도를 말해 주지 않는다
 - 평가셋과 가상 회의의 녹음만 넣는다. 리턴제로가 녹음을 얼마나 보관하는지는 공식 문서에서 찾지 못했다
 
+### 6-1. 평가를 녹음부터 돌리기
+
+전사와 LLM 을 실제로 부른다. 회차마다 새로 맡긴다. 저장소 루트에서 부른다.
+
+**먼저 합성 녹음으로 길을 확인한다.** 결과를 커밋되지 않는 `data/` 에 쓴다. 합성 목소리의 결과가 공식 결과(`results/youngmin/`)에 섞이지 않고, 한 번 쓰면 지울 수 없는 회차도 쓰지 않는다.
+
+```bash
+uv run --project members/youngmin python -m meeting_note_agent.eval_run P1 --audio members/youngmin/data/recordings/P1-say.m4a --out-dir members/youngmin/data/audio-try
+uv run --project members/youngmin python -m meeting_note_agent.eval_run P2 --audio members/youngmin/data/recordings/P2-say.m4a --out-dir members/youngmin/data/audio-try
+```
+
+`P2-say.m4a` 도 맥의 `say` 로 만든 파일이다 (173초, 목소리 넷). 영민의 맥에만 있다.
+
+| 볼 것 | 이렇게 나와야 한다 |
+|---|---|
+| 마지막 줄 | `✅ … 통과` |
+| `P1_audio_r1.transcript.txt` | 줄마다 `[시작 시각] 이름: 내용`. 이름이 대본과 같다. `화자 2` 가 남았으면 이름을 못 붙인 것이다 |
+| 결과 파일의 `notes` | `이름 붙이기: 화자 1=배수현, …` |
+| 결과 파일의 `metrics` | `stt_seconds` 가 `total_seconds` 보다 작고, `usage` 에 `stt` · `speaker_mapping` · `extract` 가 있다 |
+
+이미 1회차를 돌렸으면 `--trial 2` 를 붙인다. 있는 결과는 덮어쓰지 않는다. `화자 2` 가 남는 것은 오류가 아니다. 확실하지 않은 이름을 비운 것이다 (D-069).
+
+그다음은 사람이 읽은 녹음으로 `--out-dir` 없이 돌린다. 그 결과가 공식 결과다. P3 는 대본이 없어 녹음으로만 돈다. 녹음하는 조건은 평가셋이 정한다.
+
+- 비용(정가, 전사만): P1 23원($0.017), P2 48원($0.036). 최종용 33회는 443분이라 7,383원($5.51)이다. 무료 600분 안이어도 결과 파일에는 이 값이 적힌다
+- 도중에 끊기면 같은 명령에 `--job <작업 번호>` 를 붙인다. 이미 맡긴 것을 이어 받아 전사 비용이 또 들지 않는다. 대신 `stt_seconds` 가 실제보다 짧아지고, `notes` 에 그렇게 적힌다. 다른 회차에 같은 번호를 쓰지 않는다
+- 받아쓰지 못했거나 말소리를 찾지 못하면 결과 파일을 쓰지 않는다. 팀 검사기가 전사본이 빈 결과를 받지 않는다. LLM 이 실패한 실행은 결과 파일이 남는다
+
 ## 안 될 때
 
 | 보이는 것 | 까닭 |
@@ -302,6 +330,7 @@ uv run --project members/youngmin python -m meeting_note_agent.stt_run members/y
 | Slack 에 `Drive 에 원본을 보관하지 못함 (…)` | 괄호 안이 까닭이다. 초안은 만들지 않았고 비용도 쓰지 않았다. 고친 뒤 같은 파일을 다시 올린다 |
 | `리턴제로 키가 없습니다` · `리턴제로 로그인이 맞지 않습니다` | `.env` 의 두 값이 비었거나 틀렸다 (6의 2번) |
 | `리턴제로 사용량을 다 썼습니다` | 무료 600분을 다 썼다. 요금을 보고 더 쓸지 정한다 |
+| `녹음의 길이를 잴 수 없습니다` | 맥이 읽지 못하는 파일이다. 맡기기 전이라 비용은 들지 않았다. `.amr` 은 재지 못할 수 있으니 `.m4a` 나 `.wav` 로 바꾼다 |
 | `전사가 한 시간 안에 끝나지 않음` | 붐비는 때다. 작업 번호로 나중에 다시 받는다 (`--job`) |
 
 ## 확인한 문서 (2026-12-28)
