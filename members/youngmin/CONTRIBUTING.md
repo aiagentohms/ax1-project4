@@ -55,8 +55,8 @@ verify: (bash members/youngmin/scripts/verify.sh 의 마지막 줄)
 | 의존 방향 여섯 가지 ([ARCHITECTURE.md](ARCHITECTURE.md)) | 없음 | **약속뿐** |
 | 프롬프트는 연습용 회의로만 고친다 | 없음 | **약속뿐** |
 | 승인 뒤에만 등록한다 · 두 번 눌러도 등록은 한 번 | `tests/test_approval.py` · `tests/test_slack.py` (가짜 도구, 가짜 Slack) | 검사됨 (실제 Slack 에서도 두 번째 누름이 거절됨, 12-28) |
-| 등록 도중 꺼지거나 답을 못 받아도 두 번 쓰지 않는다 · 확인되지 않은 것을 성공이라고 하지 않는다 | `tests/test_registration.py` (가짜 도구) · `tests/test_tools.py` (실제 도구, 가짜 서버) | 검사됨 (실제 계정에서 끊김과 꺼짐은 확인 전) |
-| 등록이 막히면 만든 것을 되돌린다 · 모두 없어진 것을 본 뒤에만 되돌렸다고 한다 · 이 실행이 만들지 않은 것은 지우지 않는다 | `tests/test_registration.py` · `tests/test_tools.py` | 검사됨 (실제 계정에서는 확인 전) |
+| 등록 도중 꺼지거나 답을 못 받아도 두 번 쓰지 않는다 · 확인되지 않은 것을 성공이라고 하지 않는다 | `tests/test_registration.py` (가짜 도구) · `tests/test_tools.py` (실제 도구, 가짜 서버) | 검사됨 (답을 잃는 것은 실제 계정에서 T6 으로 확인. 도중에 꺼지는 것은 확인 전) |
+| 등록이 막히면 만든 것을 되돌린다 · 모두 없어진 것을 본 뒤에만 되돌렸다고 한다 · 이 실행이 만들지 않은 것은 지우지 않는다 | `tests/test_registration.py` · `tests/test_tools.py` | 검사됨 (실제 계정에서 T7 · T8 로 확인) |
 | 감사 기록에 회의 내용 · 온전한 ID · 토큰 · 오류 글을 적지 않는다 · 있는 줄을 고치지 않는다 · 기록하지 못해도 등록은 계속한다 | `tests/test_audit.py` | 검사됨 |
 | 고장을 내는 코드는 시나리오 실행기에만 있다 · 예상과 어긋난 실행을 통과라고 하지 않는다 · 시험 기록을 덮어쓰지 않는다 | `tests/test_scenario_run.py` (뒤의 둘. 앞의 것은 약속) | 검사됨 (가짜 서버) |
 | 갔는지 모르는 알림은 다시 보내지 않는다 · 외부 인원에게 직접 보내지 않는다 | `tests/test_tools.py` · `tests/test_registration.py` | 검사됨 |
