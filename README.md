@@ -34,13 +34,13 @@
 flowchart TD
     A["🎙️ 회의 녹음"] --> B["전사 · 화자 확인"]
     T["📄 회의 전사본"] --> C
-    B --> C["🗼 관제탑 AI가 정리<br>할 일 · 결정 · 미결"]
+    B --> C["🗼 AI가 정리<br>할 일·결정·미결"]
     C --> D["형식 · 근거 검사"]
-    D --> E(["🙋 사람이 확인하고 결정"])
-    E -->|거절| X["등록하지 않고 종료"]
-    E -->|승인| F["Notion · Calendar<br>등록"]
-    F -->|성공| G["✈️ Slack으로<br>담당자에게 전달"]
-    F -->|실패| R["↩️ 이미 등록한 것<br>되돌리기"]
+    D --> E(["🙋 사람이 확인"])
+    E -->|거절| X["등록 없이 종료"]
+    E -->|승인| F["Notion<br>Calendar 등록"]
+    F -->|성공| G["✈️ Slack으로<br>담당자에게"]
+    F -->|실패| R["↩️ 등록한 것<br>되돌리기"]
 
     classDef sky fill:#DCEBFF,stroke:#4F8DF5,color:#15275E
     classDef tower fill:#15275E,stroke:#5B9CF5,color:#FFFFFF
