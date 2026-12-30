@@ -1,0 +1,107 @@
+{
+  "meeting_id": "P2",
+  "input_mode": "transcript",
+  "action_items": [
+    {
+      "task": "하루 일정과 1박 2일 일정의 장소 견적을 받아 공유하기",
+      "owner": "홍나래",
+      "due": "2027-03-02",
+      "status": "확정",
+      "evidence": "후보는 세 곳 있어요. 견적은 제가 2월 26일 금요일까지 받아서 공유할게요. / 그러면 견적도 두 가지로 다 받아야 하네요. 시간이 더 필요해요. 3월 1일은 쉬는 날이니까, 견적은 3월 2일 화요일까지로 바꿔 주세요. / 네, 3월 2일로 할게요. 장소는 견적을 보고 정하죠. 강의는 어떻게 됐어요?"
+    },
+    {
+      "task": "하루와 1박 중 선호를 묻는 설문을 올리기",
+      "owner": "구본혁",
+      "due": "2027-02-24",
+      "status": "확정",
+      "evidence": "그럼 설문을 돌리죠. 하루가 좋은지 1박이 좋은지 묻는 설문은 제가 내일까지 올리겠습니다."
+    },
+    {
+      "task": "지난번 강사의 당일 가능 여부를 확인해 알려 주기",
+      "owner": "안소희",
+      "due": "2027-03-04",
+      "status": "확정",
+      "evidence": "지난번 그 강사분이 좋다는 의견이 많았어요. 그날 시간이 되시는지는 제가 다음 주 목요일까지 여쭤보고 알려 드릴게요."
+    },
+    {
+      "task": "간식을 준비하기",
+      "owner": null,
+      "due": null,
+      "status": "확인 필요",
+      "evidence": "간식은 있어야 하지 않을까요? 작년에 오후 되니까 다들 지치더라고요. / 맞아요. 간식은 준비하기로 합시다. 누가 맡을지는, 음, 나중에 정하죠."
+    },
+    {
+      "task": "작년 사진을 찾아보기",
+      "owner": "서정우",
+      "due": null,
+      "status": "확인 필요",
+      "evidence": "작년 사진은 제가 시간 되면 한번 찾아볼게요. 옛날 노트북에 있을지도 모르겠어요."
+    }
+  ],
+  "decisions": [
+    {
+      "text": "워크숍 날짜를 2027년 3월 26일 금요일로 확정함.",
+      "evidence": "그럼 워크숍은 3월 26일 금요일로 확정할게요. 장소는요?"
+    },
+    {
+      "text": "이번 워크숍에서는 티셔츠를 맞추지 않기로 함.",
+      "evidence": "그럼 티셔츠는 이번에 안 하는 걸로 하죠."
+    }
+  ],
+  "open_items": [
+    {
+      "text": "워크숍을 하루 일정으로 할지 1박 2일로 할지 아직 정하지 않음.",
+      "evidence": "하루에 끝내는 거예요, 아니면 자고 오는 거예요? 그게 정해져야 견적도 맞을 텐데요. / 저는 하루가 좋아요. 아이가 있는 분들은 자고 오기 어려워요. / 저는 1박 2일이 좋은데요. 작년에 하루로 하니까 이동하다가 끝났잖아요. / 이건 팀원들 의견도 들어 봐야겠네요. 하루로 할지 1박으로 할지는 오늘 정하지 않겠습니다."
+    },
+    {
+      "text": "장소는 견적을 확인한 뒤 정하기로 함.",
+      "evidence": "네, 3월 2일로 할게요. 장소는 견적을 보고 정하죠. 강의는 어떻게 됐어요?"
+    }
+  ],
+  "run": {
+    "member": "youngmin",
+    "trial": 1,
+    "practice": true,
+    "eval_set_version": "1.1",
+    "workflow_version": "d8ac6d7",
+    "started_at": "2026-12-24T10:42:58.914975+09:00",
+    "finished_at": "2026-12-24T10:43:06.870664+09:00",
+    "models": [
+      {
+        "step": "extract",
+        "provider": "openai",
+        "model": "gpt-6-luna",
+        "version": "gpt-6-luna",
+        "params": null,
+        "effort": "medium"
+      }
+    ],
+    "metrics": {
+      "total_seconds": 7.956,
+      "stt_seconds": null,
+      "llm_calls": 1,
+      "input_tokens": 2583,
+      "output_tokens": 1480,
+      "cost_usd": 0.000922,
+      "usage": [
+        {
+          "step": "extract",
+          "kind": "llm",
+          "provider": "openai",
+          "model": "gpt-6-luna",
+          "type": "ok",
+          "calls": 1,
+          "input_tokens": 2583,
+          "output_tokens": 1480,
+          "cost_usd": 0.00092181
+        }
+      ]
+    },
+    "audio_split": null,
+    "final_status": "PLANNED",
+    "approval": null,
+    "effects": [],
+    "errors": [],
+    "notes": ""
+  }
+}

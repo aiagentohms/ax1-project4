@@ -1,0 +1,97 @@
+{
+  "scenario": "T6",
+  "run_id": "r_8788f289472f",
+  "origin_run_id": null,
+  "input": "shared/eval-set/P2/script.md",
+  "expected": {
+    "status": "SUCCEEDED",
+    "outside": {
+      "minutes:1": 1,
+      "task:1": 1,
+      "task:2": 1,
+      "task:3": 1,
+      "task:4": 1,
+      "task:5": 1,
+      "meeting:1": 1,
+      "due:1": 1,
+      "due:2": 1,
+      "due:3": 1,
+      "handover:1": 1,
+      "archive": 1
+    }
+  },
+  "actual": {
+    "status": "SUCCEEDED",
+    "outside": {
+      "minutes:1": 1,
+      "task:1": 1,
+      "task:2": 1,
+      "task:3": 1,
+      "task:4": 1,
+      "task:5": 1,
+      "meeting:1": 1,
+      "due:1": 1,
+      "due:2": 1,
+      "due:3": 1,
+      "handover:1": 1,
+      "archive": 1
+    }
+  },
+  "checks": {
+    "상태가 같음": true,
+    "밖에 있는 것이 같음": true,
+    "일부러 낸 고장이 모두 일어남": true,
+    "초안에 할 일과 기한이 있음": true
+  },
+  "passed": true,
+  "real": "Slack · LLM · Drive · Notion · Calendar · DM 모두 실제 서비스 호출. 아래 injected 만 일부러 냄",
+  "injected": [
+    "notion create (minutes) 첫 호출: 실제로 쓴 뒤 답을 버림"
+  ],
+  "seconds": {
+    "working": 21.9,
+    "total": 90.0
+  },
+  "log": [
+    {"ts": "2026-12-28T19:32:56.899+09:00", "seq": 1, "event": "status", "status_to": "RECEIVED", "meeting_key": "m_bceb0a287b69"},
+    {"ts": "2026-12-28T19:33:01.592+09:00", "seq": 2, "event": "press", "actor": "…D1PW", "action": "open_accept", "result": "applied"},
+    {"ts": "2026-12-28T19:33:41.933+09:00", "seq": 3, "event": "press", "actor": "…D1PW", "action": "accept", "result": "applied"},
+    {"ts": "2026-12-28T19:33:41.934+09:00", "seq": 4, "event": "status", "status_from": "RECEIVED", "status_to": "VALIDATED"},
+    {"ts": "2026-12-28T19:33:43.233+09:00", "seq": 5, "event": "tool", "tool": "drive", "action": "archive", "result": "ok", "duration_ms": 885, "external_id": "…DO6n"},
+    {"ts": "2026-12-28T19:33:48.755+09:00", "seq": 6, "event": "llm", "model": "gpt-6-luna", "result": "ok", "attempt": 1, "input_tokens": 2620, "output_tokens": 937, "cost_usd": 0.00049497},
+    {"ts": "2026-12-28T19:33:48.756+09:00", "seq": 7, "event": "status", "status_from": "VALIDATED", "status_to": "WAITING_APPROVAL"},
+    {"ts": "2026-12-28T19:34:00.280+09:00", "seq": 8, "event": "press", "actor": "…D1PW", "action": "unchecked", "result": "applied", "version": "2e5b15f824e8"},
+    {"ts": "2026-12-28T19:34:11.781+09:00", "seq": 9, "event": "press", "actor": "…D1PW", "action": "approve", "result": "applied", "version": "2e5b15f824e8"},
+    {"ts": "2026-12-28T19:34:11.782+09:00", "seq": 10, "event": "status", "status_from": "WAITING_APPROVAL", "status_to": "EXECUTING"},
+    {"ts": "2026-12-28T19:34:13.086+09:00", "seq": 11, "event": "tool", "tool": "notion", "action": "check", "result": "ok", "duration_ms": 518},
+    {"ts": "2026-12-28T19:34:13.575+09:00", "seq": 12, "event": "tool", "tool": "calendar", "action": "check", "result": "ok", "duration_ms": 489},
+    {"ts": "2026-12-28T19:34:13.809+09:00", "seq": 13, "event": "tool", "tool": "slack", "action": "check", "result": "ok", "duration_ms": 233},
+    {"ts": "2026-12-28T19:34:14.612+09:00", "seq": 14, "event": "tool", "tool": "notion", "action": "create", "result": "unclear", "error": "Unclear injected", "duration_ms": 524, "item_key": "r_8788f289472f:minutes:1", "attempt": 1},
+    {"ts": "2026-12-28T19:34:14.886+09:00", "seq": 15, "event": "tool", "tool": "notion", "action": "find", "result": "ok", "duration_ms": 274, "item_key": "r_8788f289472f:minutes:1", "external_id": "…98af"},
+    {"ts": "2026-12-28T19:34:15.510+09:00", "seq": 16, "event": "tool", "tool": "notion", "action": "create", "result": "ok", "duration_ms": 343, "item_key": "r_8788f289472f:task:1", "attempt": 1, "external_id": "…99be"},
+    {"ts": "2026-12-28T19:34:15.847+09:00", "seq": 17, "event": "tool", "tool": "notion", "action": "create", "result": "ok", "duration_ms": 334, "item_key": "r_8788f289472f:task:2", "attempt": 1, "external_id": "…5a04"},
+    {"ts": "2026-12-28T19:34:16.257+09:00", "seq": 18, "event": "tool", "tool": "notion", "action": "create", "result": "ok", "duration_ms": 406, "item_key": "r_8788f289472f:task:3", "attempt": 1, "external_id": "…8805"},
+    {"ts": "2026-12-28T19:34:16.604+09:00", "seq": 19, "event": "tool", "tool": "notion", "action": "create", "result": "ok", "duration_ms": 343, "item_key": "r_8788f289472f:task:4", "attempt": 1, "external_id": "…0e66"},
+    {"ts": "2026-12-28T19:34:16.998+09:00", "seq": 20, "event": "tool", "tool": "notion", "action": "create", "result": "ok", "duration_ms": 388, "item_key": "r_8788f289472f:task:5", "attempt": 1, "external_id": "…f20f"},
+    {"ts": "2026-12-28T19:34:18.366+09:00", "seq": 21, "event": "tool", "tool": "calendar", "action": "create", "result": "ok", "duration_ms": 1104, "item_key": "r_8788f289472f:meeting:1", "attempt": 1, "external_id": "…341g"},
+    {"ts": "2026-12-28T19:34:19.853+09:00", "seq": 22, "event": "tool", "tool": "calendar", "action": "create", "result": "ok", "duration_ms": 1485, "item_key": "r_8788f289472f:due:1", "attempt": 1, "external_id": "…mhog"},
+    {"ts": "2026-12-28T19:34:20.903+09:00", "seq": 23, "event": "tool", "tool": "calendar", "action": "create", "result": "ok", "duration_ms": 1047, "item_key": "r_8788f289472f:due:2", "attempt": 1, "external_id": "…v8n0"},
+    {"ts": "2026-12-28T19:34:22.293+09:00", "seq": 24, "event": "tool", "tool": "calendar", "action": "create", "result": "ok", "duration_ms": 1386, "item_key": "r_8788f289472f:due:3", "attempt": 1, "external_id": "…4uog"},
+    {"ts": "2026-12-28T19:34:22.826+09:00", "seq": 25, "event": "tool", "tool": "slack", "action": "create", "result": "ok", "duration_ms": 267, "item_key": "r_8788f289472f:handover:1", "attempt": 1, "external_id": "…4469"},
+    {"ts": "2026-12-28T19:34:23.118+09:00", "seq": 26, "event": "tool", "tool": "notion", "action": "find", "result": "ok", "duration_ms": 285, "item_key": "r_8788f289472f:minutes:1", "external_id": "…98af"},
+    {"ts": "2026-12-28T19:34:23.409+09:00", "seq": 27, "event": "tool", "tool": "notion", "action": "find", "result": "ok", "duration_ms": 290, "item_key": "r_8788f289472f:task:1", "external_id": "…99be"},
+    {"ts": "2026-12-28T19:34:23.664+09:00", "seq": 28, "event": "tool", "tool": "notion", "action": "find", "result": "ok", "duration_ms": 254, "item_key": "r_8788f289472f:task:2", "external_id": "…5a04"},
+    {"ts": "2026-12-28T19:34:24.049+09:00", "seq": 29, "event": "tool", "tool": "notion", "action": "find", "result": "ok", "duration_ms": 384, "item_key": "r_8788f289472f:task:3", "external_id": "…8805"},
+    {"ts": "2026-12-28T19:34:24.328+09:00", "seq": 30, "event": "tool", "tool": "notion", "action": "find", "result": "ok", "duration_ms": 279, "item_key": "r_8788f289472f:task:4", "external_id": "…0e66"},
+    {"ts": "2026-12-28T19:34:24.662+09:00", "seq": 31, "event": "tool", "tool": "notion", "action": "find", "result": "ok", "duration_ms": 333, "item_key": "r_8788f289472f:task:5", "external_id": "…f20f"},
+    {"ts": "2026-12-28T19:34:25.107+09:00", "seq": 32, "event": "tool", "tool": "calendar", "action": "find", "result": "ok", "duration_ms": 444, "item_key": "r_8788f289472f:meeting:1", "external_id": "…341g"},
+    {"ts": "2026-12-28T19:34:25.453+09:00", "seq": 33, "event": "tool", "tool": "calendar", "action": "find", "result": "ok", "duration_ms": 345, "item_key": "r_8788f289472f:due:1", "external_id": "…mhog"},
+    {"ts": "2026-12-28T19:34:25.947+09:00", "seq": 34, "event": "tool", "tool": "calendar", "action": "find", "result": "ok", "duration_ms": 493, "item_key": "r_8788f289472f:due:2", "external_id": "…v8n0"},
+    {"ts": "2026-12-28T19:34:26.871+09:00", "seq": 35, "event": "tool", "tool": "calendar", "action": "find", "result": "ok", "duration_ms": 923, "item_key": "r_8788f289472f:due:3", "external_id": "…4uog"},
+    {"ts": "2026-12-28T19:34:26.878+09:00", "seq": 36, "event": "status", "status_from": "EXECUTING", "status_to": "SUCCEEDED"}
+  ],
+  "attempt": 1,
+  "recorded_at": "2026-12-28T19:34:42+09:00",
+  "commit": "f9b56e4",
+  "uncommitted_changes": false
+}

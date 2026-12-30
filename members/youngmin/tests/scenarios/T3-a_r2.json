@@ -1,0 +1,30 @@
+{
+  "scenario": "T3-a",
+  "run_id": "r_df5175e0dcae",
+  "origin_run_id": null,
+  "input": "shared/eval-set/P2/script.md",
+  "expected": {
+    "status": "FAILED",
+    "outside": {}
+  },
+  "actual": {
+    "status": "FAILED",
+    "outside": {}
+  },
+  "checks": {
+    "상태가 같음": true,
+    "밖에 있는 것이 같음": true,
+    "LLM 요청 0번": true,
+    "바깥 호출 없음": true
+  },
+  "passed": true,
+  "real": "발화가 하나도 없는 입력을 그래프에 직접 넣음. Slack 으로 올리면 실행을 만들기 전에 돌려보낸다",
+  "log": [
+    {"ts": "2026-12-28T19:11:43.971+09:00", "seq": 1, "event": "status", "status_to": "VALIDATED", "meeting_key": "P2"},
+    {"ts": "2026-12-28T19:11:43.978+09:00", "seq": 2, "event": "status", "status_from": "VALIDATED", "status_to": "FAILED"}
+  ],
+  "attempt": 2,
+  "recorded_at": "2026-12-28T19:11:44+09:00",
+  "commit": "a58455b",
+  "uncommitted_changes": false
+}
