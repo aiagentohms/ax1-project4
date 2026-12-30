@@ -1,0 +1,22 @@
+{
+  "started_at": "2026-12-27T16:14:46.834319+00:00",
+  "scope": "isolated live service recovery",
+  "other_users_messaged": 0,
+  "cases": [
+    {
+      "id": "T7",
+      "status": "COMPENSATED",
+      "remote_state_verified": true,
+      "cleanup_verified": true,
+      "test_time_backoff_skipped": true
+    },
+    {
+      "id": "T8",
+      "status": "MANUAL_REQUIRED",
+      "remote_state_verified": true,
+      "cleanup_verified": true,
+      "test_time_backoff_skipped": true
+    }
+  ],
+  "finished_at": "2026-12-27T16:14:54.116659+00:00"
+}
