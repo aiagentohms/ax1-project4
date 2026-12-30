@@ -1,0 +1,66 @@
+{
+  "meeting_id": "S1",
+  "input_mode": "transcript",
+  "action_items": [
+    {
+      "task": "맨 위 이미지를 2027년으로 수정해 올리기",
+      "owner": "오태경",
+      "due": "2027-01-14",
+      "status": "확정",
+      "evidence": "오태경: 네. 그러면 맨 위 이미지는 제가 2027년으로 고쳐서 1월 14일 목요일까지 올려 드릴게요."
+    }
+  ],
+  "decisions": [
+    {
+      "text": "이미지 색은 현재 파란색으로 유지한다.",
+      "evidence": "정하윤: 저도 그게 좋아요. 그럼 파란색은 그대로 두는 걸로 하죠.\n오태경: 네."
+    }
+  ],
+  "open_items": [],
+  "run": {
+    "member": "myeongseok",
+    "trial": 2,
+    "practice": false,
+    "eval_set_version": "1.1",
+    "workflow_version": "b16c746",
+    "started_at": "2026-12-27T14:35:44.920402Z",
+    "finished_at": "2026-12-27T14:35:48.771285Z",
+    "models": [
+      {
+        "step": "extract",
+        "provider": "openai",
+        "model": "gpt-6-luna",
+        "version": "gpt-6-luna",
+        "params": null,
+        "effort": "medium"
+      }
+    ],
+    "metrics": {
+      "total_seconds": 3.8508905000053346,
+      "stt_seconds": null,
+      "llm_calls": 1,
+      "input_tokens": 1530,
+      "output_tokens": 285,
+      "cost_usd": 0.00015807,
+      "usage": [
+        {
+          "step": "extract",
+          "kind": "llm",
+          "provider": "openai",
+          "model": "gpt-6-luna",
+          "type": "ok",
+          "calls": 1,
+          "input_tokens": 1530,
+          "output_tokens": 285,
+          "cost_usd": 0.00015807
+        }
+      ]
+    },
+    "audio_split": null,
+    "final_status": "PLANNED",
+    "approval": null,
+    "effects": [],
+    "errors": [],
+    "notes": "설정을 고정한 최종 전사본 평가. 사람 수정 전 결과이며 외부 업무는 등록하지 않습니다. 설정 manifest SHA256=e8a0acc28e54f311fddbec4a397ae65213bb336b13ff458e65249dfe8cdf9b6e"
+  }
+}

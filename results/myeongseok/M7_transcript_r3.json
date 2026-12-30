@@ -1,0 +1,70 @@
+{
+  "meeting_id": "M7",
+  "input_mode": "transcript",
+  "action_items": [
+    {
+      "task": "세 가지 안의 5년 치 비용 비교표를 만들어 공유하기",
+      "owner": "허준영",
+      "due": "2027-05-19",
+      "status": "확정",
+      "evidence": "허준영: 네. 세 가지 안의 5년 치 비용 비교표는 제가 5월 19일 수요일까지 만들어서 공유하겠습니다."
+    }
+  ],
+  "decisions": [],
+  "open_items": [
+    {
+      "text": "이전 여부와 이전할 장소, 시기는 아직 정해지지 않았으며 비용 비교표를 본 뒤 다시 논의해야 함.",
+      "evidence": "장민석: 네, 압니다. 그래도 오늘은 결론을 안 내겠습니다. 어디로 갈지, 언제 갈지, 좌석이랑 출근 일수까지 전부 비용표를 보고 다시 얘기하죠."
+    },
+    {
+      "text": "자율 좌석제를 도입할지와 주당 출근 일수를 어떻게 할지 정하지 않음.",
+      "evidence": "허준영: 출근 일수를 같이 봐야 하는 문제 같아요. 지금 주 3일 출근인데, 이걸 유지하느냐에 따라 필요한 자리가 달라집니다.\n장민석: 아니요, 제 취향이 그렇다는 거지 정한 건 아닙니다. 반대가 절반인데 밀어붙일 수는 없죠."
+    }
+  ],
+  "run": {
+    "member": "myeongseok",
+    "trial": 3,
+    "practice": false,
+    "eval_set_version": "1.1",
+    "workflow_version": "b16c746",
+    "started_at": "2026-12-27T14:38:04.547066Z",
+    "finished_at": "2026-12-27T14:38:09.427295Z",
+    "models": [
+      {
+        "step": "extract",
+        "provider": "openai",
+        "model": "gpt-6-luna",
+        "version": "gpt-6-luna",
+        "params": null,
+        "effort": "medium"
+      }
+    ],
+    "metrics": {
+      "total_seconds": 4.880369000020437,
+      "stt_seconds": null,
+      "llm_calls": 1,
+      "input_tokens": 2923,
+      "output_tokens": 1088,
+      "cost_usd": 0.0005735,
+      "usage": [
+        {
+          "step": "extract",
+          "kind": "llm",
+          "provider": "openai",
+          "model": "gpt-6-luna",
+          "type": "ok",
+          "calls": 1,
+          "input_tokens": 2923,
+          "output_tokens": 1088,
+          "cost_usd": 0.0005735
+        }
+      ]
+    },
+    "audio_split": null,
+    "final_status": "PLANNED",
+    "approval": null,
+    "effects": [],
+    "errors": [],
+    "notes": "설정을 고정한 최종 전사본 평가. 사람 수정 전 결과이며 외부 업무는 등록하지 않습니다. 설정 manifest SHA256=e8a0acc28e54f311fddbec4a397ae65213bb336b13ff458e65249dfe8cdf9b6e"
+  }
+}

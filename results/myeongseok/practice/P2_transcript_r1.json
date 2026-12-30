@@ -1,0 +1,104 @@
+{
+  "meeting_id": "P2",
+  "input_mode": "transcript",
+  "action_items": [
+    {
+      "task": "하루 일정과 1박 2일 일정, 두 가지 경우의 견적을 받아 공유하기",
+      "owner": "홍나래",
+      "due": "2027-03-02",
+      "status": "확정",
+      "evidence": "홍나래: 후보는 세 곳 있어요. 견적은 제가 2월 26일 금요일까지 받아서 공유할게요.\n홍나래: 그러면 견적도 두 가지로 다 받아야 하네요. 시간이 더 필요해요. 3월 1일은 쉬는 날이니까, 견적은 3월 2일 화요일까지로 바꿔 주세요.\n서정우: 네, 3월 2일로 할게요."
+    },
+    {
+      "task": "하루 일정과 1박 2일 일정 중 선호를 묻는 설문을 올리기",
+      "owner": "구본혁",
+      "due": "2027-02-24",
+      "status": "확정",
+      "evidence": "구본혁: 그럼 설문을 돌리죠. 하루가 좋은지 1박이 좋은지 묻는 설문은 제가 내일까지 올리겠습니다."
+    },
+    {
+      "task": "강사에게 당일 시간이 되는지 물어보고 알려 주기",
+      "owner": "안소희",
+      "due": "2027-03-04",
+      "status": "확정",
+      "evidence": "안소희: 지난번 그 강사분이 좋다는 의견이 많았어요. 그날 시간이 되시는지는 제가 다음 주 목요일까지 여쭤보고 알려 드릴게요."
+    },
+    {
+      "task": "간식 준비 담당자를 정하기",
+      "owner": null,
+      "due": null,
+      "status": "확인 필요",
+      "evidence": "서정우: 맞아요. 간식은 준비하기로 합시다. 누가 맡을지는, 음, 나중에 정하죠."
+    }
+  ],
+  "decisions": [
+    {
+      "text": "워크숍은 2027년 3월 26일에 진행하기로 함.",
+      "evidence": "서정우: 그럼 워크숍은 3월 26일 금요일로 확정할게요. 장소는요?"
+    },
+    {
+      "text": "이번에는 티셔츠를 주문하지 않기로 함.",
+      "evidence": "서정우: 그럼 티셔츠는 이번에 안 하는 걸로 하죠."
+    },
+    {
+      "text": "간식을 준비하기로 함.",
+      "evidence": "서정우: 맞아요. 간식은 준비하기로 합시다. 누가 맡을지는, 음, 나중에 정하죠."
+    }
+  ],
+  "open_items": [
+    {
+      "text": "워크숍을 하루 일정으로 할지 1박 2일로 할지 정해야 함.",
+      "evidence": "서정우: 이건 팀원들 의견도 들어 봐야겠네요. 하루로 할지 1박으로 할지는 오늘 정하지 않겠습니다."
+    },
+    {
+      "text": "견적을 확인한 뒤 장소를 정해야 함.",
+      "evidence": "서정우: 네, 3월 2일로 할게요. 장소는 견적을 보고 정하죠. 강의는 어떻게 됐어요?"
+    }
+  ],
+  "run": {
+    "member": "myeongseok",
+    "trial": 1,
+    "practice": true,
+    "eval_set_version": "1.1",
+    "workflow_version": "22572f9",
+    "started_at": "2026-12-22T05:56:13.008054Z",
+    "finished_at": "2026-12-22T05:56:26.382410Z",
+    "models": [
+      {
+        "step": "extract",
+        "provider": "openai",
+        "model": "gpt-6-luna",
+        "version": "gpt-6-luna",
+        "params": null,
+        "effort": "medium"
+      }
+    ],
+    "metrics": {
+      "total_seconds": 13.373899800004438,
+      "stt_seconds": null,
+      "llm_calls": 1,
+      "input_tokens": 1863,
+      "output_tokens": 2057,
+      "cost_usd": 0.0012148,
+      "usage": [
+        {
+          "step": "extract",
+          "kind": "llm",
+          "provider": "openai",
+          "model": "gpt-6-luna",
+          "type": "ok",
+          "calls": 1,
+          "input_tokens": 1863,
+          "output_tokens": 2057,
+          "cost_usd": 0.0012148
+        }
+      ]
+    },
+    "audio_split": null,
+    "final_status": "PLANNED",
+    "approval": null,
+    "effects": [],
+    "errors": [],
+    "notes": "로컬 전사본 연습. 승인·외부 등록은 아직 연결하지 않았습니다. 코드 식별: myeongseok-practice-v1 (미커밋 변경 포함)."
+  }
+}

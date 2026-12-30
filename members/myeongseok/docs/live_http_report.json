@@ -1,0 +1,22 @@
+{
+  "checked_at": "2026-12-27T16:16:12.754544+00:00",
+  "source": "synthetic signed HTTP to local running server",
+  "cases": [
+    {
+      "id": "T4",
+      "http": 200,
+      "passed": true
+    },
+    {
+      "id": "T5-a",
+      "http": 200,
+      "passed": true
+    },
+    {
+      "id": "T5-b",
+      "http": 403,
+      "passed": true
+    }
+  ],
+  "business_rows_unchanged": true
+}
