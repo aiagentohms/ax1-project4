@@ -1,0 +1,333 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>화자 확인 · 회의 워크플로</title>
+<style nonce="__REVIEW_NONCE__">
+  :root { color-scheme: light dark; font: 16px/1.55 system-ui, sans-serif; --line: color-mix(in srgb, CanvasText 17%, Canvas); --soft: color-mix(in srgb, CanvasText 5%, Canvas); }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--soft); color: CanvasText; }
+  main { width: min(910px, 100%); margin: auto; padding: clamp(18px, 5vw, 46px); }
+  header { margin-bottom: 25px; }
+  h1, h2, h3, p { margin: 0; }
+  h1 { font-size: clamp(1.8rem, 5vw, 2.65rem); letter-spacing: -.05em; }
+  h2 { margin-bottom: 10px; font-size: 1.18rem; }
+  h3 { font-size: 1rem; }
+  .eyebrow { font-size: .78rem; font-weight: 700; letter-spacing: .08em; color: LinkText; }
+  .muted { color: color-mix(in srgb, CanvasText 74%, Canvas); font-size: .93rem; }
+  .panel, .card { background: Canvas; border: 1px solid var(--line); border-radius: 12px; padding: 17px; margin: 12px 0; }
+  .toolbar, .row { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+  .grow { flex: 1 1 220px; }
+  label { display: block; font-weight: 600; }
+  input, select, textarea, button { font: inherit; color: inherit; background: Canvas; border: 1px solid var(--line); border-radius: 7px; padding: .55rem .72rem; }
+  input, select, textarea { display: block; width: 100%; margin-top: 4px; }
+  textarea { resize: vertical; }
+  button { cursor: pointer; font-weight: 650; }
+  button.primary { background: #194891; color: white; }
+  button:disabled { opacity: .5; cursor: default; }
+  button:hover:not(:disabled) { outline: 1px solid LinkText; }
+  :focus-visible { outline: 2px solid LinkText; outline-offset: 2px; }
+  .notice { padding: .8rem 1rem; border-left: 3px solid LinkText; background: Canvas; overflow-wrap: anywhere; }
+  .notice.error { border-color: #c54938; }
+  .sample { border-top: 1px solid var(--line); padding-top: .55rem; margin-top: .65rem; }
+  .sample time { font-variant-numeric: tabular-nums; font-size: .85rem; font-weight: 650; }
+  .sample audio { display: block; width: min(100%, 350px); margin-top: .35rem; }
+  .subtle { margin-top: .45rem; }
+  .footer { margin: 14px 0 4px; }
+  details { margin-top: .45rem; }
+  .result-list { margin: .55rem 0 1rem; padding-inline-start: 1.4rem; }
+  .result-list li { margin-bottom: .6rem; }
+</style>
+</head>
+<body data-mode="__REVIEW_MODE__">
+<main>
+  <header>
+    <p class="eyebrow" id="scope">이 컴퓨터에서만 · 합성 녹음 시험</p>
+    <h1 id="heading">화자 확인</h1>
+    <p class="muted" id="guide">짧은 발화를 듣고 화자 이름을 확인하세요. 확인을 마치면 로컬 초안만 생성합니다.</p>
+  </header>
+  <form class="panel" id="upload" hidden>
+    <h2>녹음 파일 선택</h2>
+    <div class="toolbar">
+      <label class="grow">이 컴퓨터의 녹음 <input id="recording" type="file" accept=".m4a,.wav,.mp3,.flac" required></label>
+      <button id="start" class="primary" type="submit">로컬 처리 시작</button>
+    </div>
+    <p class="muted subtle">M4A·WAV·MP3·FLAC, 최대 512 MiB 및 2시간. Slack·Drive에는 보내지 않습니다.</p>
+  </form>
+  <section class="panel toolbar" aria-label="전사한 실행 선택">
+    <label class="grow" for="runs">전사 실행<select id="runs"></select></label>
+    <button id="refresh" type="button">새로고침</button>
+  </section>
+  <p id="notice" class="notice" role="status" aria-live="polite">전사 완료 목록을 읽는 중입니다.</p>
+  <section id="extraction-diagnostics" class="panel" aria-labelledby="diagnostics-heading" hidden>
+    <h2 id="diagnostics-heading">근거 ID 검사</h2>
+    <p id="diagnostics-summary"></p>
+    <ul id="diagnostics-items" class="muted"></ul>
+    <p id="diagnostics-note" class="muted"></p>
+  </section>
+  <form id="review" hidden>
+    <section class="panel">
+      <h2>회의 정보</h2>
+      <div class="row">
+        <label class="grow">회의 날짜 <input id="date" type="date" required></label>
+        <label class="grow">회의 제목 (선택) <input id="title" maxlength="256" autocomplete="off"></label>
+      </div>
+      <label class="subtle">참석자 이름 · 역할 (선택)
+        <textarea id="people" rows="4" maxlength="52000" placeholder="가상참석자 | 진행" aria-describedby="people-help" autocomplete="off"></textarea>
+      </label>
+      <p class="muted" id="people-help">한 줄에 한 명씩 <strong>이름 | 역할</strong>을 입력하세요. 역할은 생략할 수 있어요. 모르는 이름은 만들지 마세요.</p>
+    </section>
+    <section aria-labelledby="speakers-heading">
+      <div class="toolbar">
+        <h2 id="speakers-heading" class="grow">라벨별 듣기</h2>
+        <button type="button" id="unknown">나머지는 미확인으로</button>
+      </div>
+      <div id="speakers"></div>
+    </section>
+    <div class="toolbar footer">
+      <button class="primary" id="confirm" type="submit">화자 확인하고 로컬 초안 만들기</button>
+      <p class="muted grow">이 확인은 업무 배정이나 외부 게시 승인이 아닙니다.</p>
+    </div>
+  </form>
+  <section id="draft" class="panel" aria-label="검증된 로컬 초안" hidden></section>
+</main>
+<script nonce="__REVIEW_NONCE__">
+'use strict';
+const el = id => document.getElementById(id);
+const runs = el('runs'), form = el('review'), people = el('people'), notice = el('notice'), confirm = el('confirm');
+const localMode = document.body.dataset.mode === 'local';
+const statuses = {SPEECH_QUEUED: '전사 대기', SPEECH_RUNNING: '전사·화자 분리 중', SPEECH_FAILED: '전사 실패',
+                  WAITING: '화자 확인 대기', QUEUED: '로컬 추출 대기', RUNNING: '로컬 추출 중',
+                  SUCCEEDED: '로컬 초안 저장 완료', FAILED: '로컬 추출 실패'};
+const errors = {
+  speaker_review_invalid_form: '회의 날짜나 참석자 입력 형식을 확인하세요.',
+  speaker_review_invalid_mapping: '라벨별 선택과 참석자 이름을 확인하세요. 중복된 이름은 구별해서 입력해야 합니다.',
+  speaker_review_stale: '이미 다른 내용으로 확인했거나 화면이 오래됐습니다. 새로고침하세요.',
+  speaker_review_source_changed: '저장된 전사본이 검토한 버전과 다릅니다. 초안을 만들지 않습니다.',
+  speaker_review_io_failed: '로컬 실행 상태를 읽을 수 없습니다.',
+  unsupported_audio_input: '지원하는 음성 파일을 선택해 주세요.',
+  audio_too_large: '파일이 512 MiB 한도를 넘습니다.',
+  audio_duration_limit: '녹음이 2시간 한도를 넘습니다.',
+  audio_stage_failed: '작업 폴더에 임시 파일을 쓰지 못했습니다.',
+  local_audio_incomplete: '녹음이 끝까지 전달되지 않았습니다.',
+  local_audio_timeout: '녹음 전달 시간이 초과되었습니다.',
+  local_intake_busy: '다른 녹음을 접수 중입니다. 잠시 뒤 다시 시도하세요.',
+  extract_output_unverified: '저장된 초안이 검증 기록과 일치하지 않습니다.'
+};
+let active = '', current = null, sequence = 0, poll = null;
+const selectors = new Map();
+function say(text, error=false) { notice.textContent = text; notice.classList.toggle('error', error); }
+function node(tag, text, className='') {
+  const out = document.createElement(tag);
+  if (text != null) out.textContent = text;
+  if (className) out.className = className;
+  return out;
+}
+async function request(path, options={}) {
+  const response = await fetch(path, {...options, cache:'no-store'});
+  const body = await response.json();
+  if (!response.ok) throw new Error(errors[body.error] || '로컬 검토를 완료하지 못했습니다.');
+  return body;
+}
+function attendees() {
+  return people.value.split(/\r?\n/).map(line => line.trim()).filter(Boolean).map(line => {
+    const [name, ...role] = line.split('|');
+    return {name:name.trim(), role:role.join('|').trim()};
+  });
+}
+function refreshNames() {
+  const names = [...new Set(attendees().map(person => person.name).filter(Boolean))];
+  for (const select of selectors.values()) {
+    const before = select.value;
+    select.replaceChildren(new Option('선택하세요', ''), new Option('미확인', 'unknown'),
+                           ...names.map(name => new Option(name, `name:${name}`)));
+    if (before === 'unknown' || names.some(name => before === `name:${name}`)) select.value = before;
+  }
+}
+function clock(ms) {
+  const secs = Math.floor(ms / 1000);
+  return `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}.${String(ms % 1000).padStart(3, '0')}`;
+}
+function showSpeakers(state) {
+  selectors.clear();
+  const parent = el('speakers');
+  parent.replaceChildren();
+  if (!state.speakers.length) {
+    parent.append(node('p', '확인할 라벨이 없습니다. 미확인 상태로 초안을 만들 수 있습니다.', 'panel'));
+  }
+  for (const speaker of state.speakers) {
+    const card = node('section', null, 'card');
+    card.append(node('h3', speaker.label));
+    for (const sample of speaker.samples) {
+      const section = node('div', null, 'sample');
+      section.append(node('time', `${clock(sample.start_ms)} – ${clock(sample.end_ms)}`));
+      section.append(node('p', sample.text ? `전사 문맥: ${sample.text}` : '이 구간에 대응되는 전사 문맥 없음', 'muted'));
+      const player = node('audio');
+      player.controls = true;
+      player.preload = 'none';
+      player.src = `/api/runs/${state.run_id}/samples/${sample.id}`;
+      player.setAttribute('aria-label', `${speaker.label} ${clock(sample.start_ms)} 발화 듣기`);
+      player.addEventListener('play', () => document.querySelectorAll('audio').forEach(other => {
+        if (other !== player) other.pause();
+      }));
+      player.addEventListener('error', () => section.append(node('p', '이 구간을 재생할 수 없습니다.', 'muted')), {once:true});
+      section.append(player);
+      card.append(section);
+    }
+    if (!speaker.samples.length) {
+      card.append(node('p', speaker.text ? `겹치지 않는 듣기 구간 없음 · 전사 문맥: ${speaker.text}`
+                  : '겹치지 않는 듣기 구간 및 전사 문맥 없음', 'muted'));
+    }
+    const label = node('label', '확인한 화자', 'subtle');
+    const select = node('select');
+    select.required = true;
+    label.append(select);
+    selectors.set(speaker.label, select);
+    card.append(label);
+    parent.append(card);
+  }
+  refreshNames();
+}
+function showEvidenceDiagnostics(errorCode, details) {
+  const panel = el('extraction-diagnostics');
+  panel.hidden = errorCode !== 'extract_invalid_evidence';
+  el('diagnostics-items').replaceChildren();
+  el('diagnostics-note').textContent = '';
+  if (panel.hidden) return;
+  if (!details) {
+    el('diagnostics-summary').textContent = '이 시도의 세부 원인은 기록되지 않았습니다.';
+    return;
+  }
+  const groups = {action_items: '할 일', decisions: '결정', open_items: '미결 사항'};
+  el('diagnostics-summary').textContent = `문제 항목 ${details.invalid_items}개 · 중복 ID ${details.duplicate_refs}회 · 전사본에 없는 ID ${details.unknown_refs}회`;
+  for (const item of details.items) {
+    const reasons = [];
+    if (item.duplicate_positions.length) reasons.push(`중복 ${item.duplicate_positions.join(', ')}번째`);
+    if (item.unknown_positions.length) reasons.push(`미존재 ${item.unknown_positions.join(', ')}번째`);
+    el('diagnostics-items').append(node('li', `${groups[item.group]} ${item.item_number}번 · 근거 목록 ${reasons.join(' / ')}`));
+  }
+  const remaining = details.invalid_items - details.items.length;
+  el('diagnostics-note').textContent = remaining > 0 ? `나머지 ${remaining}개는 합계에만 포함됩니다.` : '';
+}
+function showDraft(state, draft) {
+  const panel = el('draft');
+  const download = node('a', '검증된 JSON 내려받기');
+  download.href = `/api/runs/${state.run_id}/draft`;
+  download.download = 'meeting-draft.json';
+  panel.replaceChildren(node('h2', '검증된 로컬 초안'), download);
+  for (const [name, items] of [['액션 아이템', draft.action_items], ['결정', draft.decisions], ['미결', draft.open_items]]) {
+    panel.append(node('h3', `${name} (${items.length})`, 'subtle'));
+    const list = node('ul', null, 'result-list');
+    for (const item of items) {
+      const row = node('li', item.task || item.text);
+      if (item.task) row.append(node('p', `${item.owner ?? '담당자 미정'} · ${item.due ?? '기한 미정'} · ${item.status}`, 'muted'));
+      const reason = node('details');
+      reason.append(node('summary', '근거 발화'), node('p', item.evidence));
+      row.append(reason);
+      list.append(row);
+    }
+    if (items.length) panel.append(list);
+  }
+  panel.hidden = false;
+}
+async function openRun(id) {
+  clearTimeout(poll);
+  const version = ++sequence;
+  active = id;
+  current = null;
+  confirm.disabled = false;
+  form.reset();
+  form.hidden = true;
+  el('draft').hidden = true;
+  el('draft').replaceChildren();
+  el('speakers').replaceChildren();
+  showEvidenceDiagnostics(null, null);
+  if (!id) { say(localMode ? '녹음 파일을 한 번 선택해 처리하세요.' : '전사가 완료된 실행을 선택하세요.'); return; }
+  try {
+    const state = await request(`/api/runs/${id}`);
+    if (version !== sequence) return;
+    current = state;
+    const status = statuses[state.status] || state.status;
+    if (localMode) {
+      const message = state.error_code ? ` · ${errors[state.error_code] || state.error_code}` : '';
+      const saved = state.draft ? ` · ${localMode ? '작업 폴더' : '.runtime'}/${state.draft}` : '';
+      say(`${status}${state.profile ? ` · 프로필 ${state.profile}` : ''}${saved}${message}`, state.status.endsWith('FAILED'));
+    } else {
+      const failure = state.latest_attempt_failure;
+      const errorCode = failure?.error_code || state.error_code;
+      const attempt = failure ? ` · ${failure.trial}차 시도` : '';
+      say(`${status} · 프로필 ${state.profile}${attempt}${state.draft ? ` · .runtime/${state.draft}` : ''}${errorCode ? ` (${errorCode})` : ''}`,
+          state.status === 'FAILED');
+      showEvidenceDiagnostics(errorCode, failure?.evidence_diagnostics);
+    }
+    if (state.status === 'WAITING') { showSpeakers(state); form.hidden = false; }
+    if (['SPEECH_QUEUED', 'SPEECH_RUNNING', 'QUEUED', 'RUNNING'].includes(state.status)) {
+      poll = setTimeout(() => openRun(id), 1200);
+    }
+    if (localMode && state.status === 'SUCCEEDED') {
+      const draft = await request(`/api/runs/${id}/draft`);
+      if (version === sequence) showDraft(state, draft);
+    }
+  } catch (error) { if (version === sequence) say(error.message, true); }
+}
+async function loadRuns() {
+  try {
+    const items = await request('/api/runs');
+    runs.replaceChildren(new Option('실행 선택', ''), ...items.map(item => new Option(
+      `${statuses[item.status] || item.status} · ${item.run_id.slice(0, 12)}`, item.run_id)));
+    runs.value = items.some(item => item.run_id === active) ? active : (items[0]?.run_id || '');
+    await openRun(runs.value);
+  } catch (error) { say(error.message, true); }
+}
+people.addEventListener('input', refreshNames);
+runs.addEventListener('change', () => openRun(runs.value));
+el('refresh').addEventListener('click', loadRuns);
+el('unknown').addEventListener('click', () => {
+  for (const select of selectors.values()) if (!select.value) select.value = 'unknown';
+});
+form.addEventListener('submit', async event => {
+  event.preventDefault();
+  if (!current || current.status !== 'WAITING') return;
+  const id = active;
+  const mapping = Object.fromEntries([...selectors].map(([label, select]) => [label,
+    select.value === 'unknown' ? null : select.value.slice(5)]));
+  const snapshot = {revision:current.revision, date:el('date').value, title:el('title').value.trim(), attendees:attendees(), mapping};
+  confirm.disabled = true;
+  try {
+    await request(`/api/runs/${id}/confirm`, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(snapshot)});
+    if (active === id) await loadRuns();
+  } catch (error) { if (active === id) { say(error.message, true); confirm.disabled = false; } }
+});
+if (localMode) {
+  el('scope').textContent = '이 컴퓨터에서만 · 비공개 로컬 작업 폴더';
+  el('heading').textContent = '로컬 회의 처리';
+  el('guide').textContent = '녹음 선택 → 전사·화자 분리 → 날짜·화자 확인 → 액션 아이템 초안';
+  el('upload').hidden = false;
+  el('upload').addEventListener('submit', async event => {
+    event.preventDefault();
+    const file = el('recording').files[0];
+    const suffix = file?.name.match(/\.(m4a|wav|mp3|flac)$/i)?.[1].toLowerCase();
+    if (!suffix) { say(errors.unsupported_audio_input, true); return; }
+    const start = el('start');
+    start.disabled = true;
+    clearTimeout(poll);
+    ++sequence;
+    form.hidden = true;
+    el('draft').hidden = true;
+    say('녹음을 이 컴퓨터의 작업 폴더로 읽는 중입니다.');
+    try {
+      const accepted = await request(`/api/local-recordings/${suffix}`, {method:'POST',
+        headers:{'Content-Type':'application/octet-stream'}, body:file});
+      active = accepted.run_id;
+      el('upload').reset();
+      await loadRuns();
+    } catch (error) { say(error.message, true); }
+    finally { start.disabled = false; }
+  });
+}
+loadRuns();
+</script>
+</body>
+</html>

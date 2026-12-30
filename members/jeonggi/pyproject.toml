@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "jeonggi-workflow"
+version = "0.1.0"
+description = "회의 녹음 접수와 승인된 업무 배정을 위한 개인 워크플로우"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "google-api-python-client>=2,<3",
+    "google-auth>=2,<3",
+    "google-auth-httplib2>=0.2,<1",
+    "google-auth-oauthlib>=1.2,<2",
+    "httplib2>=0.22,<1",
+    "pydantic>=2.7,<3",
+    "python-dotenv>=1,<2",
+    "psutil>=5.9,<8",
+    "slack-sdk>=3.27,<4",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+jeonggi_workflow = ["speaker_review.html"]

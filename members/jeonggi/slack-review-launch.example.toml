@@ -1,0 +1,25 @@
+# 이 예제를 %LOCALAPPDATA%/JeonggiSlackReviewTest/launch.toml로 복사하고 로컬 경로를 채웁니다.
+# 자격증명 값은 이 파일에 넣지 않습니다.
+project_dir = "C:/path/to/private-slack-test"
+# 기존 승인된 테스트 설정을 복사하지 않고 참조할 때만 지정합니다. 생략하면 project_dir/.env를 읽습니다.
+# intake_env = "C:/path/to/approved-test/.env"
+public_origin = "https://your-approved-sandbox.ngrok-free.dev"
+ngrok_exe = "C:/path/to/ngrok.exe"
+port = 8000
+review_port = 8001
+window_minutes = 45
+
+cohere_python = "C:/path/to/cohere/.venv/Scripts/python.exe"
+cohere_model = "C:/path/to/cohere/model"
+diarizen_root = "C:/path/to/DiariZenTest"
+diarizen_image = "local/diarizen-test:s80"
+language = "auto"
+llm_profile_file = "C:/path/to/llm-profiles.toml"
+llm = "gemma31"
+# Basalt 자동 시작을 사용할 때 아래 두 경로를 함께 설정합니다.
+# basalt_exe = "C:/path/to/basalt.exe"
+# basalt_pack = "C:/path/to/gemma31.basalt"
+
+# 각각을 구성하기 전에는 상태 DM과 로컬 재생만 사용합니다.
+slack_samples = false
+# notion_env = "C:/path/to/private-notion-test/.env"
