@@ -1,0 +1,18 @@
+# 운영 코드·도구·검사는 같은 스타일로, 평가 동결 파일과 팀원 엔진은 그대로 보존한다.
+required-version = "==0.14.0"
+target-version = "py311"
+line-length = 100
+force-exclude = true
+extend-exclude = [
+  "**/workflow.py",
+  "**/budget.py",
+  "**/final_eval.py",
+  "**/speech_service/**",
+  "**/data/**",
+  "**/demo/**",
+]
+
+[format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "auto"

@@ -1,0 +1,34 @@
+{
+  "checked_at": "2026-12-27T16:26:18.073680+00:00",
+  "scope": "real user Slack clicks and Drive input",
+  "direct_drive": {
+    "intake_state": "REJECTED",
+    "extraction_state": "REJECTED",
+    "human_review_state": "REJECTED",
+    "persistent_decision": "REJECTED",
+    "extraction_counts": {
+      "action_items": 0,
+      "decisions": 0,
+      "open_items": 0
+    },
+    "registration_batches_created": 0,
+    "registration_items": 0
+  },
+  "followup_transitions": [
+    {
+      "result": "SUCCEEDED",
+      "state": "ACKNOWLEDGED",
+      "owner_due_unchanged": true
+    },
+    {
+      "result": "SUCCEEDED",
+      "state": "UNDER_REVIEW",
+      "owner_due_unchanged": true
+    },
+    {
+      "result": "SUCCEEDED",
+      "state": "REGISTERED",
+      "owner_due_unchanged": true
+    }
+  ]
+}
